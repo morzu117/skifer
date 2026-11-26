@@ -1038,3 +1038,43 @@ select_final:
 
     def test_single_table_is_unaffected(self):
         assert "FROM `ord`" in _compile(_single_table("keep_all_columns: true\n"))
+
+
+# ==============================================================================
+# Plan 47.4 — SELECT * over a join whose keys have different names (R5)
+# ==============================================================================
+
+def _two_tables(join: str, projection: str) -> str:
+    return f"""
+tables:
+  - {{name: silver.orders, alias: ord}}
+  - {{name: silver.customers, alias: cust}}
+join:
+  - {join}
+{projection}
+"""
+
+
+_RENAMED_KEYS = "{table_from: [ord, customer_id], table_to: [cust, id], type: %s}"
+_SAME_KEYS = "{table_from: [ord, customer_id], table_to: [cust, customer_id], type: left}"
+
+
+class TestStarOverRenamedJoinKeys:
+    @pytest.mark.parametrize("join_type", ["left", "inner", "right", "full"])
+    @pytest.mark.parametrize("projection", ["keep_all_columns: true", "add_columns:\n  - [amount, a2, [round:2]]"])
+    def test_star_projection_is_refused(self, join_type, projection):
+        with pytest.raises(SqlCompilationError, match="select_final") as raised:
+            _compile(_two_tables(_RENAMED_KEYS % join_type, projection))
+        assert "'cust'" in str(raised.value) and "id" in str(raised.value)
+
+    @pytest.mark.parametrize("join, projection", [
+        (_SAME_KEYS, "keep_all_columns: true"),
+        ("{table_from: ord, table_to: cust, type: cross}", "keep_all_columns: true"),
+        (_RENAMED_KEYS % "left_semi", "keep_all_columns: true"),
+        (_RENAMED_KEYS % "left_anti", "keep_all_columns: true"),
+        (_RENAMED_KEYS % "left", "select_final:\n  - [order_id, order_id]"),
+        (_RENAMED_KEYS % "left",
+         "aggregate:\n  group_by: [segment]\n  measures: [[amount, total, sum]]"),
+    ])
+    def test_other_shapes_still_compile(self, join, projection):
+        assert _compile(_two_tables(join, projection)).startswith("WITH")
