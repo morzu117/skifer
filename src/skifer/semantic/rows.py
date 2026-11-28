@@ -9,10 +9,12 @@ from skifer.core.connector import RowsContract
 
 def fetch_bounded_rows(backend: Any, frame: Any, limit: int) -> list[Any]:
     """Read at most ``limit`` rows without assuming a Spark DataFrame."""
+    if limit < 0:
+        raise ValueError("Row limit must be non-negative.")
     if isinstance(frame, (list, tuple)):
         return list(frame[:limit])
     if isinstance(backend, RowsContract):
-        return backend.fetch_rows(frame, limit)
+        return list(backend.fetch_rows(frame, limit))[:limit]
     if callable(getattr(frame, "limit", None)) and callable(
         getattr(frame, "collect", None)
     ):

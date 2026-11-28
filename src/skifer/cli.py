@@ -3001,7 +3001,8 @@ def _render_agent_response_rich(console: object, response: object) -> None:
                     for c in cols:
                         rt.add_column(c)
                     for row in rows:
-                        rt.add_row(*[str(row[c]) for c in cols])
+                        values = row.values() if isinstance(row, dict) else row
+                        rt.add_row(*[str(value) for value in values])
                     console.print(rt)
                 except Exception:
                     console.print(f"[dim]{title}[/dim]")

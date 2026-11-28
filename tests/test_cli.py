@@ -102,6 +102,43 @@ def test_agent_table_renderer_accepts_bounded_connector_dictionaries():
     assert "12" in rendered
 
 
+def test_agent_table_renderer_reads_row_like_values_positionally():
+    pytest.importorskip("rich")
+    from skifer.agentic.models import ResponseFormat
+    from rich.console import Console
+
+    class DuplicateColumnsRow:
+        def __iter__(self):
+            return iter(("left value", "right value"))
+
+        def __getitem__(self, name):
+            raise AssertionError(f"column lookup is ambiguous: {name}")
+
+    class DuplicateColumnsFrame:
+        columns = ["value", "value"]
+
+        def limit(self, _limit):
+            return self
+
+        def collect(self):
+            return [DuplicateColumnsRow()]
+
+    console = Console(record=True, width=80)
+    response = SimpleNamespace(
+        result=SimpleNamespace(
+            format=ResponseFormat.TABLE,
+            data=DuplicateColumnsFrame(),
+            title="Duplicates",
+        )
+    )
+
+    _render_agent_response_rich(console, response)
+
+    rendered = console.export_text()
+    assert "left value" in rendered
+    assert "right value" in rendered
+
+
 AUDIT_FULLY_COVERED = """\
 data_product:
   id: sales.orders

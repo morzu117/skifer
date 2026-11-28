@@ -38,6 +38,7 @@ from skifer.candidates.redaction import (
     question_hash,
     requester_pseudonym,
 )
+from skifer.core.connector import RowsContract
 from skifer.core.ir import parse_to_ir
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, COLUMN_OPS, FILTER_OPERATORS
 from skifer.core.schema_loader import parse_schema
@@ -693,11 +694,17 @@ class MetricCandidateAgent:
             try:
                 backend.execute_sql("EXPLAIN " + sql)
                 frame = backend.execute_sql(sql)
-                box["rows"] = [
-                    _row_dict(row)
-                    for row in fetch_bounded_rows(backend, frame, self.row_limit)
-                ]
-                box["frame"] = frame
+                if isinstance(backend, RowsContract):
+                    rows = [
+                        _row_dict(row)
+                        for row in fetch_bounded_rows(backend, frame, self.row_limit)
+                    ]
+                    box["frame"] = rows
+                else:
+                    frame = frame.limit(self.row_limit)
+                    rows = [_row_dict(row) for row in frame.collect()]
+                    box["frame"] = frame
+                box["rows"] = rows
             except BaseException as exc:  # re-raised in the caller's thread
                 box["error"] = exc
 

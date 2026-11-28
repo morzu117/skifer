@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while list/tuple and Spark-compatible results keep their existing bounded behaviour.
   Governed service, agent, candidate and CLI reads use the shared adapter; connector rows
   may be dictionaries without changing rendered output, and metric candidates compile for
-  the semantic engine's selected SQL dialect.
+  the semantic engine's selected SQL dialect. Candidate result frames remain bounded and
+  consumed connector results are replaced by their bounded rows without changing Spark
+  table rendering.
 
 ### Security
 - **Plan 47.1 — `cast:` type is a closed grammar in the SQL compiler (R1).** The type of a

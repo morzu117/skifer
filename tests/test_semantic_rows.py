@@ -28,6 +28,12 @@ class CursorBackend:
             result.closed = True
 
 
+class OverReturningBackend(CursorBackend):
+    def fetch_rows(self, result, limit):
+        self.calls.append((result, limit))
+        return list(result.rows)
+
+
 @dataclass
 class Evidence:
     value: str = "safe"
@@ -53,6 +59,14 @@ def test_semantic_result_delegates_to_rows_contract_and_hides_backend():
     assert result == SemanticResult(cursor, Evidence(), backend=object())
 
 
+def test_rows_contract_output_is_sliced_even_if_backend_over_returns():
+    backend = OverReturningBackend()
+    cursor = Cursor([{"id": 1}, {"id": 2}])
+
+    assert fetch_bounded_rows(backend, cursor, 1) == [{"id": 1}]
+    assert backend.calls == [(cursor, 1)]
+
+
 def test_real_duckdb_relation_is_read_through_reference_connector():
     backend = DuckDBConnector()
     try:
@@ -74,3 +88,17 @@ def test_fake_dataframe_keeps_spark_compatible_bounded_fallback():
 def test_unsupported_result_names_rows_contract():
     with pytest.raises(TypeError, match="RowsContract"):
         fetch_bounded_rows(None, object(), 1)
+
+
+@pytest.mark.parametrize(
+    ("backend", "frame"),
+    [
+        (None, []),
+        (CursorBackend(), Cursor([])),
+        (None, FakeDataFrame([])),
+        (None, object()),
+    ],
+)
+def test_negative_limit_is_rejected_before_every_dispatch_branch(backend, frame):
+    with pytest.raises(ValueError, match="non-negative"):
+        fetch_bounded_rows(backend, frame, -1)

@@ -620,10 +620,24 @@ def test_execute_reads_candidate_rows_through_rows_contract(store):
 
     frame, rows = agent._execute("SELECT 1")
 
-    assert frame is backend.frame
+    assert frame == [{"country": "FR", "revenue": 1}]
+    assert frame is not backend.frame
     assert rows == [{"country": "FR", "revenue": 1}]
     assert backend.calls == [(backend.frame, 1)]
     assert backend.frame["closed"] is True
+
+
+def test_execute_returns_the_bounded_spark_like_frame(store):
+    backend = SpyBackend([{"id": 1}, {"id": 2}])
+    agent = MetricCandidateAgent(
+        SpySemantic(backend), FakeLLM(), sales_graph(), store, row_limit=1
+    )
+
+    frame, rows = agent._execute("SELECT 1")
+
+    assert backend.limits == [1]
+    assert frame.collect() == [{"id": 1}]
+    assert rows == [{"id": 1}]
 
 
 def test_only_compiled_sql_reaches_backend(store):
