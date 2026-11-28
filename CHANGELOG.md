@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.11 — shared connector pipeline orchestration (R3, S4, D5).** The
+  Spark-free `skifer-core` wheel now owns four stateless functions to report SQL
+  capabilities, compile a parsed schema with connector FQN resolution, execute it,
+  and publish it. Connector publication refuses before compilation when a schema
+  declares a governed `data_product`, a non-Delta sink, a non-table materialization,
+  or a write mode absent from the connector capabilities; certified publication is
+  explicitly directed through `SkiferEngine`.
 - **Plan 47.10 — normative connector contract v1 and bounded row access (S4, D3).**
   `ConnectorCapabilities` now advertises the backward-compatible `CONTRACT_VERSION = 1`, and the
   fourth narrow, runtime-checkable `RowsContract` converts at most a caller-supplied limit of a native

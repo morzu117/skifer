@@ -42,7 +42,7 @@ Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
 
 # One shared src/ tree, two distributions. skifer-core ships only the language
-# core: the lazy package roots plus the 11 Spark-free modules named by the
+# core: the lazy package roots plus the 12 Spark-free modules named by the
 # import-linter "Language core stays free of ..." contract.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
@@ -61,3 +61,4 @@ bypass-selection = true
 "../../src/skifer/core/connector.py" = "skifer/core/connector.py"
 "../../src/skifer/core/capability_matrix.py" = "skifer/core/capability_matrix.py"
 "../../src/skifer/core/dialect.py" = "skifer/core/dialect.py"
+"../../src/skifer/core/pipeline.py" = "skifer/core/pipeline.py"

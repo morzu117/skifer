@@ -1,0 +1,123 @@
+"""Shared, stateless orchestration for thin SQL connectors (Plan 47.11)."""
+
+import pytest
+
+from skifer.core.connector import ConnectorCapabilities, ExecutionResult
+from skifer.core.ir import parse_to_ir
+from skifer.core.pipeline import PublicationRefused, compile, execute, publish, report
+from skifer.core.schema_loader import parse_schema
+
+
+PIPELINE_YAML = """
+tables:
+  - name: orders
+    alias: ord
+select_final:
+  - [id, id]
+"""
+
+R3_YAML = """
+data_product:
+  id: finance.orders
+  version: 1.0.0
+  owner: finance
+contract:
+  output:
+    id:
+      logical_type: integer
+      required: true
+      unique: true
+tables:
+  - name: orders
+    alias: ord
+select_final:
+  - [id, id]
+"""
+
+NON_DELTA_SINK_YAML = PIPELINE_YAML + """
+sink:
+  type: postgres
+"""
+
+NON_TABLE_MATERIALIZATION_YAML = PIPELINE_YAML + """
+materialization: materialized_view
+"""
+
+
+class MemoryConnector:
+    def __init__(self, *, writes=("overwrite", "append")):
+        self.capabilities = ConnectorCapabilities("duckdb", writes)
+        self.calls = []
+
+    def resolve_fqn(self, name):
+        self.calls.append(("resolve_fqn", name))
+        return f"main.{name}"
+
+    def execute_sql_with_metadata(self, sql):
+        self.calls.append(("execute_sql_with_metadata", sql))
+        return ExecutionResult(dataframe=[{"id": 1}], statement_id="query-1")
+
+    def write_table(self, fqn, select_sql, mode):
+        self.calls.append(("write_table", fqn, select_sql, mode))
+
+
+def _parsed(yaml=PIPELINE_YAML):
+    return parse_to_ir(parse_schema(yaml))
+
+
+def test_report_uses_the_connector_dialect_without_calling_it():
+    connector = MemoryConnector()
+
+    assert report(_parsed(), connector) == {}
+    assert connector.calls == []
+
+
+def test_compile_resolves_sources_through_the_connector():
+    connector = MemoryConnector()
+
+    sql = compile(_parsed(), connector)
+
+    assert 'FROM "main"."orders"' in sql
+    assert connector.calls == [("resolve_fqn", "orders")]
+
+
+def test_execute_compiles_then_returns_the_connector_result():
+    connector = MemoryConnector()
+
+    result = execute(_parsed(), connector)
+
+    assert result == ExecutionResult(
+        dataframe=[{"id": 1}], statement_id="query-1"
+    )
+    assert connector.calls[0] == ("resolve_fqn", "orders")
+    assert connector.calls[1][0] == "execute_sql_with_metadata"
+    assert 'FROM "main"."orders"' in connector.calls[1][1]
+
+
+def test_publish_compiles_then_writes_the_requested_target():
+    connector = MemoryConnector()
+
+    publish(_parsed(), connector, "analytics.orders", "overwrite")
+
+    assert connector.calls[0] == ("resolve_fqn", "orders")
+    assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
+    assert 'FROM "main"."orders"' in connector.calls[1][2]
+    assert connector.calls[1][3] == "overwrite"
+
+
+@pytest.mark.parametrize(
+    ("yaml", "mode", "message"),
+    [
+        (R3_YAML, "overwrite", "SkiferEngine"),
+        (NON_DELTA_SINK_YAML, "overwrite", "sink type 'postgres'"),
+        (NON_TABLE_MATERIALIZATION_YAML, "overwrite", "materialization type 'table'"),
+        (PIPELINE_YAML, "merge", "write mode 'merge'"),
+    ],
+)
+def test_publish_refuses_before_calling_any_connector_method(yaml, mode, message):
+    connector = MemoryConnector()
+
+    with pytest.raises(PublicationRefused, match=message):
+        publish(_parsed(yaml), connector, "analytics.orders", mode)
+
+    assert connector.calls == []

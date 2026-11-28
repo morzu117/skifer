@@ -1,6 +1,6 @@
 """Guards for the 46.7 two-wheel split (packaging/skifer-core + packaging/skifer).
 
-The skifer-core wheel must ship exactly the Spark-free language-core modules named
+The skifer-core wheel must ship exactly the 12 Spark-free language-core modules named
 by the import-linter "Language core stays free of ..." contract — no more, no less.
 A core module added to the contract but missing from the wheel force-include (or the
 reverse) would publish a broken or incomplete skifer-core, and no other test notices.
@@ -53,6 +53,8 @@ def _wheel_core_modules() -> set[str]:
 def test_skifer_core_wheel_ships_exactly_the_contract_core_modules():
     contract = _contract_core_modules()
     wheel = _wheel_core_modules()
+    assert len(contract) == 12
+    assert "pipeline" in contract
     assert wheel == contract, (
         "skifer-core wheel diverges from the import-linter language-core contract: "
         f"only in wheel={sorted(wheel - contract)}, only in contract={sorted(contract - wheel)}"
