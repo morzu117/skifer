@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Plan 47.13 — governed row reads use the shared connector contract.** Semantic query
+  results now retain their backend and expose bounded row access through `RowsContract`,
+  while list/tuple and Spark-compatible results keep their existing bounded behaviour.
+  Governed service, agent, candidate and CLI reads use the shared adapter; connector rows
+  may be dictionaries without changing rendered output, and metric candidates compile for
+  the semantic engine's selected SQL dialect. Candidate result frames remain bounded and
+  consumed connector results are replaced by their bounded rows without changing Spark
+  table rendering.
+
 ### Security
 - **Plan 47.1 — `cast:` type is a closed grammar in the SQL compiler (R1).** The type of a
   `cast:` operation was interpolated raw into the compiled SQL, so
@@ -87,6 +97,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.12 — shared connector conformance and normalization kit (S4).** The
+  `skifer-core` wheel now ships a framework-independent `ConnectorConformance` base suite
+  covering all four connector protocols, capabilities and contract version, literal FQNs,
+  catalog behavior, atomic overwrite/append publication, SQL statement validation,
+  transaction ownership, statement IDs and bounded row conversion. Connector suites declare
+  whether append checks types and publication joins caller transactions. The shared parity
+  normalization is copied unchanged from the connector oracle, and a DuckDB reference plus
+  deliberately faulty variants prove that every check detects its corresponding violation.
+  Refusal atomicity, view publication, transaction ownership, exact bounded rows, FQN preservation and isolated imports are now pinned by variants that the initial kit missed.
+  Default qualification, refusal side effects and portable DML rollback markers are now covered explicitly.
+- **Plan 47.11 — shared connector pipeline orchestration (R3, S4, D5).** The
+  Spark-free `skifer-core` wheel now owns four stateless functions to report SQL
+  capabilities, compile a parsed schema with connector FQN resolution, execute it,
+  and publish it. Connector publication refuses before compilation when a schema
+  declares a governed `data_product`, a non-Delta sink, a non-table materialization,
+  or a write mode absent from the connector capabilities; certified publication is
+  explicitly directed through `SkiferEngine`.
+  The explicit publication FQN is authoritative; connector publication does not apply optional
+  `sink.schema` or `sink.table` fields.
+- **Plan 47.10 — normative connector contract v1 and bounded row access (S4, D3).**
+  `ConnectorCapabilities` now advertises the backward-compatible `CONTRACT_VERSION = 1`, and the
+  fourth narrow, runtime-checkable `RowsContract` converts at most a caller-supplied limit of a native
+  execution result into `list[dict]` before releasing it. The four protocol docstrings now specify
+  unquoted one-to-three-part names, platform-issued statement IDs, result ownership, atomic publication
+  without committing a caller transaction, and append column/type obligations. ADR 0001 records why
+  bounded row access is not a universal DataFrame contract.
 - **Plan 47.0 — the wheels are built, installed and imported alone.** New
   `scripts/check_wheels.py` builds the four wheels (`pip wheel --no-deps`), checks from
   their `RECORD`s that the file lists are disjoint and equal to what the `force-include`

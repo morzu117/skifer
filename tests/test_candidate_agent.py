@@ -524,6 +524,21 @@ class SpyBackend(FakeBackend):
         return _Frame(self, self.rows)
 
 
+class CursorBackend:
+    def __init__(self, rows=ROWS):
+        self.rows = rows
+        self.calls = []
+        self.frame = {"closed": False}
+
+    def execute_sql(self, sql):
+        return object() if sql.startswith("EXPLAIN") else self.frame
+
+    def fetch_rows(self, result, limit):
+        self.calls.append((result, limit))
+        result["closed"] = True
+        return self.rows[:limit]
+
+
 class _Context:
     def __init__(self, env):
         self.env = env
@@ -550,6 +565,7 @@ def SpySemantic(backend, env=None, certification_store=None):
 
     engine = SemanticEngine.__new__(SemanticEngine)
     engine.core = _Core(backend, env)
+    engine.dialect = "databricks"
     engine.certification_store = certification_store
     engine._utc_now = lambda: datetime(2026, 10, 28, 12, tzinfo=timezone.utc)
     engine._monotonic = time.monotonic
@@ -576,6 +592,52 @@ def run_agent(store, *responses, backend=None, question="amount per country in F
 def expected_sql(schema_dict):
     return compile_select(parse_to_ir(parse_schema(yaml.safe_dump(schema_dict))),
                           allow_raw_sql=False)
+
+
+def test_compile_uses_semantic_engine_dialect(monkeypatch, store):
+    backend = SpyBackend()
+    semantic = SpySemantic(backend)
+    semantic.dialect = "duckdb"
+    agent = MetricCandidateAgent(semantic, FakeLLM(), sales_graph(), store)
+    proposal = agent.validate(revenue_by_country())
+    seen = {}
+
+    def spy_compile(parsed, resolve_table=None, allow_raw_sql=True, *, dialect="databricks"):
+        seen["dialect"] = dialect
+        return "SELECT 1"
+
+    monkeypatch.setattr("skifer.agentic.candidate_agent.compile_select", spy_compile)
+
+    assert agent.compile(proposal) == "SELECT 1"
+    assert seen == {"dialect": "duckdb"}
+
+
+def test_execute_reads_candidate_rows_through_rows_contract(store):
+    backend = CursorBackend([{"country": "FR", "revenue": 1}, {"country": "BE", "revenue": 2}])
+    agent = MetricCandidateAgent(
+        SpySemantic(backend), FakeLLM(), sales_graph(), store, row_limit=1
+    )
+
+    frame, rows = agent._execute("SELECT 1")
+
+    assert frame == [{"country": "FR", "revenue": 1}]
+    assert frame is not backend.frame
+    assert rows == [{"country": "FR", "revenue": 1}]
+    assert backend.calls == [(backend.frame, 1)]
+    assert backend.frame["closed"] is True
+
+
+def test_execute_returns_the_bounded_spark_like_frame(store):
+    backend = SpyBackend([{"id": 1}, {"id": 2}])
+    agent = MetricCandidateAgent(
+        SpySemantic(backend), FakeLLM(), sales_graph(), store, row_limit=1
+    )
+
+    frame, rows = agent._execute("SELECT 1")
+
+    assert backend.limits == [1]
+    assert frame.collect() == [{"id": 1}]
+    assert rows == [{"id": 1}]
 
 
 def test_only_compiled_sql_reaches_backend(store):
@@ -913,6 +975,7 @@ def _cast_injection_payload():
 
 def test_cast_type_injection_is_refused_at_compile():
     agent = make_agent()
+    agent.semantic = type("Semantic", (), {"dialect": "databricks"})()
     proposal = agent.validate(_cast_injection_payload())
     with pytest.raises(SqlCompilationError, match="not an allowed cast type") as raised:
         agent.compile(proposal)

@@ -30,6 +30,14 @@ class FakeDataFrame:
             return []
         return list(self._rows[0].keys())
 
+    def limit(self, n: int) -> "FakeDataFrame":
+        """Mirror the bounded Spark fallback used by governed row readers."""
+        return FakeDataFrame(self._rows[:n], self._name)
+
+    def collect(self) -> list[dict]:
+        """Mirror Spark collection while keeping returned rows detached."""
+        return [dict(row) for row in self._rows]
+
 
 class FakeColumn:
     """A lazy column expression for FakeDataFrame."""

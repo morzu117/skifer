@@ -64,3 +64,16 @@ dans le cœur), drift-guard entre `op_catalog` et la matrice, tests de parité c
 - Toute nouvelle op de `op_catalog` doit déclarer sa ligne de matrice et son test de parité, ou être
   `refused` hors Spark.
 - BigQuery, Fabric, règles Python portables et orchestration multi-cible sont hors périmètre.
+
+## Addendum du 28 novembre 2026 — contrat de connecteur v1
+
+Le contrat normatif des connecteurs porte désormais la version `1`, annoncée par
+`ConnectorCapabilities.contract_version`. Les trois contrats initiaux restent étroits et un quatrième,
+`RowsContract`, ajoute uniquement `fetch_rows(result, limit)`. Cette opération convertit au plus `limit`
+lignes du résultat natif en `list[dict[str, Any]]`, puis libère la ressource native. Elle ne constitue pas
+un DataFrame universel et n'ajoute aucune transformation au cœur.
+
+Les docstrings des quatre Protocols dans `core/connector.py` sont la spécification normative : noms
+littéraux non cités d'une à trois parties, identifiant d'instruction exclusivement fourni par la plateforme,
+propriété et libération explicites du résultat, publication atomique sans commit de la transaction appelante,
+et append aux mêmes noms de colonnes avec politique de contrôle des types documentée par le connecteur.

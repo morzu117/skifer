@@ -76,8 +76,10 @@ def test_format_kpi_extracts_value():
     row.__getitem__ = MagicMock(return_value=21770.24)
     df = MagicMock()
     df.collect.return_value = [row]
+    df.limit.return_value = df
 
     result = agent._format_kpi(df, sq, "CA 2024")
+    df.limit.assert_called_once_with(1)
     assert result.format == ResponseFormat.KPI
     assert result.kpi_value == 21770.24
     assert result.kpi_label == "chiffre_affaires"
@@ -90,6 +92,7 @@ def test_format_kpi_empty_dataframe_returns_none():
 
     df = MagicMock()
     df.collect.return_value = []
+    df.limit.return_value = df
 
     result = agent._format_kpi(df, sq, "CA vide")
     assert result.kpi_value is None
@@ -103,9 +106,39 @@ def test_format_kpi_spark_exception_propagates():
 
     df = MagicMock()
     df.collect.side_effect = Exception("Table or view not found: orders_view")
+    df.limit.return_value = df
 
     with pytest.raises(Exception, match="Table or view not found"):
         agent._format_kpi(df, sq, "CA 2024")
+
+
+def test_format_kpi_reads_one_connector_row_and_accepts_dict():
+    agent = _make_agent()
+    sq = _make_query(metrics=["chiffre_affaires"])
+    frame = object()
+
+    class Backend:
+        def __init__(self):
+            self.calls = []
+
+        def fetch_rows(self, result, limit):
+            self.calls.append((result, limit))
+            return [{"chiffre_affaires": 21770.24}]
+
+    backend = Backend()
+
+    result = agent._format_kpi(df=frame, semantic_query=sq, title="CA", backend=backend)
+
+    assert backend.calls == [(frame, 1)]
+    assert result.kpi_value == 21770.24
+
+
+def test_markdown_rendering_accepts_connector_dictionaries():
+    agent = _make_agent()
+
+    assert agent._df_to_markdown([{"country": "FR", "revenue": 12}], max_rows=1) == (
+        "| country | revenue |\n| --- | --- |\n| FR | 12 |"
+    )
 
 
 # ---------------------------------------------------------------------------

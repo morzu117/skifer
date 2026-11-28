@@ -2974,6 +2974,7 @@ def _render_agent_response_rich(console: object, response: object) -> None:
     try:
         from rich.table import Table as RichTable
         from .agentic.models import ResponseFormat
+        from .semantic.rows import fetch_bounded_rows
 
         result = getattr(response, "result", None)
         if result is None:
@@ -2991,13 +2992,17 @@ def _render_agent_response_rich(console: object, response: object) -> None:
             data_df = getattr(result, "data", None)
             if data_df is not None:
                 try:
-                    rows = data_df.limit(20).collect()
-                    cols = data_df.columns
+                    rows = fetch_bounded_rows(None, data_df, 20)
+                    if rows and isinstance(rows[0], dict):
+                        cols = list(rows[0])
+                    else:
+                        cols = data_df.columns
                     rt = RichTable(title=title or "Résultat")
                     for c in cols:
                         rt.add_column(c)
                     for row in rows:
-                        rt.add_row(*[str(v) for v in row])
+                        values = row.values() if isinstance(row, dict) else row
+                        rt.add_row(*[str(value) for value in values])
                     console.print(rt)
                 except Exception:
                     console.print(f"[dim]{title}[/dim]")

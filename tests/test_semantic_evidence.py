@@ -158,6 +158,7 @@ def test_public_backend_runtime_executes_without_spark(tmp_path, monkeypatch):
     result = runtime.query_with_evidence(_query())
 
     assert result.dataframe == {"dataframe": True}
+    assert result.backend is backend
     assert len(backend.sql) == 1
     assert result.evidence.sql_hash == hash_sql(backend.sql[0])
 

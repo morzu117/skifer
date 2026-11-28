@@ -27,6 +27,7 @@ from ._errors import sanitize_exception_message
 from ..semantic.access_policy import ConsumerContext, SemanticAccessDenied
 from ..semantic.evidence import SemanticExecutionError
 from ..semantic.llm_provider import LLMProvider, llm_span_scope
+from ..semantic.rows import fetch_bounded_rows
 from ..semantic.semantic import SemanticEngine
 from ..semantic.planner import SemanticPlanner
 from ..observability.tracing import (
@@ -552,7 +553,11 @@ class GenBIAgent:
                 mode=gate_mode,
                 deps=gate_deps,
             )
-            formatted = self._format_result(semantic_result.dataframe, semantic_query)
+            formatted = self._format_result(
+                semantic_result.dataframe,
+                semantic_query,
+                backend=semantic_result.backend,
+            )
             formatted.evidence = semantic_result.evidence
 
             return AgentResponse(
@@ -662,28 +667,33 @@ class GenBIAgent:
     # ------------------------------------------------------------------
 
     def _format_result(
-        self, df: Any, semantic_query: SemanticQuery
+        self, df: Any, semantic_query: SemanticQuery, *, backend: Any = None
     ) -> FormattedResult:
         """Produit un FormattedResult depuis le DataFrame et la SemanticQuery."""
         fmt = ResponseFormat(semantic_query.response_format)
         title = self._build_title(semantic_query)
 
         if fmt == ResponseFormat.KPI:
-            return self._format_kpi(df, semantic_query, title)
+            return self._format_kpi(df, semantic_query, title, backend=backend)
         elif fmt == ResponseFormat.CHART:
             return self._format_chart(df, semantic_query, title)
         elif fmt == ResponseFormat.TEXT_ANALYSIS:
-            return self._format_text_analysis(df, semantic_query, title)
+            return self._format_text_analysis(df, semantic_query, title, backend=backend)
         else:  # TABLE (default)
             return FormattedResult(format=ResponseFormat.TABLE, data=df, title=title)
 
     def _format_kpi(
-        self, df: Any, semantic_query: SemanticQuery, title: str
+        self,
+        df: Any,
+        semantic_query: SemanticQuery,
+        title: str,
+        *,
+        backend: Any = None,
     ) -> FormattedResult:
         """Extrait la valeur scalaire d'une agrégation globale."""
         met_name = semantic_query.metrics[0] if semantic_query.metrics else ""
         try:
-            rows = df.collect()
+            rows = fetch_bounded_rows(backend, df, 1)
             value = rows[0][met_name] if rows and met_name else None
         except (IndexError, KeyError):
             value = None
@@ -718,12 +728,17 @@ class GenBIAgent:
         )
 
     def _format_text_analysis(
-        self, df: Any, semantic_query: SemanticQuery, title: str
+        self,
+        df: Any,
+        semantic_query: SemanticQuery,
+        title: str,
+        *,
+        backend: Any = None,
     ) -> FormattedResult:
         """Appel LLM Step D pour générer un résumé narratif des données agrégées."""
         summary = None
         try:
-            rows = df.collect()
+            rows = fetch_bounded_rows(backend, df, 50)
             if rows:
                 table_md = self._df_to_markdown(rows, max_rows=50)
                 prompt = (
@@ -787,7 +802,9 @@ class GenBIAgent:
 
             elif fmt.format == ResponseFormat.TABLE:
                 try:
-                    rows = fmt.data.collect()
+                    rows = fetch_bounded_rows(
+                        self.semantic.core._get_backend(), fmt.data, 100
+                    )
                     if rows:
                         entry.table_markdown = self._df_to_markdown(rows, max_rows=100)
                 except Exception:
@@ -861,10 +878,12 @@ class GenBIAgent:
             return default
 
     def _df_to_markdown(self, rows: list, max_rows: int = 50) -> str:
-        """Converts a list of Spark Row objects to a markdown table string."""
+        """Convert connector dictionaries or Spark Rows to a markdown table."""
         if not rows:
             return ""
-        cols = list(rows[0].asDict().keys())
+        first = rows[0]
+        row_dict = first if isinstance(first, dict) else first.asDict()
+        cols = list(row_dict.keys())
         header = " | ".join(cols)
         sep = " | ".join(["---"] * len(cols))
         lines = [" | ".join(str(r[c]) for c in cols) for r in rows[:max_rows]]

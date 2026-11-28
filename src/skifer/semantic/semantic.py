@@ -597,7 +597,11 @@ class SemanticEngine:
             execution_status="succeeded",
             execution_duration_seconds=max(0.0, self._monotonic() - started),
         )
-        return SemanticResult(dataframe=dataframe, evidence=completed_evidence)
+        return SemanticResult(
+            dataframe=dataframe,
+            evidence=completed_evidence,
+            backend=backend,
+        )
 
 
     # ------------------------------------------------------------------
