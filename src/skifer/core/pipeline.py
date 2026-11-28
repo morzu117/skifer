@@ -31,7 +31,7 @@ def execute(parsed: ParsedSchema, connector: Any) -> ExecutionResult:
 
 
 def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
-    """Compile and publish an ordinary Delta table through a connector."""
+    """Compile and publish to ``fqn``; this path does not apply sink schema/table fields."""
     raw = parsed.raw
     if raw.get("data_product") is not None:
         raise PublicationRefused(

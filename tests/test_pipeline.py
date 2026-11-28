@@ -43,6 +43,23 @@ NON_TABLE_MATERIALIZATION_YAML = PIPELINE_YAML + """
 materialization: materialized_view
 """
 
+CAST_PIPELINE_YAML = """
+tables:
+  - name: orders
+    alias: ord
+select_final:
+  - [amount, amount, [cast:double]]
+"""
+
+DELTA_SINK_YAML = PIPELINE_YAML + """
+sink:
+  type: delta
+"""
+
+TABLE_MATERIALIZATION_YAML = PIPELINE_YAML + """
+materialization: table
+"""
+
 
 class MemoryConnector:
     def __init__(self, *, writes=("overwrite", "append")):
@@ -70,6 +87,22 @@ def test_report_uses_the_connector_dialect_without_calling_it():
 
     assert report(_parsed(), connector) == {}
     assert connector.calls == []
+
+
+def test_report_distinguishes_capabilities_by_connector_dialect():
+    databricks = MemoryConnector()
+    databricks.capabilities = ConnectorCapabilities("databricks", ())
+    duckdb = MemoryConnector()
+    duckdb.capabilities = ConnectorCapabilities("duckdb", ())
+
+    databricks_report = report(_parsed(CAST_PIPELINE_YAML), databricks)
+    duckdb_report = report(_parsed(CAST_PIPELINE_YAML), duckdb)
+
+    assert databricks_report["op:cast"].kind == "supported"
+    assert duckdb_report["op:cast"].kind == "conditional"
+    assert databricks_report != duckdb_report
+    assert databricks.calls == []
+    assert duckdb.calls == []
 
 
 def test_compile_resolves_sources_through_the_connector():
@@ -103,6 +136,25 @@ def test_publish_compiles_then_writes_the_requested_target():
     assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
     assert 'FROM "main"."orders"' in connector.calls[1][2]
     assert connector.calls[1][3] == "overwrite"
+
+
+@pytest.mark.parametrize(
+    ("yaml", "mode", "writes"),
+    [
+        (DELTA_SINK_YAML, "overwrite", ("overwrite",)),
+        (TABLE_MATERIALIZATION_YAML, "overwrite", ("overwrite",)),
+        (PIPELINE_YAML, "append", ("append",)),
+    ],
+)
+def test_publish_accepts_declared_table_paths(yaml, mode, writes):
+    connector = MemoryConnector(writes=writes)
+
+    publish(_parsed(yaml), connector, "analytics.orders", mode)
+
+    assert connector.calls[0] == ("resolve_fqn", "orders")
+    assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
+    assert 'FROM "main"."orders"' in connector.calls[1][2]
+    assert connector.calls[1][3] == mode
 
 
 @pytest.mark.parametrize(

@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares a governed `data_product`, a non-Delta sink, a non-table materialization,
   or a write mode absent from the connector capabilities; certified publication is
   explicitly directed through `SkiferEngine`.
+  The explicit publication FQN is authoritative; connector publication does not apply optional
+  `sink.schema` or `sink.table` fields.
 - **Plan 47.10 — normative connector contract v1 and bounded row access (S4, D3).**
   `ConnectorCapabilities` now advertises the backward-compatible `CONTRACT_VERSION = 1`, and the
   fourth narrow, runtime-checkable `RowsContract` converts at most a caller-supplied limit of a native
