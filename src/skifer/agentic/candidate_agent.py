@@ -48,6 +48,7 @@ from skifer.semantic.dependencies import SemanticDependency
 from skifer.semantic.evidence import MetricEvidence, SemanticEvidence, hash_sql
 from skifer.semantic.domain import parse_relationships
 from skifer.semantic.planner import MetricRef, PlannedJoin, SemanticPlanner, find_unsafe_fanout
+from skifer.semantic.rows import fetch_bounded_rows
 
 from .models import AgentResponse, FormattedResult, ResponseFormat
 
@@ -673,7 +674,11 @@ class MetricCandidateAgent:
 
     def compile(self, proposal: ValidatedProposal) -> str:
         """The only SQL that ever runs: ``compile_select`` of the validated schema."""
-        return compile_select(parse_to_ir(proposal.schema_dict), allow_raw_sql=False)
+        return compile_select(
+            parse_to_ir(proposal.schema_dict),
+            allow_raw_sql=False,
+            dialect=self.semantic.dialect,
+        )
 
     def _execute(self, sql: str) -> tuple[Any, list[dict[str, Any]]]:
         """``EXPLAIN`` then the statement, bounded by ``row_limit`` and ``timeout_seconds``.
@@ -687,8 +692,11 @@ class MetricCandidateAgent:
         def run() -> None:
             try:
                 backend.execute_sql("EXPLAIN " + sql)
-                frame = backend.execute_sql(sql).limit(self.row_limit)
-                box["rows"] = [_row_dict(row) for row in frame.collect()]
+                frame = backend.execute_sql(sql)
+                box["rows"] = [
+                    _row_dict(row)
+                    for row in fetch_bounded_rows(backend, frame, self.row_limit)
+                ]
                 box["frame"] = frame
             except BaseException as exc:  # re-raised in the caller's thread
                 box["error"] = exc
@@ -772,7 +780,13 @@ class MetricCandidateAgent:
             origin_question=_without_values(question, values),
             origin_question_hash=question_hash(question),
             schema_dict=schema,
-            sql_hash=hash_sql(compile_select(parse_to_ir(schema), allow_raw_sql=False)),
+            sql_hash=hash_sql(
+                compile_select(
+                    parse_to_ir(schema),
+                    allow_raw_sql=False,
+                    dialect=self.semantic.dialect,
+                )
+            ),
             fingerprint=fingerprint,
             tables_used=proposal.tables_used,
             columns_used=self._columns_used(proposal),

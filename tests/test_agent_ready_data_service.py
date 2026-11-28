@@ -132,6 +132,16 @@ class BoundedDataFrame:
         return list(self.rows)
 
 
+class CursorRowsBackend:
+    def __init__(self):
+        self.calls = []
+
+    def fetch_rows(self, result, limit):
+        self.calls.append((result, limit))
+        result["closed"] = True
+        return list(result["rows"][:limit])
+
+
 def _evidence():
     now = datetime(2026, 1, 3, tzinfo=timezone.utc)
     return SemanticEvidence(
@@ -159,6 +169,7 @@ class FakeSemanticEngine:
         self.dataframe = BoundedDataFrame(rows if rows is not None else [{"value": 1}])
         self.query_calls = []
         self.query_error = None
+        self.backend = None
 
     def list_models(self):
         return list(reversed(self.catalog))
@@ -173,7 +184,7 @@ class FakeSemanticEngine:
         self.query_calls.append((query, kwargs))
         if self.query_error is not None:
             raise self.query_error
-        return SemanticResult(self.dataframe, _evidence())
+        return SemanticResult(self.dataframe, _evidence(), backend=self.backend)
 
 
 def _graph():
@@ -331,6 +342,20 @@ def test_query_accepts_bounded_connector_rows_without_spark():
 
     envelope = service.query(_ctx("query:execute"), SemanticQuery("model-00"), limit=2)
 
+    assert envelope.rows == [{"id": 0}, {"id": 1}]
+    assert envelope.truncated is True
+
+
+def test_query_reads_cursor_result_through_rows_contract():
+    service, engine = _service()
+    cursor = {"rows": [{"id": index} for index in range(4)], "closed": False}
+    engine.dataframe = cursor
+    engine.backend = CursorRowsBackend()
+
+    envelope = service.query(_ctx("query:execute"), SemanticQuery("model-00"), limit=2)
+
+    assert engine.backend.calls == [(cursor, 3)]
+    assert cursor["closed"] is True
     assert envelope.rows == [{"id": 0}, {"id": 1}]
     assert envelope.truncated is True
 

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Plan 47.13 — governed row reads use the shared connector contract.** Semantic query
+  results now retain their backend and expose bounded row access through `RowsContract`,
+  while list/tuple and Spark-compatible results keep their existing bounded behaviour.
+  Governed service, agent, candidate and CLI reads use the shared adapter; connector rows
+  may be dictionaries without changing rendered output, and metric candidates compile for
+  the semantic engine's selected SQL dialect.
+
 ### Security
 - **Plan 47.1 — `cast:` type is a closed grammar in the SQL compiler (R1).** The type of a
   `cast:` operation was interpolated raw into the compiled SQL, so

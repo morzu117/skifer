@@ -40,6 +40,7 @@ from skifer.cli import (
     run_semantic_metric_views,
     run_semantic_sync,
     run_semantic_validate,
+    _render_agent_response_rich,
     _run_api,
 )
 from skifer.core.ir import parse_to_ir
@@ -77,6 +78,28 @@ def _write_yaml(path: Path, payload: dict) -> None:
         yaml.safe_dump(payload, sort_keys=False, allow_unicode=True, default_flow_style=False),
         encoding="utf-8",
     )
+
+
+def test_agent_table_renderer_accepts_bounded_connector_dictionaries():
+    pytest.importorskip("rich")
+    from skifer.agentic.models import ResponseFormat
+    from rich.console import Console
+
+    console = Console(record=True, width=80)
+    response = SimpleNamespace(
+        result=SimpleNamespace(
+            format=ResponseFormat.TABLE,
+            data=[{"country": "FR", "revenue": 12}],
+            title="Revenue",
+        )
+    )
+
+    _render_agent_response_rich(console, response)
+
+    rendered = console.export_text()
+    assert "country" in rendered
+    assert "FR" in rendered
+    assert "12" in rendered
 
 
 AUDIT_FULLY_COVERED = """\

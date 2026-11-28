@@ -12,6 +12,7 @@ from typing import Any
 from skifer.core.connector import ExecutionResult  # noqa: F401 — public compatibility re-export
 
 from .access_policy import PolicyEvaluation
+from .rows import fetch_bounded_rows
 
 
 SQL_HASH_ALGORITHM = "sha256"
@@ -356,6 +357,11 @@ class SemanticEvidence:
 class SemanticResult:
     dataframe: Any
     evidence: SemanticEvidence
+    backend: Any = field(default=None, repr=False, compare=False)
+
+    def rows(self, limit: int) -> list[Any]:
+        """Return a bounded, connector-neutral row collection."""
+        return fetch_bounded_rows(self.backend, self.dataframe, limit)
 
 
 def build_metric_evidence(

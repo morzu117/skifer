@@ -369,14 +369,7 @@ class AgentReadyDataService:
         )
         if not isinstance(result.evidence, SemanticEvidence):
             raise ResourceUnavailable("The semantic engine returned invalid evidence.")
-        frame = result.dataframe
-        if isinstance(frame, (list, tuple)):
-            # Connector backends may return already bounded, JSON-like rows.
-            # The connector owns the upstream row/byte budget; the service
-            # still applies its own response limit before serialization.
-            collected = frame[: limit + 1]
-        else:
-            collected = frame.limit(limit + 1).collect()
+        collected = result.rows(limit + 1)
         truncated = len(collected) > limit
         rows = [self._row_to_json(row, index) for index, row in enumerate(collected[:limit])]
         return QueryEnvelope(
