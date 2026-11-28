@@ -1,5 +1,7 @@
 """The shared suite accepts the reference connector and catches each broken promise."""
 
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +34,10 @@ def _suite(connector_type=DuckDBConnector, **flags):
 def _assert_detected(check: str, connector_type=DuckDBConnector, **flags):
     with pytest.raises(AssertionError):
         getattr(_suite(connector_type, **flags), check)()
+
+
+def _quote_relation(connector, name):
+    return ".".join(f'"{part}"' for part in connector.resolve_fqn(name).split("."))
 
 
 def test_normalization_is_the_connector_parity_normalization():
@@ -99,9 +105,20 @@ class ExcessResolvedPartsConnector(DuckDBConnector):
         return f"catalog.schema.extra.{name.rsplit('.', 1)[-1]}"
 
 
+class ConstantResolvedNameConnector(DuckDBConnector):
+    def resolve_fqn(self, name):
+        return "a.b.c"
+
+
 def test_conformance_detects_fqn_with_too_many_parts():
     _assert_detected(
         "test_resolve_fqn_accepts_one_to_three_parts", ExcessResolvedPartsConnector
+    )
+
+
+def test_conformance_detects_resolve_fqn_that_discards_requested_parts():
+    _assert_detected(
+        "test_resolve_fqn_accepts_one_to_three_parts", ConstantResolvedNameConnector
     )
 
 
@@ -118,9 +135,21 @@ class UnknownTableExistsConnector(DuckDBConnector):
         return True
 
 
+class ExistingTableMissingConnector(DuckDBConnector):
+    def table_exists(self, fqn):
+        return False
+
+
 def test_conformance_detects_unknown_table_reported_as_existing():
     _assert_detected(
         "test_catalog_reports_an_unknown_table_as_absent", UnknownTableExistsConnector
+    )
+
+
+def test_conformance_detects_created_table_reported_as_absent():
+    _assert_detected(
+        "test_catalog_reports_a_created_table_as_present",
+        ExistingTableMissingConnector,
     )
 
 
@@ -168,6 +197,31 @@ class PermissiveAppendConnector(IgnoredAppendConnector):
     pass
 
 
+class MutatingRejectedAppendConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "append":
+            self.connection.execute(
+                f"UPDATE {_quote_relation(self, fqn)} SET id = 999"
+            )
+            raise ValueError("append refused after changing the target")
+        return super().write_table(fqn, select_sql, mode)
+
+
+class MutatingRejectedViewAppendConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "append":
+            target = _quote_relation(self, fqn)
+            self.connection.execute(f"DROP VIEW {target}")
+            self.connection.execute(f"CREATE TABLE {target} AS SELECT 999 AS id")
+            raise ValueError("append refused after replacing the view")
+        return super().write_table(fqn, select_sql, mode)
+
+
+class WrongViewDefinitionConnector(DuckDBConnector):
+    def create_or_replace_view(self, fqn, select_sql):
+        return super().create_or_replace_view(fqn, "SELECT 999 AS id")
+
+
 def test_conformance_detects_append_to_an_absent_table():
     _assert_detected("test_append_refuses_an_absent_table", PermissiveAppendConnector)
 
@@ -176,12 +230,34 @@ def test_conformance_detects_append_to_a_view():
     _assert_detected("test_append_refuses_a_view", PermissiveAppendConnector)
 
 
+def test_conformance_detects_a_view_that_does_not_publish_its_select():
+    _assert_detected("test_append_refuses_a_view", WrongViewDefinitionConnector)
+
+
+def test_conformance_detects_rejected_view_append_that_changes_the_view():
+    _assert_detected(
+        "test_append_refuses_a_view", MutatingRejectedViewAppendConnector
+    )
+
+
 def test_conformance_detects_append_with_additional_columns():
     _assert_detected("test_append_refuses_additional_columns", PermissiveAppendConnector)
 
 
+def test_conformance_detects_rejected_extra_columns_that_change_the_table():
+    _assert_detected(
+        "test_append_refuses_additional_columns", MutatingRejectedAppendConnector
+    )
+
+
 def test_conformance_detects_append_with_missing_columns():
     _assert_detected("test_append_refuses_missing_columns", PermissiveAppendConnector)
+
+
+def test_conformance_detects_rejected_missing_columns_that_change_the_table():
+    _assert_detected(
+        "test_append_refuses_missing_columns", MutatingRejectedAppendConnector
+    )
 
 
 class UntypedAppendConnector(DuckDBConnector):
@@ -192,13 +268,39 @@ def test_conformance_detects_missing_declared_append_type_check():
     _assert_detected("test_append_type_check_matches_declaration", UntypedAppendConnector)
 
 
+def test_conformance_detects_rejected_wrong_type_that_changes_the_table():
+    _assert_detected(
+        "test_append_type_check_matches_declaration", MutatingRejectedAppendConnector
+    )
+
+
 class UnknownModeConnector(DuckDBConnector):
     def write_table(self, fqn, select_sql, mode):
         return super().write_table(fqn, select_sql, "overwrite")
 
 
+class MutatingRejectedUnknownModeConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "unknown":
+            if self.table_exists(fqn):
+                self.connection.execute(
+                    f"UPDATE {_quote_relation(self, fqn)} SET id = 999"
+                )
+            else:
+                super().write_table(fqn, select_sql, "overwrite")
+            raise ValueError("mode refused after changing the target")
+        return super().write_table(fqn, select_sql, mode)
+
+
 def test_conformance_detects_an_accepted_unknown_write_mode():
     _assert_detected("test_write_table_refuses_an_unknown_mode", UnknownModeConnector)
+
+
+def test_conformance_detects_rejected_unknown_mode_that_changes_the_table():
+    _assert_detected(
+        "test_write_table_refuses_an_unknown_mode",
+        MutatingRejectedUnknownModeConnector,
+    )
 
 
 class UnvalidatedSqlConnector(DuckDBConnector):
@@ -209,12 +311,31 @@ class UnvalidatedSqlConnector(DuckDBConnector):
         return None
 
 
+class SideEffectingMultiStatementConnector(DuckDBConnector):
+    def _execute_second_statement_then_refuse(self, select_sql):
+        second = select_sql.split(";", 1)[1]
+        self.connection.execute(second)
+        raise ValueError("multiple statements refused after executing the second")
+
+    def create_or_replace_view(self, fqn, select_sql):
+        return self._execute_second_statement_then_refuse(select_sql)
+
+    def write_table(self, fqn, select_sql, mode):
+        return self._execute_second_statement_then_refuse(select_sql)
+
+
 def test_conformance_detects_non_select_view_definition():
     _assert_detected("test_view_refuses_a_non_select", UnvalidatedSqlConnector)
 
 
 def test_conformance_detects_multi_statement_view_definition():
     _assert_detected("test_view_refuses_multiple_statements", UnvalidatedSqlConnector)
+
+
+def test_conformance_detects_rejected_multi_statement_view_with_side_effect():
+    _assert_detected(
+        "test_view_refuses_multiple_statements", SideEffectingMultiStatementConnector
+    )
 
 
 def test_conformance_detects_non_select_table_definition():
@@ -225,6 +346,12 @@ def test_conformance_detects_multi_statement_table_definition():
     _assert_detected("test_table_refuses_multiple_statements", UnvalidatedSqlConnector)
 
 
+def test_conformance_detects_rejected_multi_statement_table_with_side_effect():
+    _assert_detected(
+        "test_table_refuses_multiple_statements", SideEffectingMultiStatementConnector
+    )
+
+
 class CommittingConnector(DuckDBConnector):
     committed = False
 
@@ -233,6 +360,20 @@ class CommittingConnector(DuckDBConnector):
         self.connection.execute("COMMIT")
         self.committed = True
         return result
+
+    def execute_sql_with_metadata(self, sql):
+        if self.committed and sql == "ROLLBACK":
+            return ExecutionResult(dataframe=None)
+        return super().execute_sql_with_metadata(sql)
+
+
+class CommittingThenRefusingConnector(DuckDBConnector):
+    committed = False
+
+    def write_table(self, fqn, select_sql, mode):
+        self.connection.execute("COMMIT")
+        self.committed = True
+        raise ValueError("publication refused after committing the caller transaction")
 
     def execute_sql_with_metadata(self, sql):
         if self.committed and sql == "ROLLBACK":
@@ -251,6 +392,43 @@ def test_conformance_detects_join_when_transaction_refusal_is_declared():
         "test_publication_obeys_caller_transaction_declaration",
         joins_caller_transaction=False,
     )
+
+
+def test_conformance_detects_commit_before_declared_transaction_refusal():
+    _assert_detected(
+        "test_publication_obeys_caller_transaction_declaration",
+        CommittingThenRefusingConnector,
+        joins_caller_transaction=False,
+    )
+
+
+class ConformanceSentinel(BaseException):
+    pass
+
+
+def test_conformance_assert_raises_does_not_swallow_base_exceptions():
+    def raise_sentinel():
+        raise ConformanceSentinel
+
+    with pytest.raises(ConformanceSentinel):
+        ConnectorConformance._assert_raises(ValueError, raise_sentinel)
+
+
+class CleanupBaseExceptionConnector(DuckDBConnector):
+    rollback_count = 0
+
+    def execute_sql_with_metadata(self, sql):
+        if sql == "ROLLBACK":
+            self.rollback_count += 1
+            if self.rollback_count == 2:
+                raise ConformanceSentinel
+        return super().execute_sql_with_metadata(sql)
+
+
+def test_conformance_transaction_cleanup_does_not_swallow_base_exceptions():
+    with pytest.raises(ConformanceSentinel):
+        suite = _suite(CleanupBaseExceptionConnector)
+        suite.test_publication_obeys_caller_transaction_declaration()
 
 
 class InventedStatementIdConnector(DuckDBConnector):
@@ -272,6 +450,27 @@ class UnboundedRowsConnector(DuckDBConnector):
 
 def test_conformance_detects_unbounded_fetch_rows():
     _assert_detected("test_fetch_rows_is_bounded", UnboundedRowsConnector)
+
+
+class ShortRowsConnector(DuckDBConnector):
+    def fetch_rows(self, result, limit):
+        return super().fetch_rows(result, max(limit - 1, 0))
+
+
+def test_conformance_detects_too_few_rows_when_limit_is_available():
+    _assert_detected("test_fetch_rows_is_bounded", ShortRowsConnector)
+
+
+class PaddedRowsConnector(DuckDBConnector):
+    def fetch_rows(self, result, limit):
+        rows = super().fetch_rows(result, limit)
+        while len(rows) < limit:
+            rows.append({"id": 999})
+        return rows
+
+
+def test_conformance_detects_too_many_rows_when_result_is_shorter_than_limit():
+    _assert_detected("test_fetch_rows_is_bounded", PaddedRowsConnector)
 
 
 class TupleRowsConnector(DuckDBConnector):
@@ -301,6 +500,17 @@ def test_conformance_detects_non_string_row_keys():
     _assert_detected("test_fetch_rows_returns_dicts_with_string_keys", NonStringKeyConnector)
 
 
+class MissingSelectedKeyConnector(DuckDBConnector):
+    def fetch_rows(self, result, limit):
+        return [{"Identifier": 1}]
+
+
+def test_conformance_detects_rows_missing_a_selected_column_key():
+    _assert_detected(
+        "test_fetch_rows_returns_dicts_with_string_keys", MissingSelectedKeyConnector
+    )
+
+
 class NegativeLimitConnector(DuckDBConnector):
     def fetch_rows(self, result, limit):
         if limit < 0:
@@ -319,3 +529,26 @@ class NonemptyZeroLimitConnector(DuckDBConnector):
 
 def test_conformance_detects_nonempty_zero_limit():
     _assert_detected("test_fetch_rows_honors_zero_limit", NonemptyZeroLimitConnector)
+
+
+def test_conformance_relation_suffix_is_unique_per_suite_instance():
+    first = _suite()
+    second = _suite()
+    first_target = first._relation_name("target")
+    assert first_target.endswith(first._conformance_suffix)
+    assert second._relation_name("target") != first_target
+
+
+def test_importing_testing_in_a_fresh_interpreter_loads_no_test_or_database_framework():
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import skifer.testing; "
+            "assert 'pytest' not in sys.modules; assert 'duckdb' not in sys.modules",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0, probe.stderr
