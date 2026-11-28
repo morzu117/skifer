@@ -37,6 +37,48 @@ class MinimalConnector:
         pass
 
 
+class LegacyConnector:
+    def execute_sql_with_metadata(self, sql):
+        return ExecutionResult(dataframe=[])
+
+    def table_exists(self, fqn):
+        return True
+
+    def columns(self, fqn):
+        return [ColumnInfo("id", "integer")]
+
+    def resolve_fqn(self, name):
+        return f"main.{name}"
+
+    def create_or_replace_view(self, fqn, select_sql):
+        pass
+
+    def write_table(self, fqn, select_sql, mode):
+        pass
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [ExecutionContract, CatalogContract, PublicationContract],
+)
+def test_legacy_connector_keeps_satisfying_pre_v1_contracts(contract):
+    connector = LegacyConnector()
+    assert isinstance(connector, contract)
+    assert not isinstance(connector, RowsContract)
+
+
+def test_fetch_rows_only_connector_satisfies_only_rows_contract():
+    class FetchRowsOnly:
+        def fetch_rows(self, result, limit):
+            return [dict(row) for row in result[:limit]]
+
+    connector = FetchRowsOnly()
+    assert isinstance(connector, RowsContract)
+    assert not isinstance(connector, ExecutionContract)
+    assert not isinstance(connector, CatalogContract)
+    assert not isinstance(connector, PublicationContract)
+
+
 @pytest.mark.parametrize(
     "contract",
     [ExecutionContract, RowsContract, CatalogContract, PublicationContract],
@@ -53,6 +95,10 @@ def test_execution_result_compatibility_export():
     assert SemanticExecutionResult is PublicExecutionResult is ExecutionResult
     assert ExecutionResult([]).metadata == {}
     assert ExecutionResult([]).metadata is not ExecutionResult([]).metadata
+
+
+def test_execution_result_statement_id_defaults_to_none():
+    assert ExecutionResult(dataframe=[]).statement_id is None
 
 
 def test_capabilities_validate_dialect_and_are_frozen():
