@@ -87,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.10 — normative connector contract v1 and bounded row access (S4, D3).**
+  `ConnectorCapabilities` now advertises the backward-compatible `CONTRACT_VERSION = 1`, and the
+  fourth narrow, runtime-checkable `RowsContract` converts at most a caller-supplied limit of a native
+  execution result into `list[dict]` before releasing it. The four protocol docstrings now specify
+  unquoted one-to-three-part names, platform-issued statement IDs, result ownership, atomic publication
+  without committing a caller transaction, and append column/type obligations. ADR 0001 records why
+  bounded row access is not a universal DataFrame contract.
 - **Plan 47.0 — the wheels are built, installed and imported alone.** New
   `scripts/check_wheels.py` builds the four wheels (`pip wheel --no-deps`), checks from
   their `RECORD`s that the file lists are disjoint and equal to what the `force-include`
