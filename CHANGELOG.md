@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   normalization is copied unchanged from the connector oracle, and a DuckDB reference plus
   deliberately faulty variants prove that every check detects its corresponding violation.
   Refusal atomicity, view publication, transaction ownership, exact bounded rows, FQN preservation and isolated imports are now pinned by variants that the initial kit missed.
+  Default qualification, refusal side effects and portable DML rollback markers are now covered explicitly.
 - **Plan 47.11 — shared connector pipeline orchestration (R3, S4, D5).** The
   Spark-free `skifer-core` wheel now owns four stateless functions to report SQL
   capabilities, compile a parsed schema with connector FQN resolution, execute it,

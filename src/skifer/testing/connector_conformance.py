@@ -65,13 +65,9 @@ class ConnectorConformance:
             f"Expected an unquoted FQN, got {value!r}"
         )
         requested_parts = requested.split(".")
-        assert parts[-1] == requested_parts[-1], (
-            f"resolve_fqn changed relation name {requested_parts[-1]!r} to {parts[-1]!r}"
+        assert parts[-len(requested_parts) :] == requested_parts, (
+            f"Expected {requested!r} as an exact suffix of resolved FQN {value!r}"
         )
-        if len(requested_parts) > 1:
-            assert parts == requested_parts, (
-                f"resolve_fqn changed qualified name {requested!r} to {value!r}"
-            )
 
     @staticmethod
     def _execute(connector, sql: str) -> ExecutionResult:
@@ -287,13 +283,16 @@ class ConnectorConformance:
 
     def test_view_refuses_a_non_select(self):
         with self._connector() as connector:
+            view = self._relation_name("non_select_view")
             side_effect = self._relation_name("non_select_view_side_effect")
             self._assert_raises(
                 ValueError,
                 connector.create_or_replace_view,
-                self._relation_name("non_select_view"),
+                view,
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} (id INTEGER)",
             )
+            assert connector.table_exists(view) is False
+            assert connector.table_exists(side_effect) is False
 
     def test_view_refuses_multiple_statements(self):
         with self._connector() as connector:
@@ -306,18 +305,22 @@ class ConnectorConformance:
                 "SELECT 1 AS id; "
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} AS SELECT 2 AS id",
             )
+            assert connector.table_exists(view) is False
             assert connector.table_exists(side_effect) is False
 
     def test_table_refuses_a_non_select(self):
         with self._connector() as connector:
+            target = self._relation_name("non_select_table")
             side_effect = self._relation_name("non_select_table_side_effect")
             self._assert_raises(
                 ValueError,
                 connector.write_table,
-                self._relation_name("non_select_table"),
+                target,
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} (id INTEGER)",
                 "overwrite",
             )
+            assert connector.table_exists(target) is False
+            assert connector.table_exists(side_effect) is False
 
     def test_table_refuses_multiple_statements(self):
         with self._connector() as connector:
@@ -331,18 +334,18 @@ class ConnectorConformance:
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} AS SELECT 2 AS id",
                 "overwrite",
             )
+            assert connector.table_exists(target) is False
             assert connector.table_exists(side_effect) is False
 
     def test_publication_obeys_caller_transaction_declaration(self):
         with self._connector() as connector:
             marker = self._relation_name("transaction_marker")
             target = self._relation_name("transaction_target")
+            marker_fqn = connector.resolve_fqn(marker)
+            self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
             self._execute(connector, "BEGIN")
             try:
-                self._execute(
-                    connector,
-                    f"CREATE TABLE {connector.resolve_fqn(marker)} AS SELECT 1 AS id",
-                )
+                self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                 if self.joins_caller_transaction:
                     connector.write_table(
                         target,
@@ -358,7 +361,8 @@ class ConnectorConformance:
                         "overwrite",
                     )
                 self._execute(connector, "ROLLBACK")
-                assert connector.table_exists(marker) is False
+                assert connector.table_exists(marker) is True
+                assert self._read_rows(connector, f"SELECT id FROM {marker_fqn}") == []
                 assert connector.table_exists(target) is False
             finally:
                 try:

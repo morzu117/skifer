@@ -110,6 +110,14 @@ class ConstantResolvedNameConnector(DuckDBConnector):
         return "a.b.c"
 
 
+class DefaultCatalogConnector(DuckDBConnector):
+    def resolve_fqn(self, name):
+        resolved = super().resolve_fqn(name)
+        if len(resolved.split(".")) == 2:
+            return f"default_catalog.{resolved}"
+        return resolved
+
+
 def test_conformance_detects_fqn_with_too_many_parts():
     _assert_detected(
         "test_resolve_fqn_accepts_one_to_three_parts", ExcessResolvedPartsConnector
@@ -120,6 +128,11 @@ def test_conformance_detects_resolve_fqn_that_discards_requested_parts():
     _assert_detected(
         "test_resolve_fqn_accepts_one_to_three_parts", ConstantResolvedNameConnector
     )
+
+
+def test_conformance_accepts_default_catalog_qualification():
+    suite = _suite(DefaultCatalogConnector)
+    suite.test_resolve_fqn_accepts_one_to_three_parts()
 
 
 def test_conformance_detects_accepted_identifier_quotes():
@@ -324,8 +337,24 @@ class SideEffectingMultiStatementConnector(DuckDBConnector):
         return self._execute_second_statement_then_refuse(select_sql)
 
 
+class SideEffectingNonSelectConnector(DuckDBConnector):
+    def _execute_then_refuse(self, select_sql):
+        self.connection.execute(select_sql)
+        raise ValueError("non-SELECT refused after execution")
+
+    def create_or_replace_view(self, fqn, select_sql):
+        return self._execute_then_refuse(select_sql)
+
+    def write_table(self, fqn, select_sql, mode):
+        return self._execute_then_refuse(select_sql)
+
+
 def test_conformance_detects_non_select_view_definition():
     _assert_detected("test_view_refuses_a_non_select", UnvalidatedSqlConnector)
+
+
+def test_conformance_detects_rejected_non_select_view_with_side_effect():
+    _assert_detected("test_view_refuses_a_non_select", SideEffectingNonSelectConnector)
 
 
 def test_conformance_detects_multi_statement_view_definition():
@@ -340,6 +369,10 @@ def test_conformance_detects_rejected_multi_statement_view_with_side_effect():
 
 def test_conformance_detects_non_select_table_definition():
     _assert_detected("test_table_refuses_a_non_select", UnvalidatedSqlConnector)
+
+
+def test_conformance_detects_rejected_non_select_table_with_side_effect():
+    _assert_detected("test_table_refuses_a_non_select", SideEffectingNonSelectConnector)
 
 
 def test_conformance_detects_multi_statement_table_definition():
