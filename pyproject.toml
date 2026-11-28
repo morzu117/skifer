@@ -185,6 +185,7 @@ source_modules = [
     "skifer.core.capability_matrix",
     "skifer.core.dialect",
     "skifer.core.pipeline",
+    "skifer.testing",
 ]
 forbidden_modules = [
     "skifer.semantic",

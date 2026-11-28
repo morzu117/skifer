@@ -32,10 +32,17 @@ def _contract_core_modules() -> set[str]:
     core = next(
         c for c in contracts
         if c.get("source_modules")
-        and all(m.startswith("skifer.core.") for m in c["source_modules"])
+        and all(
+            m.startswith("skifer.core.") or m == "skifer.testing"
+            for m in c["source_modules"]
+        )
         and "pyspark" in c.get("forbidden_modules", [])
     )
-    return {module.rsplit(".", 1)[-1] for module in core["source_modules"]}
+    return {
+        module.rsplit(".", 1)[-1]
+        for module in core["source_modules"]
+        if module.startswith("skifer.core.")
+    }
 
 
 def _wheel_core_modules() -> set[str]:
@@ -59,6 +66,19 @@ def test_skifer_core_wheel_ships_exactly_the_contract_core_modules():
         "skifer-core wheel diverges from the import-linter language-core contract: "
         f"only in wheel={sorted(wheel - contract)}, only in contract={sorted(contract - wheel)}"
     )
+
+
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_skifer_core_wheel_ships_the_testing_kit_guarded_by_the_core_contract():
+    contracts = _load("pyproject.toml")["tool"]["importlinter"]["contracts"]
+    language_contract = next(
+        contract for contract in contracts
+        if "skifer.core.pipeline" in contract.get("source_modules", [])
+    )
+    force_include = _force_include("packaging/skifer-core/pyproject.toml")
+
+    assert "skifer.testing" in language_contract["source_modules"]
+    assert force_include["../../src/skifer/testing"] == "skifer/testing"
 
 
 def test_importing_core_engine_does_not_eagerly_load_the_runtime():

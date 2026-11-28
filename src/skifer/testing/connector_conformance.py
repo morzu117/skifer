@@ -1,0 +1,337 @@
+"""Reusable connector contract checks with no test-runner dependency."""
+
+from contextlib import contextmanager
+from typing import Any, Iterator
+
+from skifer.core.connector import (
+    CONTRACT_VERSION,
+    CatalogContract,
+    ColumnInfo,
+    ConnectorCapabilities,
+    ExecutionContract,
+    ExecutionResult,
+    PublicationContract,
+    RowsContract,
+)
+
+
+class ConnectorConformance:
+    """Base test suite for implementations of Skifer's connector contract.
+
+    Subclasses provide a fresh connector from :meth:`make_connector` and declare
+    whether append validates types and publication joins a transaction opened by
+    the caller.  The methods deliberately use only plain assertions and
+    ``try``/``except`` so any test runner can collect or call them.
+    """
+
+    append_checks_types: bool
+    joins_caller_transaction: bool
+
+    def make_connector(self):
+        """Return a fresh connector whose catalog may be changed by one check."""
+        raise NotImplementedError
+
+    @contextmanager
+    def _connector(self) -> Iterator[Any]:
+        connector = self.make_connector()
+        try:
+            yield connector
+        finally:
+            close = getattr(connector, "close", None)
+            if callable(close):
+                close()
+
+    @staticmethod
+    def _assert_raises(error_type, function, *args) -> BaseException:
+        try:
+            function(*args)
+        except error_type as exc:
+            return exc
+        except BaseException as exc:
+            raise AssertionError(
+                f"Expected {error_type.__name__}, got {type(exc).__name__}: {exc}"
+            ) from exc
+        raise AssertionError(f"Expected {error_type.__name__} to be raised")
+
+    @staticmethod
+    def _assert_literal_fqn(value: str) -> None:
+        assert isinstance(value, str), f"resolve_fqn returned {type(value).__name__}, not str"
+        parts = value.split(".")
+        assert 1 <= len(parts) <= 3, f"Expected one to three FQN parts, got {value!r}"
+        assert all(part.strip() for part in parts), f"Expected non-empty FQN parts, got {value!r}"
+        assert not any(char in value for char in "`\"'[]"), (
+            f"Expected an unquoted FQN, got {value!r}"
+        )
+
+    @staticmethod
+    def _execute(connector, sql: str) -> ExecutionResult:
+        result = connector.execute_sql_with_metadata(sql)
+        assert isinstance(result, ExecutionResult), (
+            "execute_sql_with_metadata must return ExecutionResult"
+        )
+        return result
+
+    def _read_rows(self, connector, sql: str, limit: int = 10) -> list[dict[str, Any]]:
+        result = self._execute(connector, sql)
+        return connector.fetch_rows(result.dataframe, limit)
+
+    def _make_two_column_table(self, connector, name: str = "conformance_target") -> None:
+        connector.write_table(
+            name,
+            "SELECT 1 AS id, 'first' AS label",
+            "overwrite",
+        )
+
+    def test_declares_behavior_flags(self):
+        assert isinstance(self.append_checks_types, bool)
+        assert isinstance(self.joins_caller_transaction, bool)
+
+    def test_implements_all_four_contracts(self):
+        with self._connector() as connector:
+            for contract in (
+                ExecutionContract,
+                RowsContract,
+                CatalogContract,
+                PublicationContract,
+            ):
+                assert isinstance(connector, contract), (
+                    f"{type(connector).__name__} does not implement {contract.__name__}"
+                )
+
+    def test_capabilities_are_valid(self):
+        with self._connector() as connector:
+            assert isinstance(connector.capabilities, ConnectorCapabilities)
+
+    def test_contract_version_is_current(self):
+        with self._connector() as connector:
+            assert connector.capabilities.contract_version == CONTRACT_VERSION
+
+    def test_resolve_fqn_accepts_one_to_three_parts(self):
+        with self._connector() as connector:
+            for name in ("table_name", "schema_name.table_name", "catalog.schema.table_name"):
+                self._assert_literal_fqn(connector.resolve_fqn(name))
+
+    def test_resolve_fqn_refuses_quoted_names(self):
+        with self._connector() as connector:
+            for name in ('"table_name"', "'table_name'", "`table_name`", "[table_name]"):
+                self._assert_raises(ValueError, connector.resolve_fqn, name)
+
+    def test_resolve_fqn_refuses_empty_or_excess_parts(self):
+        with self._connector() as connector:
+            for name in ("", ".table_name", "schema_name.", "catalog..table_name", "a.b.c.d"):
+                self._assert_raises(ValueError, connector.resolve_fqn, name)
+
+    def test_catalog_reports_an_unknown_table_as_absent(self):
+        with self._connector() as connector:
+            assert connector.table_exists("conformance_unknown") is False
+
+    def test_catalog_refuses_columns_for_an_unknown_table(self):
+        with self._connector() as connector:
+            self._assert_raises(LookupError, connector.columns, "conformance_unknown")
+
+    def test_catalog_returns_column_information(self):
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            columns = connector.columns("conformance_target")
+            assert isinstance(columns, list)
+            assert columns
+            assert all(isinstance(column, ColumnInfo) for column in columns)
+            assert [column.name.lower() for column in columns] == ["id", "label"]
+
+    def test_write_table_overwrites_then_reads_back(self):
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            connector.write_table(
+                "conformance_target",
+                "SELECT 2 AS id, 'replaced' AS label",
+                "overwrite",
+            )
+            rows = self._read_rows(
+                connector,
+                f"SELECT id, label FROM {connector.resolve_fqn('conformance_target')}",
+            )
+            assert rows == [{"id": 2, "label": "replaced"}]
+
+    def test_write_table_appends_to_an_existing_table(self):
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            connector.write_table(
+                "conformance_target",
+                "SELECT 2 AS id, 'second' AS label",
+                "append",
+            )
+            rows = self._read_rows(
+                connector,
+                f"SELECT id, label FROM {connector.resolve_fqn('conformance_target')} ORDER BY id",
+            )
+            assert rows == [
+                {"id": 1, "label": "first"},
+                {"id": 2, "label": "second"},
+            ]
+
+    def test_append_refuses_an_absent_table(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_unknown",
+                "SELECT 1 AS id",
+                "append",
+            )
+
+    def test_append_refuses_a_view(self):
+        with self._connector() as connector:
+            connector.create_or_replace_view("conformance_view", "SELECT 1 AS id")
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_view",
+                "SELECT 2 AS id",
+                "append",
+            )
+
+    def test_append_refuses_additional_columns(self):
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "SELECT 2 AS id, 'second' AS label, 3 AS extra",
+                "append",
+            )
+
+    def test_append_refuses_missing_columns(self):
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "SELECT 2 AS id",
+                "append",
+            )
+
+    def test_append_type_check_matches_declaration(self):
+        if not self.append_checks_types:
+            return
+        with self._connector() as connector:
+            self._make_two_column_table(connector)
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "SELECT '2' AS id, 'second' AS label",
+                "append",
+            )
+
+    def test_write_table_refuses_an_unknown_mode(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "SELECT 1 AS id",
+                "unknown",
+            )
+
+    def test_view_refuses_a_non_select(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.create_or_replace_view,
+                "conformance_view",
+                "CREATE TABLE injected(id INTEGER)",
+            )
+
+    def test_view_refuses_multiple_statements(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.create_or_replace_view,
+                "conformance_view",
+                "SELECT 1 AS id; SELECT 2 AS id",
+            )
+
+    def test_table_refuses_a_non_select(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "CREATE TABLE injected(id INTEGER)",
+                "overwrite",
+            )
+
+    def test_table_refuses_multiple_statements(self):
+        with self._connector() as connector:
+            self._assert_raises(
+                ValueError,
+                connector.write_table,
+                "conformance_target",
+                "SELECT 1 AS id; SELECT 2 AS id",
+                "overwrite",
+            )
+
+    def test_publication_obeys_caller_transaction_declaration(self):
+        with self._connector() as connector:
+            self._execute(connector, "BEGIN")
+            try:
+                if self.joins_caller_transaction:
+                    connector.write_table(
+                        "conformance_transaction",
+                        "SELECT 1 AS id",
+                        "overwrite",
+                    )
+                    self._execute(connector, "ROLLBACK")
+                    assert connector.table_exists("conformance_transaction") is False
+                else:
+                    self._assert_raises(
+                        ValueError,
+                        connector.write_table,
+                        "conformance_transaction",
+                        "SELECT 1 AS id",
+                        "overwrite",
+                    )
+            finally:
+                try:
+                    self._execute(connector, "ROLLBACK")
+                except BaseException:
+                    pass
+
+    def test_statement_id_is_platform_issued_or_absent(self):
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id")
+            assert result.statement_id is None or isinstance(result.statement_id, str)
+
+    def test_fetch_rows_is_bounded(self):
+        with self._connector() as connector:
+            result = self._execute(
+                connector,
+                "SELECT 1 AS id UNION ALL SELECT 2 AS id UNION ALL SELECT 3 AS id",
+            )
+            rows = connector.fetch_rows(result.dataframe, 2)
+            assert len(rows) <= 2
+
+    def test_fetch_rows_returns_a_list(self):
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id")
+            assert isinstance(connector.fetch_rows(result.dataframe, 1), list)
+
+    def test_fetch_rows_returns_dicts_with_string_keys(self):
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id")
+            rows = connector.fetch_rows(result.dataframe, 1)
+            assert rows
+            assert all(isinstance(row, dict) for row in rows)
+            assert all(isinstance(key, str) for row in rows for key in row)
+
+    def test_fetch_rows_refuses_a_negative_limit(self):
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id")
+            self._assert_raises(ValueError, connector.fetch_rows, result.dataframe, -1)
+
+    def test_fetch_rows_honors_zero_limit(self):
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id")
+            assert connector.fetch_rows(result.dataframe, 0) == []

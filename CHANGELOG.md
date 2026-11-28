@@ -87,6 +87,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.12 — shared connector conformance and normalization kit (S4).** The
+  `skifer-core` wheel now ships a framework-independent `ConnectorConformance` base suite
+  covering all four connector protocols, capabilities and contract version, literal FQNs,
+  catalog behavior, atomic overwrite/append publication, SQL statement validation,
+  transaction ownership, statement IDs and bounded row conversion. Connector suites declare
+  whether append checks types and publication joins caller transactions. The shared parity
+  normalization is copied unchanged from the connector oracle, and a DuckDB reference plus
+  deliberately faulty variants prove that every check detects its corresponding violation.
 - **Plan 47.11 — shared connector pipeline orchestration (R3, S4, D5).** The
   Spark-free `skifer-core` wheel now owns four stateless functions to report SQL
   capabilities, compile a parsed schema with connector FQN resolution, execute it,
