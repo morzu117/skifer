@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.18 prerequisite — registry classification inheritance is governed-layer
+  owned.** The pure inheritance helper now lives in `observability.metadata_index`, so
+  classification-aware indexing no longer depends on the Spark runtime wheel; the
+  historical `core.patterns` name remains available with no behavior change.
 - **Plan 47.13 — governed row reads use the shared connector contract.** Semantic query
   results now retain their backend and expose bounded row access through `RowsContract`,
   while list/tuple and Spark-compatible results keep their existing bounded behaviour.
