@@ -24,10 +24,13 @@ class ConnectorConformance:
     publication joins a transaction opened by the caller.  The methods
     deliberately use only plain assertions and ``try``/``except`` so any test
     runner can collect or call them.
+    Platforms without caller-side multi-statement transactions declare that
+    limitation separately.
     """
 
     append_checks_types: bool
     joins_caller_transaction: bool
+    supports_caller_transactions: bool = True
 
     def make_connector(self):
         """Return a fresh connector whose catalog may be changed by one check."""
@@ -104,6 +107,7 @@ class ConnectorConformance:
     def test_declares_behavior_flags(self):
         assert isinstance(self.append_checks_types, bool)
         assert isinstance(self.joins_caller_transaction, bool)
+        assert isinstance(self.supports_caller_transactions, bool)
 
     def test_implements_all_four_contracts(self):
         with self._connector() as connector:
@@ -339,6 +343,22 @@ class ConnectorConformance:
 
     def test_publication_obeys_caller_transaction_declaration(self):
         with self._connector() as connector:
+            if not self.supports_caller_transactions:
+                target = self._relation_name("atomic_transactionless_target")
+                missing = self._relation_name("atomic_transactionless_missing")
+                self._make_two_column_table(connector, target)
+                before = self._two_column_rows(connector, target)
+                self._assert_raises(
+                    Exception,
+                    connector.write_table,
+                    target,
+                    f"SELECT * FROM {connector.resolve_fqn(missing)}",
+                    "overwrite",
+                )
+                assert connector.table_exists(target) is True
+                assert self._two_column_rows(connector, target) == before
+                return
+
             marker = self._relation_name("transaction_marker")
             target = self._relation_name("transaction_target")
             marker_fqn = connector.resolve_fqn(marker)

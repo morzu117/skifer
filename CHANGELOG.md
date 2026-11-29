@@ -97,6 +97,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.17 — Spark and Databricks implement the shared connector contract.**
+  `SparkConnector` adapts an existing `SparkBackend` to the four narrow connector
+  protocols, including bounded row dictionaries, literal FQN resolution, analyzed
+  SELECT-only publication and strict Delta append validation. The conformance kit now
+  distinguishes platforms without caller-side multi-statement transactions and checks
+  publication atomicity directly for them.
 - **Plan 47.16 — governance stores have narrow backend ports.** Five structural
   protocols now name the 24 certification, incident, semantic usage, candidate
   and knowledge persistence primitives supplied by `SparkBackend`, making the

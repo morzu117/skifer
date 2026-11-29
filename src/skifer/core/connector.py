@@ -103,6 +103,8 @@ class PublicationContract(Protocol):
     It never commits a transaction opened by its caller: a connector must
     document whether it joins that transaction without committing it or
     refuses publication while it is active.
+    A platform without caller-side multi-statement transactions declares that
+    limitation, and only publication atomicity applies.
 
     Callers validate ``mode`` against ``WRITE_MODES`` and the connector's
     declared writes before calling ``write_table``.  ``append`` requires the

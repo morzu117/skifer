@@ -64,6 +64,7 @@ _EXPORTS = {
 _DISTRIBUTIONS = {
     "skifer.spark_factory": "skifer-engine",
     "skifer.core.spark_backend": "skifer-engine",
+    "skifer.core.spark_connector": "skifer-engine",
     "skifer.core.writer": "skifer-engine",
     "skifer.core.loaders": "skifer-engine",
     "skifer.core.interpreter": "skifer-engine",

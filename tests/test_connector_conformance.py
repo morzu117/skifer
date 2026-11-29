@@ -24,6 +24,7 @@ def _suite(connector_type=DuckDBConnector, **flags):
     class Suite(ConnectorConformance):
         append_checks_types = flags.get("append_checks_types", True)
         joins_caller_transaction = flags.get("joins_caller_transaction", True)
+        supports_caller_transactions = flags.get("supports_caller_transactions", True)
 
         def make_connector(self):
             return connector_type()
@@ -52,6 +53,12 @@ def test_normalization_is_the_connector_parity_normalization():
 
 def test_conformance_detects_missing_behavior_flags():
     _assert_detected("test_declares_behavior_flags", append_checks_types=None)
+
+
+def test_conformance_detects_missing_caller_transaction_support_flag():
+    _assert_detected(
+        "test_declares_behavior_flags", supports_caller_transactions=None
+    )
 
 
 @pytest.mark.parametrize(
@@ -414,6 +421,13 @@ class CommittingThenRefusingConnector(DuckDBConnector):
         return super().execute_sql_with_metadata(sql)
 
 
+class NonAtomicTransactionlessConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if "atomic_transactionless_missing" in select_sql:
+            self.connection.execute(f"DROP TABLE {_quote_relation(self, fqn)}")
+        return super().write_table(fqn, select_sql, mode)
+
+
 def test_conformance_detects_commit_of_the_caller_transaction():
     _assert_detected(
         "test_publication_obeys_caller_transaction_declaration", CommittingConnector
@@ -432,6 +446,19 @@ def test_conformance_detects_commit_before_declared_transaction_refusal():
         "test_publication_obeys_caller_transaction_declaration",
         CommittingThenRefusingConnector,
         joins_caller_transaction=False,
+    )
+
+
+def test_conformance_accepts_atomic_publication_without_caller_transactions():
+    suite = _suite(supports_caller_transactions=False)
+    suite.test_publication_obeys_caller_transaction_declaration()
+
+
+def test_conformance_detects_non_atomic_transactionless_publication():
+    _assert_detected(
+        "test_publication_obeys_caller_transaction_declaration",
+        NonAtomicTransactionlessConnector,
+        supports_caller_transactions=False,
     )
 
 

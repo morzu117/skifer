@@ -103,6 +103,7 @@ def test_importing_core_engine_does_not_eagerly_load_the_runtime():
 RUNTIME_MODULES = {
     "skifer/spark_factory.py",
     "skifer/core/spark_backend.py",
+    "skifer/core/spark_connector.py",
     "skifer/core/writer.py",
     "skifer/core/loaders.py",
     "skifer/core/interpreter.py",
