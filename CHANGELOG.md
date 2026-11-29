@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.16 — governance stores have narrow backend ports.** Five structural
+  protocols now name the 24 certification, incident, semantic usage, candidate
+  and knowledge persistence primitives supplied by `SparkBackend`, making the
+  Delta stores' runtime boundary explicit without changing their callers.
 - **Plan 47.13 — governed row reads use the shared connector contract.** Semantic query
   results now retain their backend and expose bounded row access through `RowsContract`,
   while list/tuple and Spark-compatible results keep their existing bounded behaviour.
