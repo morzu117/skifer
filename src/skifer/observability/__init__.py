@@ -2,6 +2,14 @@
 Data Observability module.
 """
 
+import importlib
+from typing import TYPE_CHECKING
+
+from skifer import _DATABRICKS_INSTALL_HINT
+
+if TYPE_CHECKING:
+    from skifer.observability.uc_mirror import UcSyncResult, mirror_certification
+
 from skifer.observability.checks import (
     DataContract, CheckResult, NullCheck, UniqueCheck, TypeCheck,
     FilterInvariantCheck, FreshnessCheck, DataFreshnessCheck, LoadFreshnessCheck, VolumeCheck, VolumeVariationCheck,
@@ -20,9 +28,38 @@ from skifer.observability.certification_store import (
     default_certification_store,
 )
 from skifer.observability.incidents import Incident, IncidentStatus
-from skifer.observability.uc_mirror import UcSyncResult, mirror_certification
 from skifer.observability.publication import PublicationRun, RunState, start_publication_run
 from skifer.observability.quarantine import QuarantineResult, quarantine_staging
+
+_EXPORTS = {
+    "UcSyncResult": "uc_mirror",
+    "mirror_certification": "uc_mirror",
+}
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    carrier_name = f"{__name__}.{module}"
+    try:
+        carrier = importlib.import_module(carrier_name)
+    except ModuleNotFoundError as exc:
+        missing = exc.name or ""
+        if missing == carrier_name or missing.startswith(carrier_name + "."):
+            raise ModuleNotFoundError(
+                f"`{name}` ships in the `skifer-databricks` distribution: "
+                f"`{_DATABRICKS_INSTALL_HINT}` (module `{missing}` is not installed).",
+                name=missing,
+            ) from exc
+        raise
+    obj = getattr(carrier, name)
+    globals()[name] = obj
+    return obj
+
+
+def __dir__():
+    return sorted(__all__)
 
 __all__ = [
     "DataContract", "CheckResult", "NullCheck", "UniqueCheck", "TypeCheck",

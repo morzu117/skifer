@@ -1,5 +1,7 @@
 """Staging identity tests for Plan 29 certified publication."""
 import json
+import subprocess
+import sys
 import warnings
 
 import skifer.observability.certification_store as certification_store
@@ -28,6 +30,15 @@ class _Monitor:
     def check_from_schema(self, fqn, schema_dict, raise_on_critical=False):
         self.checked_fqns.append((fqn, raise_on_critical))
         return MonitorReport(fqn, [self.result_factory(fqn)])
+
+
+def test_publication_import_loads_neither_databricks_module_in_a_fresh_interpreter():
+    code = (
+        "import skifer.observability.publication, sys; "
+        "assert 'skifer.observability.uc_mirror' not in sys.modules; "
+        "assert 'skifer.semantic.metric_views' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
 class _SequenceMonitor:
@@ -1432,3 +1443,30 @@ def test_uc_tag_permission_error_never_fails_the_publication():
 
     assert result.state == "PROMOTED"
     assert backend._written["gold.orders"] == [{"id": 1}]
+
+
+def test_missing_uc_mirror_warns_once_and_never_fails_certified_publication(monkeypatch):
+    import sys
+    import skifer.observability.publication as publication
+
+    store, backend = SqliteCertificationStore(":memory:"), _TaggingBackend()
+    coordinator = PublicationCoordinator(
+        backend, _Monitor(_pass_result), store, uc_certification_tags=True
+    )
+    monkeypatch.setitem(sys.modules, "skifer.observability.uc_mirror", None)
+    monkeypatch.setattr(publication, "_uc_mirror_missing_warned", False)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = coordinator.publish(
+            FakeDataFrame([{"id": 1}]), "gold.orders", {}, _definition()
+        )
+        second = coordinator.publish(
+            FakeDataFrame([{"id": 2}]), "gold.orders", {}, _definition()
+        )
+
+    uc_warnings = [warning for warning in caught if "UC tags" in str(warning.message)]
+    assert first.state == second.state == "PROMOTED"
+    assert backend._written["gold.orders"] == [{"id": 2}]
+    assert len(uc_warnings) == 1
+    assert "skifer-databricks" in str(uc_warnings[0].message)

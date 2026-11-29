@@ -48,16 +48,16 @@ schema = ["jsonschema>=4.0"]
 # Spark execution now lives in the skifer-engine distribution (it brings pyspark
 # and delta). `pip install skifer` stays Spark-free; `pip install skifer[spark]`
 # opts into the runtime.
-spark = ["skifer-engine==4.2.0"]
+spark = ["skifer-engine[spark]==4.2.0"]
 # Plan 47.8: `engine` names the distribution it installs; alias of `spark`, which stays.
-engine = ["skifer-engine==4.2.0"]
+engine = ["skifer-engine[spark]==4.2.0"]
 llm-openai = ["openai>=1.0.0"]
 llm-anthropic = ["anthropic>=0.30.0"]
 llm-google = ["google-generativeai>=0.5.0"]
 semantic-pdf = ["fpdf2>=2.7.0", "matplotlib>=3.7.0"]
-databricks = ["databricks-sdk>=0.20.0"]
+databricks = ["skifer-databricks==4.2.0"]
 # The MLflow serving layer now lives in the skifer-databricks distribution.
-serving = ["skifer-databricks==4.2.0"]
+serving = ["skifer-databricks[serving]==4.2.0"]
 tracing = [
     "opentelemetry-sdk>=1.24.0",
     "opentelemetry-exporter-otlp-proto-http>=1.24.0",
@@ -93,35 +93,93 @@ dev = [
 [project.scripts]
 skifer = "skifer.cli:main"
 
-# One shared src/ tree, two distributions. skifer ships the governed layer and
-# the Spark runtime; the lazy package roots (skifer/__init__.py,
-# skifer/core/__init__.py) and the 11 language-core modules come from skifer-core.
+# One shared src/ tree, split across distributions. skifer ships the governed
+# layer; the lazy package roots (skifer/__init__.py, skifer/core/__init__.py) and
+# the 11 language-core modules come from skifer-core, while execution lives in
+# skifer-engine.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
-exclude = ["**/__pycache__", "**/*.pyc"]
+exclude = [
+    "**/__pycache__",
+    "**/*.pyc",
+    # Hatch does not apply exclude to force-include entries. The explicit
+    # enumeration below is what keeps these platform modules out of this wheel;
+    # check_wheels.py's ownership probe fails if any src/ file ships in no wheel.
+    "skifer/analyzer/history.py",
+    "skifer/observability/uc_mirror.py",
+    "skifer/semantic/metric_views.py",
+]
 
 [tool.hatch.build.targets.wheel.force-include]
 "../../src/skifer/adaptive" = "skifer/adaptive"
 "../../src/skifer/agentic" = "skifer/agentic"
-"../../src/skifer/analyzer" = "skifer/analyzer"
+"../../src/skifer/analyzer/__init__.py" = "skifer/analyzer/__init__.py"
+"../../src/skifer/analyzer/dag.py" = "skifer/analyzer/dag.py"
+"../../src/skifer/analyzer/emitter.py" = "skifer/analyzer/emitter.py"
+"../../src/skifer/analyzer/fingerprint.py" = "skifer/analyzer/fingerprint.py"
+"../../src/skifer/analyzer/frontends.py" = "skifer/analyzer/frontends.py"
+"../../src/skifer/analyzer/inventory.py" = "skifer/analyzer/inventory.py"
+"../../src/skifer/analyzer/llm_enrichment.py" = "skifer/analyzer/llm_enrichment.py"
+"../../src/skifer/analyzer/mapper.py" = "skifer/analyzer/mapper.py"
+"../../src/skifer/analyzer/parity.py" = "skifer/analyzer/parity.py"
+"../../src/skifer/analyzer/parser.py" = "skifer/analyzer/parser.py"
+"../../src/skifer/analyzer/patterns.py" = "skifer/analyzer/patterns.py"
+"../../src/skifer/analyzer/report.py" = "skifer/analyzer/report.py"
+"../../src/skifer/analyzer/roundtrip.py" = "skifer/analyzer/roundtrip.py"
+"../../src/skifer/analyzer/splitter.py" = "skifer/analyzer/splitter.py"
 "../../src/skifer/api" = "skifer/api"
 "../../src/skifer/candidates" = "skifer/candidates"
 "../../src/skifer/capabilities" = "skifer/capabilities"
 "../../src/skifer/knowledge" = "skifer/knowledge"
 "../../src/skifer/lineage" = "skifer/lineage"
 "../../src/skifer/mcp" = "skifer/mcp"
-"../../src/skifer/observability" = "skifer/observability"
-"../../src/skifer/semantic" = "skifer/semantic"
+"../../src/skifer/observability/__init__.py" = "skifer/observability/__init__.py"
+"../../src/skifer/observability/alerts.py" = "skifer/observability/alerts.py"
+"../../src/skifer/observability/audit.py" = "skifer/observability/audit.py"
+"../../src/skifer/observability/best_effort.py" = "skifer/observability/best_effort.py"
+"../../src/skifer/observability/certification.py" = "skifer/observability/certification.py"
+"../../src/skifer/observability/certification_store.py" = "skifer/observability/certification_store.py"
+"../../src/skifer/observability/checks.py" = "skifer/observability/checks.py"
+"../../src/skifer/observability/contracts.py" = "skifer/observability/contracts.py"
+"../../src/skifer/observability/history.py" = "skifer/observability/history.py"
+"../../src/skifer/observability/incidents.py" = "skifer/observability/incidents.py"
+"../../src/skifer/observability/metadata_index.py" = "skifer/observability/metadata_index.py"
+"../../src/skifer/observability/metadata_store.py" = "skifer/observability/metadata_store.py"
+"../../src/skifer/observability/monitor.py" = "skifer/observability/monitor.py"
+"../../src/skifer/observability/odcs.py" = "skifer/observability/odcs.py"
+"../../src/skifer/observability/openlineage.py" = "skifer/observability/openlineage.py"
+"../../src/skifer/observability/publication.py" = "skifer/observability/publication.py"
+"../../src/skifer/observability/quarantine.py" = "skifer/observability/quarantine.py"
+"../../src/skifer/observability/reporter.py" = "skifer/observability/reporter.py"
+"../../src/skifer/observability/store_backend.py" = "skifer/observability/store_backend.py"
+"../../src/skifer/observability/tracing.py" = "skifer/observability/tracing.py"
+"../../src/skifer/observability/tracing_exporters.py" = "skifer/observability/tracing_exporters.py"
+"../../src/skifer/semantic/__init__.py" = "skifer/semantic/__init__.py"
+"../../src/skifer/semantic/access_policy.py" = "skifer/semantic/access_policy.py"
+"../../src/skifer/semantic/builder.py" = "skifer/semantic/builder.py"
+"../../src/skifer/semantic/calendar.py" = "skifer/semantic/calendar.py"
+"../../src/skifer/semantic/dependencies.py" = "skifer/semantic/dependencies.py"
+"../../src/skifer/semantic/domain.py" = "skifer/semantic/domain.py"
+"../../src/skifer/semantic/domain_graph.py" = "skifer/semantic/domain_graph.py"
+"../../src/skifer/semantic/draft_builder.py" = "skifer/semantic/draft_builder.py"
+"../../src/skifer/semantic/evidence.py" = "skifer/semantic/evidence.py"
+"../../src/skifer/semantic/extractor.py" = "skifer/semantic/extractor.py"
+"../../src/skifer/semantic/glossary.py" = "skifer/semantic/glossary.py"
+"../../src/skifer/semantic/json_schema.py" = "skifer/semantic/json_schema.py"
+"../../src/skifer/semantic/llm_provider.py" = "skifer/semantic/llm_provider.py"
+"../../src/skifer/semantic/output_projection.py" = "skifer/semantic/output_projection.py"
+"../../src/skifer/semantic/persistence.py" = "skifer/semantic/persistence.py"
+"../../src/skifer/semantic/planner.py" = "skifer/semantic/planner.py"
+"../../src/skifer/semantic/resolver.py" = "skifer/semantic/resolver.py"
+"../../src/skifer/semantic/rows.py" = "skifer/semantic/rows.py"
+"../../src/skifer/semantic/semantic.py" = "skifer/semantic/semantic.py"
+"../../src/skifer/semantic/sync.py" = "skifer/semantic/sync.py"
+"../../src/skifer/semantic/validator.py" = "skifer/semantic/validator.py"
 "../../src/skifer/services" = "skifer/services"
 "../../src/skifer/sinks" = "skifer/sinks"
 "../../src/skifer/cli.py" = "skifer/cli.py"
 "../../src/skifer/registry.py" = "skifer/registry.py"
 "../../src/skifer/utils.py" = "skifer/utils.py"
-"../../src/skifer/core/core.py" = "skifer/core/core.py"
 "../../src/skifer/core/config.py" = "skifer/core/config.py"
-"../../src/skifer/core/context.py" = "skifer/core/context.py"
 "../../src/skifer/core/catalog_inspector.py" = "skifer/core/catalog_inspector.py"
 "../../src/skifer/core/environment.py" = "skifer/core/environment.py"
-"../../src/skifer/core/patterns.py" = "skifer/core/patterns.py"
-"../../src/skifer/core/rule_planner.py" = "skifer/core/rule_planner.py"
-"../../src/skifer/core/sandbox.py" = "skifer/core/sandbox.py"

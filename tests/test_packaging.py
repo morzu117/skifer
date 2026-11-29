@@ -81,11 +81,10 @@ def test_skifer_core_wheel_ships_the_testing_kit_guarded_by_the_core_contract():
     assert force_include["../../src/skifer/testing"] == "skifer/testing"
 
 
-def test_importing_core_engine_does_not_eagerly_load_the_runtime():
-    # The skifer-engine modules must not be imported at `import skifer.core.core`
-    # load time, so the skifer wheel imports without skifer-engine installed (the
-    # files are absent there). Run in a subprocess: this process already imported
-    # them. SkiferEngine() still pulls them lazily — that is the engine boundary.
+def test_importing_core_engine_does_not_eagerly_load_spark_modules():
+    # Loading the engine boundary itself must not eagerly load the Spark-specific
+    # modules. Run in a subprocess because this process may already have imported
+    # them; SkiferEngine() pulls them lazily when it is instantiated.
     code = (
         "import skifer.core.core, sys; "
         "runtime = {'skifer.core.interpreter', 'skifer.core.loaders'}; "
@@ -102,7 +101,13 @@ def test_importing_core_engine_does_not_eagerly_load_the_runtime():
 
 RUNTIME_MODULES = {
     "skifer/spark_factory.py",
+    "skifer/core/core.py",
+    "skifer/core/patterns.py",
+    "skifer/core/context.py",
+    "skifer/core/sandbox.py",
+    "skifer/core/rule_planner.py",
     "skifer/core/spark_backend.py",
+    "skifer/core/spark_connector.py",
     "skifer/core/writer.py",
     "skifer/core/loaders.py",
     "skifer/core/interpreter.py",
@@ -130,6 +135,20 @@ def test_skifer_engine_missing_gives_a_clear_install_hint(monkeypatch):
 def test_skifer_engine_wheel_ships_exactly_the_runtime_modules():
     dests = set(_force_include("packaging/skifer-engine/pyproject.toml").values())
     assert dests == RUNTIME_MODULES
+
+
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_skifer_wheel_keeps_only_the_load_time_governed_core_modules():
+    dests = set(_force_include("packaging/skifer/pyproject.toml").values())
+    governed_core = {
+        dest for dest in dests
+        if dest.startswith("skifer/core/")
+    }
+    assert governed_core == {
+        "skifer/core/config.py",
+        "skifer/core/environment.py",
+        "skifer/core/catalog_inspector.py",
+    }
 
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
@@ -372,10 +391,10 @@ def test_exports_probe_verdict_flags_a_silent_or_unnamed_export(monkeypatch):
 
 # --- Plan 47.8: wheel metadata ------------------------------------------------------------
 
-# The root pyproject is the dev manifest: `spark` and `serving` install the third-party
-# runtime directly there, the sibling distributions in packaging/skifer; `engine` exists
-# only on the published wheel. Any other difference is drift.
-EXTRAS_ALLOWED_TO_DIFFER = {"spark", "serving", "engine"}
+# The root pyproject is the dev manifest: platform extras install third-party runtime
+# dependencies directly there, while packaging/skifer points at sibling distributions;
+# `engine` exists only on the published wheel. Any other difference is drift.
+EXTRAS_ALLOWED_TO_DIFFER = {"spark", "databricks", "serving", "engine"}
 
 
 def _extras(rel_path: str) -> dict:
@@ -419,6 +438,145 @@ def test_skifer_wheel_describes_the_governed_layer_not_the_spark_runtime():
     project = _load("packaging/skifer/pyproject.toml")["project"]
     assert "for Spark and Databricks" not in project["description"]
     assert not {"pyspark", "delta-lake"} & set(project["keywords"])
+
+
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_databricks_platform_and_engine_extras_have_connect_safe_dependencies():
+    version = _load("pyproject.toml")["project"]["version"]
+    governed = _load("packaging/skifer/pyproject.toml")["project"]
+    engine = _load("packaging/skifer-engine/pyproject.toml")["project"]
+    databricks = _load("packaging/skifer-databricks/pyproject.toml")["project"]
+
+    assert governed["optional-dependencies"]["spark"] == [
+        f"skifer-engine[spark]=={version}"
+    ]
+    assert governed["optional-dependencies"]["engine"] == [
+        f"skifer-engine[spark]=={version}"
+    ]
+    assert governed["optional-dependencies"]["databricks"] == [
+        f"skifer-databricks=={version}"
+    ]
+    assert governed["optional-dependencies"]["serving"] == [
+        f"skifer-databricks[serving]=={version}"
+    ]
+    assert engine["dependencies"] == [f"skifer=={version}"]
+    assert engine["optional-dependencies"]["spark"] == [
+        "pyspark>=3.3.0", "delta-spark>=2.0.0"
+    ]
+    assert databricks["dependencies"] == [
+        f"skifer=={version}", "databricks-sdk>=0.20.0"
+    ]
+    assert databricks["optional-dependencies"]["serving"] == [
+        "mlflow>=3.0,<4",
+        "openai>=1.0.0",
+        "databricks-connect>=16.1",
+        f"skifer-engine=={version}",
+    ]
+
+
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_databricks_platform_wheel_owns_the_three_platform_carriers():
+    owners, _ = _check_wheels_module().ownership()
+    assert owners["skifer/analyzer/history.py"] == ["skifer-databricks"]
+    assert owners["skifer/observability/uc_mirror.py"] == ["skifer-databricks"]
+    assert owners["skifer/semantic/metric_views.py"] == ["skifer-databricks"]
+
+
+def _release_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_skifer_release", ROOT / "scripts" / "release.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_release_pin_rewrites_distribution_extras():
+    release = _release_module()
+    manifest = "\n".join([
+        "skifer==4.2.0",
+        "skifer-core==4.2.0",
+        "skifer-engine[spark]==4.2.0",
+        "skifer-databricks[serving]==4.2.0",
+    ])
+    assert release.SKIFER_PIN.sub(r"\g<1>4.3.0", manifest).splitlines() == [
+        "skifer==4.3.0",
+        "skifer-core==4.3.0",
+        "skifer-engine[spark]==4.3.0",
+        "skifer-databricks[serving]==4.3.0",
+    ]
+
+
+def test_databricks_install_hint_is_shared_by_lazy_platform_sites():
+    import skifer
+
+    assert skifer._DATABRICKS_INSTALL_HINT == "pip install 'skifer[databricks]'"
+    for rel_path in (
+        "src/skifer/observability/__init__.py",
+        "src/skifer/observability/publication.py",
+        "src/skifer/candidates/promotion.py",
+    ):
+        source = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "_DATABRICKS_INSTALL_HINT" in source
+        assert "pip install 'skifer[serving]'" not in source
+
+
+@pytest.mark.parametrize(
+    ("module", "expected_hint"),
+    [
+        ("skifer.serving.responses_agent", "pip install 'skifer[serving]'"),
+        ("skifer.semantic.metric_views", "pip install 'skifer[databricks]'"),
+    ],
+)
+def test_databricks_distribution_install_hint_matches_the_missing_module(
+    module, expected_hint
+):
+    import skifer
+
+    error = ModuleNotFoundError(f"No module named '{module}'", name=module)
+    with pytest.raises(ModuleNotFoundError) as excinfo:
+        skifer._raise_if_distribution_missing("optional feature", error)
+    assert expected_hint in str(excinfo.value)
+
+
+def test_metric_views_missing_module_install_hint_is_written_to_stderr(monkeypatch, capsys):
+    from skifer import cli
+
+    def missing_module(_module_name, feature):
+        import skifer
+
+        error = ModuleNotFoundError(
+            "No module named 'skifer.semantic.metric_views'",
+            name="skifer.semantic.metric_views",
+        )
+        skifer._raise_if_distribution_missing(feature, error)
+
+    monkeypatch.setattr(cli, "_import_optional_skifer_module", missing_module)
+    assert cli.run_semantic_metric_views("unused", "catalog", "schema") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "pip install 'skifer[databricks]'" in captured.err
+
+
+def test_databricks_boundary_probe_requires_absent_modules_and_install_messages(monkeypatch):
+    check_wheels = _check_wheels_module()
+    probe = {
+        "present": [],
+        "commands": {
+            "skifer analyze history": {
+                "code": 1,
+                "output": "skifer-databricks: pip install 'skifer[databricks]'",
+            },
+            "skifer semantic metric-views": {
+                "code": 1,
+                "output": "skifer-databricks: pip install 'skifer[databricks]'",
+            },
+        },
+    }
+    monkeypatch.setattr(check_wheels, "_run_probe", lambda *args: probe)
+    assert check_wheels.check_databricks_boundary(pathlib.Path("python")) == []
 
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")

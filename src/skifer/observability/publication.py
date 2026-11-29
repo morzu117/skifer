@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from skifer import _DATABRICKS_INSTALL_HINT
 from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification import diff_contracts, schema_from_definition
@@ -15,7 +16,6 @@ from skifer.observability.certification_store import RunEvent, StoredCheckResult
 from skifer.observability.checks import CheckStatus
 from skifer.observability.openlineage import emit_run_event_best_effort
 from skifer.observability.quarantine import quarantine_staging
-from skifer.observability.uc_mirror import mirror_certification
 from skifer.observability.tracing import (
     NoOpTracer,
     TraceContext,
@@ -30,6 +30,19 @@ if TYPE_CHECKING:
     from skifer.observability.monitor import MonitorReport
 
 _FQN = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){1,2}$")
+_UC_MIRROR_MODULE = "skifer.observability.uc_mirror"
+_uc_mirror_missing_warned = False
+
+
+def _warn_uc_mirror_missing_once() -> None:
+    global _uc_mirror_missing_warned
+    if _uc_mirror_missing_warned:
+        return
+    _uc_mirror_missing_warned = True
+    warn_best_effort(
+        "[UC tags] mirror unavailable: install the `skifer-databricks` distribution "
+        f"with `{_DATABRICKS_INSTALL_HINT}`; publication continues without tags."
+    )
 
 
 class RunState(str, Enum):
@@ -275,10 +288,21 @@ class PublicationCoordinator:
         if not self.uc_certification_tags:
             return
         try:
+            from skifer.observability.uc_mirror import mirror_certification
+
             certification = self.store.get_certification(target_fqn)
             sync = mirror_certification(
                 self.backend, target_fqn, certification, owner=definition.owner
             )
+        except ModuleNotFoundError as exc:
+            missing = exc.name or ""
+            if missing == _UC_MIRROR_MODULE or missing.startswith(_UC_MIRROR_MODULE + "."):
+                _warn_uc_mirror_missing_once()
+            else:
+                warn_best_effort(
+                    f"[UC tags] failed to tag {target_fqn}: {type(exc).__name__}"
+                )
+            return
         except Exception as exc:
             warn_best_effort(f"[UC tags] failed to tag {target_fqn}: {type(exc).__name__}")
             return

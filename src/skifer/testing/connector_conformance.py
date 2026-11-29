@@ -24,10 +24,13 @@ class ConnectorConformance:
     publication joins a transaction opened by the caller.  The methods
     deliberately use only plain assertions and ``try``/``except`` so any test
     runner can collect or call them.
+    Platforms without caller-side multi-statement transactions declare that
+    limitation separately.
     """
 
     append_checks_types: bool
     joins_caller_transaction: bool
+    supports_caller_transactions: bool = True
 
     def make_connector(self):
         """Return a fresh connector whose catalog may be changed by one check."""
@@ -104,6 +107,11 @@ class ConnectorConformance:
     def test_declares_behavior_flags(self):
         assert isinstance(self.append_checks_types, bool)
         assert isinstance(self.joins_caller_transaction, bool)
+        assert isinstance(self.supports_caller_transactions, bool)
+        assert self.supports_caller_transactions or not self.joins_caller_transaction, (
+            "joins_caller_transaction cannot be true when caller transactions "
+            "are unsupported"
+        )
 
     def test_implements_all_four_contracts(self):
         with self._connector() as connector:
@@ -180,6 +188,30 @@ class ConnectorConformance:
             )
             rows = self._two_column_rows(connector, target)
             assert rows == [{"id": 2, "label": "replaced"}]
+
+    def test_write_table_overwrites_with_an_empty_result(self):
+        with self._connector() as connector:
+            target = self._relation_name("empty_overwrite")
+            connector.write_table(
+                target,
+                "SELECT 1 AS id, 'first' AS label "
+                "UNION ALL SELECT 2, 'second'",
+                "overwrite",
+            )
+            assert len(self._two_column_rows(connector, target)) == 2
+
+            connector.write_table(
+                target,
+                "SELECT 3 AS id, 'empty' AS label WHERE 1 = 0",
+                "overwrite",
+            )
+
+            assert connector.table_exists(target) is True
+            assert [column.name.lower() for column in connector.columns(target)] == [
+                "id",
+                "label",
+            ]
+            assert self._two_column_rows(connector, target) == []
 
     def test_write_table_appends_to_an_existing_table(self):
         with self._connector() as connector:
@@ -339,6 +371,22 @@ class ConnectorConformance:
 
     def test_publication_obeys_caller_transaction_declaration(self):
         with self._connector() as connector:
+            if not self.supports_caller_transactions:
+                target = self._relation_name("atomic_transactionless_target")
+                missing = self._relation_name("atomic_transactionless_missing")
+                self._make_two_column_table(connector, target)
+                before = self._two_column_rows(connector, target)
+                self._assert_raises(
+                    Exception,
+                    connector.write_table,
+                    target,
+                    f"SELECT * FROM {connector.resolve_fqn(missing)}",
+                    "overwrite",
+                )
+                assert connector.table_exists(target) is True
+                assert self._two_column_rows(connector, target) == before
+                return
+
             marker = self._relation_name("transaction_marker")
             target = self._relation_name("transaction_target")
             marker_fqn = connector.resolve_fqn(marker)

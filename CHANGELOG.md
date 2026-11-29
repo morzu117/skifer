@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.20 — `skifer-databricks` is the Databricks platform wheel (S7, D7).**
+  Unity Catalog mirroring, metric-view translation and query-history access now ship
+  there; `skifer[databricks]` installs the base platform and `skifer[serving]` adds
+  MLflow, OpenAI, Databricks Connect and the bare engine. `skifer-engine` now keeps
+  classic PySpark/Delta in its `[spark]` extra, so Connect can supply `pyspark`
+  without an incompatible second runtime. The bare `skifer-databricks` package no
+  longer installs MLflow, OpenAI or Databricks Connect: serving now requires
+  `skifer-databricks[serving]` or `skifer[serving]`, a breaking change for users who
+  previously installed the bare package. Missing platform commands recommend
+  `pip install 'skifer[databricks]'`, while missing serving modules recommend
+  `pip install 'skifer[serving]'`; releases update pins with extras.
+- **Plan 47.19 — Databricks-only helpers load at their point of use.** Unity Catalog
+  certification mirroring and metric-view translation no longer load when importing
+  observability or candidate promotion. Their public observability exports stay lazy,
+  an absent helper names `skifer-databricks`, and a missing UC mirror remains a
+  non-blocking, once-warned publication enhancement.
+- **Plan 47.18 — the pipeline runtime leaves the governed wheel (S6, D2).**
+  `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox
+  resolution now ship in `skifer-engine`; `skifer` keeps only the core modules needed
+  while loading the governed layer. The lazy distribution-ownership table names
+  `skifer-engine` when one of these runtime modules is requested without the engine.
+- **Plan 47.18 prerequisite — registry classification inheritance is governed-layer
+  owned.** The pure inheritance helper now lives in `observability.metadata_index`, so
+  classification-aware indexing no longer depends on the Spark runtime wheel; the
+  historical `core.patterns` name remains available with no behavior change.
 - **Plan 47.13 — governed row reads use the shared connector contract.** Semantic query
   results now retain their backend and expose bounded row access through `RowsContract`,
   while list/tuple and Spark-compatible results keep their existing bounded behaviour.
@@ -97,6 +122,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 47.17 — Spark and Databricks implement the shared connector contract.**
+  `SparkConnector` adapts an existing `SparkBackend` to the four narrow connector
+  protocols, including bounded row dictionaries, literal FQN resolution, analyzed
+  SELECT-only publication and strict Delta append validation. The conformance kit now
+  distinguishes platforms without caller-side multi-statement transactions and checks
+  publication atomicity directly for them. Empty-result overwrites now publish an empty
+  Delta table, runtime failures preserve prior contents, and contradictory transaction
+  flags are refused.
+- **Plan 47.16 — governance stores have narrow backend ports.** Five structural
+  protocols now name the 24 certification, incident, semantic usage, candidate
+  and knowledge persistence primitives supplied by `SparkBackend`, making the
+  Delta stores' runtime boundary explicit without changing their callers.
 - **Plan 47.12 — shared connector conformance and normalization kit (S4).** The
   `skifer-core` wheel now ships a framework-independent `ConnectorConformance` base suite
   covering all four connector protocols, capabilities and contract version, literal FQNs,

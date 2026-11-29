@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import subprocess
+import sys
 
 from skifer.cli import (
     INDEX_EXIT_CLASSIFICATION,
@@ -152,6 +154,52 @@ def test_index_from_path_upsert_and_noop(tmp_path):
 
     assert index_from_path(str(path), store) is True
     assert index_from_path(str(path), store) is False
+
+
+def test_index_from_path_classification_does_not_require_core_patterns(tmp_path):
+    path = tmp_path / "orders.yaml"
+    path.write_text(
+        """
+data_product: {id: sales.classified_orders, version: 1.0.0}
+contract:
+  output:
+    email_copy: {logical_type: string}
+tables: [{name: silver.orders, alias: ord}]
+select_final:
+  - [email, email_copy]
+""",
+        encoding="utf-8",
+    )
+    script = """
+import sys
+from datetime import datetime, timezone
+
+sys.modules["skifer.core.patterns"] = None
+
+from skifer.observability.metadata_index import index_from_path
+from skifer.observability.metadata_store import (
+    ColumnRecord,
+    DatasetRecord,
+    SqliteMetadataStore,
+)
+
+store = SqliteMetadataStore(":memory:")
+store.upsert(DatasetRecord(
+    target_fqn="silver.orders",
+    pipeline_path="upstream.yaml",
+    data_product_id="sales.raw_orders",
+    contract_version="1.0.0",
+    definition_hash="upstream-hash",
+    owner=None,
+    columns=(ColumnRecord("email", classification="pii"),),
+    indexed_at=datetime(2026, 11, 29, tzinfo=timezone.utc),
+))
+assert index_from_path(sys.argv[1], store, classification_mode="warn") is True
+record = store.get("sales.classified_orders")
+assert record.columns[0].classification == "pii"
+"""
+
+    subprocess.run([sys.executable, "-c", script, str(path)], check=True)
 
 
 def test_run_index_command_exit_codes(tmp_path, capsys):

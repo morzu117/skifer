@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+from typing import Any
 
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import parse_schema
@@ -111,6 +112,76 @@ def upsert_index_record(store, record: DatasetRecord) -> bool:
     return wrote
 
 
+def _inherit_registry_classifications(
+    store: Any, record: Any, *, mode: str = "warn"
+) -> Any:
+    """Enrich undeclared output classifications from indexed source columns."""
+    from dataclasses import replace
+
+    from skifer.core.constants import CLASSIFICATION_RANK
+    from skifer.lineage.classification import resolve_field_classifications
+    from skifer.lineage.tracker import LineageGraph
+
+    graph = LineageGraph.from_dict(record.lineage)
+    source_records: dict[str, Any] = {}
+    inherited: dict[str, str] = {}
+    for output_column in record.columns:
+        if output_column.classification is not None:
+            continue
+        column_graph = LineageGraph()
+        source_classifications: dict[str, str] = {}
+        for edge in graph.upstream(record.target_fqn, output_column.name):
+            column_graph.add_edge(edge)
+            if edge.source_table not in source_records:
+                try:
+                    source_records[edge.source_table] = store.get(edge.source_table)
+                except Exception:
+                    source_records[edge.source_table] = None
+            source_record = source_records[edge.source_table]
+            if source_record is None:
+                continue
+            source_column = next(
+                (
+                    column
+                    for column in source_record.columns
+                    if column.name == edge.source_column
+                ),
+                None,
+            )
+            if source_column is None or source_column.classification is None:
+                continue
+            existing = source_classifications.get(edge.source_column)
+            if existing is None or (
+                CLASSIFICATION_RANK[source_column.classification]
+                > CLASSIFICATION_RANK[existing]
+            ):
+                source_classifications[edge.source_column] = source_column.classification
+
+        if not source_classifications:
+            continue
+        inherited.update(
+            resolve_field_classifications(
+                column_graph,
+                record.target_fqn,
+                {},
+                source_classifications,
+                mode=mode,
+            )
+        )
+
+    if not inherited:
+        return record
+    return replace(
+        record,
+        columns=tuple(
+            replace(column, classification=inherited[column.name])
+            if column.classification is None and column.name in inherited
+            else column
+            for column in record.columns
+        ),
+    )
+
+
 def index_from_path(
     path: str,
     store,
@@ -134,8 +205,6 @@ def index_from_path(
         last_run_id=last_run_id,
     )
     if classification_mode is not None:
-        from skifer.core.patterns import _inherit_registry_classifications
-
         record = _inherit_registry_classifications(
             store,
             record,

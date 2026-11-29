@@ -80,6 +80,19 @@ API_LOOPBACK_HOST = "127.0.0.1"
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
 
 
+def _import_optional_skifer_module(module_name: str, feature: str):
+    """Import a wheel-owned feature and translate only an absent Skifer carrier."""
+    import importlib
+
+    try:
+        return importlib.import_module(module_name)
+    except ModuleNotFoundError as exc:
+        from skifer import _raise_if_distribution_missing
+
+        _raise_if_distribution_missing(feature, exc)
+        raise
+
+
 def main() -> None:
     """Point d'entrée principal de la CLI skifer."""
     # `skifer analyze parity ...` is intercepted before argparse ever sees it:
@@ -1530,7 +1543,15 @@ def run_analyze_history_command(args: argparse.Namespace, *, workspace_client=No
         print("[analyze history] Nothing to do: pass --inventory, --dry-run or --emit.")
         return ANALYZE_EXIT_OK
 
-    from skifer.analyzer.history import build_workspace_client, fetch_query_history
+    try:
+        history = _import_optional_skifer_module(
+            "skifer.analyzer.history", "skifer analyze history"
+        )
+    except ModuleNotFoundError as exc:
+        print(f"[analyze history] {exc}", file=sys.stderr)
+        return ANALYZE_EXIT_ERROR
+    build_workspace_client = history.build_workspace_client
+    fetch_query_history = history.fetch_query_history
     from skifer.analyzer.parser import _parse_raw_statements
 
     try:
@@ -2738,7 +2759,15 @@ def run_semantic_metric_views(
     identifier). Publishing the DDL is `SemanticEngine.publish_metric_views`'s
     job, not this command's.
     """
-    from skifer.semantic.metric_views import MetricViewTranslationError, metric_view_ddl
+    try:
+        metric_views = _import_optional_skifer_module(
+            "skifer.semantic.metric_views", "skifer semantic metric-views"
+        )
+    except ModuleNotFoundError as exc:
+        print(f"[semantic.metric-views] {exc}", file=sys.stderr)
+        return SEMANTIC_EXIT_ERROR
+    MetricViewTranslationError = metric_views.MetricViewTranslationError
+    metric_view_ddl = metric_views.metric_view_ddl
 
     catalog_path = os.path.join(models_dir, "semantic_catalog.yaml")
     try:
