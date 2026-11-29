@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from skifer import _DATABRICKS_INSTALL_HINT
 from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification import diff_contracts, schema_from_definition
@@ -40,7 +41,7 @@ def _warn_uc_mirror_missing_once() -> None:
     _uc_mirror_missing_warned = True
     warn_best_effort(
         "[UC tags] mirror unavailable: install the `skifer-databricks` distribution "
-        "with `pip install 'skifer[serving]'`; publication continues without tags."
+        f"with `{_DATABRICKS_INSTALL_HINT}`; publication continues without tags."
     )
 
 

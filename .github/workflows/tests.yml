@@ -73,6 +73,9 @@ jobs:
       - name: Install
         run: pip install -e ".[dev,serving]"
 
+      - name: Install wheel boundaries under test
+        run: pip install --no-deps ./packaging/skifer-engine ./packaging/skifer-databricks
+
       - name: Test
         env:
           MLFLOW_DISABLE_AGENT_HINT: "1"

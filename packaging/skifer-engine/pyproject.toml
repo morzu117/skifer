@@ -14,13 +14,10 @@ authors = [
 ]
 keywords = ["spark", "pyspark", "delta-lake", "databricks", "runtime", "data-engineering"]
 requires-python = ">=3.10"
-# The runtime builds on the governed layer. Installing skifer-engine is how a
-# user opts into pipeline planning and Spark execution — it brings pyspark and
-# delta with it.
+# The runtime builds on the governed layer. The bare distribution is usable with
+# Databricks Connect, which supplies pyspark itself; classic Spark is opt-in.
 dependencies = [
     "skifer==4.2.0",
-    "pyspark>=3.3.0",
-    "delta-spark>=2.0.0",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -37,6 +34,12 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
+
+[project.optional-dependencies]
+spark = [
+    "pyspark>=3.3.0",
+    "delta-spark>=2.0.0",
+]
 
 # One shared src/ tree. skifer-engine ships the twelve runtime modules; the lazy
 # package roots and the governed layer come from skifer-core / skifer.

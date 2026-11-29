@@ -14,14 +14,10 @@ authors = [
 ]
 keywords = ["databricks", "mlflow", "model-serving", "genie", "responses-agent", "semantic-layer"]
 requires-python = ">=3.10"
-# Wraps the governed layer (AgenticHub) and serves it through MLflow 3 on Databricks.
-# databricks-connect brings its own pyspark, so this is installed WITHOUT [spark]:
-# a serving container has no cluster; Spark comes from Connect serverless.
+# Databricks platform helpers depend on the governed layer and workspace SDK only.
 dependencies = [
     "skifer==4.2.0",
-    "mlflow>=3.0,<4",
-    "openai>=1.0.0",
-    "databricks-connect>=16.1",
+    "databricks-sdk>=0.20.0",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -39,12 +35,24 @@ classifiers = [
 Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
 
-# One shared src/. skifer-databricks ships the self-contained serving subpackage;
-# the rest of the Databricks integration (UC, warehouse, session detection) stays
-# lazily imported across skifer / skifer-engine under the [databricks] extra.
+[project.optional-dependencies]
+# databricks-connect brings its own pyspark. The bare engine supplies SkiferEngine
+# without pulling pyspark/delta-spark, avoiding the incompatible classic runtime.
+serving = [
+    "mlflow>=3.0,<4",
+    "openai>=1.0.0",
+    "databricks-connect>=16.1",
+    "skifer-engine==4.2.0",
+]
+
+# One shared src/. skifer-databricks owns the self-contained serving subpackage and
+# Databricks-only helpers; each helper remains lazy until its feature is requested.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
 exclude = ["**/__pycache__", "**/*.pyc"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "../../src/skifer/serving" = "skifer/serving"
+"../../src/skifer/analyzer/history.py" = "skifer/analyzer/history.py"
+"../../src/skifer/observability/uc_mirror.py" = "skifer/observability/uc_mirror.py"
+"../../src/skifer/semantic/metric_views.py" = "skifer/semantic/metric_views.py"

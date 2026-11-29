@@ -5,6 +5,8 @@ Data Observability module.
 import importlib
 from typing import TYPE_CHECKING
 
+from skifer import _DATABRICKS_INSTALL_HINT
+
 if TYPE_CHECKING:
     from skifer.observability.uc_mirror import UcSyncResult, mirror_certification
 
@@ -47,7 +49,7 @@ def __getattr__(name):
         if missing == carrier_name or missing.startswith(carrier_name + "."):
             raise ModuleNotFoundError(
                 f"`{name}` ships in the `skifer-databricks` distribution: "
-                f"`pip install 'skifer[serving]'` (module `{missing}` is not installed).",
+                f"`{_DATABRICKS_INSTALL_HINT}` (module `{missing}` is not installed).",
                 name=missing,
             ) from exc
         raise

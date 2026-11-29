@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.20 — `skifer-databricks` is the Databricks platform wheel (S7, D7).**
+  Unity Catalog mirroring, metric-view translation and query-history access now ship
+  there; `skifer[databricks]` installs the base platform and `skifer[serving]` adds
+  MLflow, OpenAI, Databricks Connect and the bare engine. `skifer-engine` now keeps
+  classic PySpark/Delta in its `[spark]` extra, so Connect can supply `pyspark`
+  without an incompatible second runtime. Missing platform commands consistently
+  recommend `pip install 'skifer[databricks]'`, and releases update pins with extras.
 - **Plan 47.19 — Databricks-only helpers load at their point of use.** Unity Catalog
   certification mirroring and metric-view translation no longer load when importing
   observability or candidate promotion. Their public observability exports stay lazy,

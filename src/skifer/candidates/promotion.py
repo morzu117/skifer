@@ -24,6 +24,7 @@ import uuid
 from skifer.core.ir import parse_to_ir
 from skifer.core.sql_compiler import compile_select, sql_literal
 from skifer.semantic.evidence import hash_sql
+from skifer import _DATABRICKS_INSTALL_HINT
 
 from .models import ALLOWED_TRANSITIONS, CandidateRun, CertificationEvent, MetricCandidate
 
@@ -60,7 +61,7 @@ def _require_metric_views(name: str) -> None:
             raise
         raise ModuleNotFoundError(
             f"`{name}` ships in the `skifer-databricks` distribution: "
-            f"`pip install 'skifer[serving]'` (module `{missing}` is not installed).",
+            f"`{_DATABRICKS_INSTALL_HINT}` (module `{missing}` is not installed).",
             name=missing,
         ) from exc
 

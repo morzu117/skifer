@@ -53,6 +53,14 @@ WHEELS = ("skifer-core", "skifer", "skifer-engine", "skifer-databricks")
 #: Platform packages that must never be loaded by the governed layer on its own.
 FORBIDDEN_MODULES = ("pyspark", "delta", "mlflow", "databricks")
 
+# Databricks-only carriers that must be absent from the governed wheel and become
+# available only when skifer-databricks is installed.
+DATABRICKS_MODULES = (
+    "skifer.analyzer.history",
+    "skifer.observability.uc_mirror",
+    "skifer.semantic.metric_views",
+)
+
 #: Distribution name -> top-level import name, where the two differ. Anything not
 #: listed imports under its normalised distribution name (``-`` -> ``_``).
 IMPORT_NAMES = {
@@ -165,6 +173,14 @@ def record_files(wheel_path: pathlib.Path) -> set[str]:
         return {row[0] for row in rows if row and ".dist-info/" not in row[0]}
 
 
+def metadata_requirements(wheel_path: pathlib.Path) -> list[str]:
+    """Return the wheel's Requires-Dist values without installing it."""
+    with zipfile.ZipFile(wheel_path) as archive:
+        metadata = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))
+        lines = archive.read(metadata).decode("utf-8").splitlines()
+    return [line.removeprefix("Requires-Dist: ") for line in lines if line.startswith("Requires-Dist: ")]
+
+
 def check_records(built: dict[str, pathlib.Path]) -> list[str]:
     problems: list[str] = []
     seen: dict[str, str] = {}
@@ -179,6 +195,35 @@ def check_records(built: dict[str, pathlib.Path]) -> list[str]:
             if dest in seen:
                 problems.append(f"{dest} | {wheel} | also shipped by {seen[dest]}")
             seen[dest] = wheel
+    return problems
+
+
+def check_runtime_metadata(built: dict[str, pathlib.Path]) -> list[str]:
+    """Keep classic Spark out of the bare engine and Connect serving environment."""
+    engine = metadata_requirements(built["skifer-engine"])
+    databricks = metadata_requirements(built["skifer-databricks"])
+    problems = []
+    for dependency in ("pyspark", "delta-spark"):
+        base = [req for req in engine if _requirement_name(req) == dependency and "extra ==" not in req]
+        if base:
+            problems.append(
+                f"{dependency} | skifer-engine | required by the bare engine: {base}"
+            )
+        extra = [req for req in engine if _requirement_name(req) == dependency and "extra == 'spark'" in req]
+        if not extra:
+            problems.append(f"{dependency} | skifer-engine[spark] | missing from the spark extra")
+    serving_engine = [
+        req for req in databricks
+        if _requirement_name(req) == "skifer-engine" and "extra == 'serving'" in req
+    ]
+    if not serving_engine:
+        problems.append(
+            "skifer-engine | skifer-databricks[serving] | bare engine pin missing from serving extra"
+        )
+    if any("skifer-engine[spark]" in req for req in databricks):
+        problems.append(
+            "skifer-engine[spark] | skifer-databricks[serving] | serving must use the bare engine"
+        )
     return problems
 
 
@@ -259,6 +304,33 @@ loaded = sorted(
     if m.split(".")[0] in ("pyspark", "delta", "mlflow", "databricks")
 )
 print(json.dumps({"results": results, "forbidden_loaded": loaded}))
+'''
+
+
+DATABRICKS_BOUNDARY_PROBE = r'''
+import contextlib, importlib.util, io, json, sys
+from skifer.cli import main
+
+modules = json.loads(sys.argv[1])
+present = [module for module in modules if importlib.util.find_spec(module) is not None]
+
+def run(argv):
+    stdout, stderr = io.StringIO(), io.StringIO()
+    sys.argv = ["skifer", *argv]
+    try:
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            main()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    else:
+        code = 0
+    return {"code": code, "output": (stderr.getvalue() + stdout.getvalue()).strip()}
+
+commands = {
+    "skifer analyze history": run(["analyze", "history", "--warehouse-id", "probe", "--inventory"]),
+    "skifer semantic metric-views": run(["semantic", "metric-views", "--catalog", "probe"]),
+}
+print(json.dumps({"present": present, "commands": commands}))
 '''
 
 
@@ -382,6 +454,26 @@ def check_governed_without_engine(
     return problems
 
 
+def check_databricks_boundary(python: pathlib.Path) -> list[str]:
+    """Prove platform carriers are absent and both CLI entry points explain how to add them."""
+    out = _run_probe(python, DATABRICKS_BOUNDARY_PROBE, json.dumps(DATABRICKS_MODULES))
+    if "crashed" in out:
+        return [f"Databricks boundary probe | skifer | crashed: {out['crashed']}"]
+    problems = [
+        f"{module} | skifer | present without skifer-databricks"
+        for module in out["present"]
+    ]
+    expected_hint = "pip install 'skifer[databricks]'"
+    for command, result in out["commands"].items():
+        if result["code"] == 0:
+            problems.append(f"{command} | skifer | unexpectedly succeeded without skifer-databricks")
+        if "skifer-databricks" not in result["output"] or expected_hint not in result["output"]:
+            problems.append(
+                f"{command} | skifer | installation message missing: {result['output']!r}"
+            )
+    return problems
+
+
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -405,11 +497,14 @@ def main(argv: list[str] | None = None) -> int:
         work.mkdir(parents=True, exist_ok=True)
         built = build_wheels(work / "dist")
         report["records"] = check_records(built)
+        report["runtime dependency metadata"] = check_runtime_metadata(built)
         core_venv = _make_venv(work / "venv-core")
         report["core alone"] = check_core_alone(core_venv, built)
         report["core alone: exports name their distribution"] = check_exports_alone(core_venv)
-        report["governed without engine"] = check_governed_without_engine(
-            _make_venv(work / "venv-governed"), built
+        governed_venv = _make_venv(work / "venv-governed")
+        report["governed without engine"] = check_governed_without_engine(governed_venv, built)
+        report["governed without engine: Databricks boundary"] = check_databricks_boundary(
+            governed_venv
         )
         sizes = {wheel: (path.name, len(record_files(path))) for wheel, path in built.items()}
 

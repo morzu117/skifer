@@ -33,8 +33,11 @@ FILES = ["pyproject.toml", "uv.lock", "CHANGELOG.md", "docs/install_databricks.m
 PACKAGING = ROOT / "packaging"
 
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-# Cross-distribution pins inside packaging/*/pyproject.toml (e.g. skifer-core==X.Y.Z).
-SKIFER_PIN = re.compile(r"(skifer(?:-core|-engine|-databricks)?==)\d+\.\d+\.\d+")
+# Cross-distribution pins inside packaging/*/pyproject.toml, with an optional
+# extra (e.g. skifer-engine[spark]==X.Y.Z).
+SKIFER_PIN = re.compile(
+    r"(skifer(?:-core|-engine|-databricks)?(?:\[[a-z0-9-]+\])?==)\d+\.\d+\.\d+"
+)
 
 
 def git(*args: str) -> str:
