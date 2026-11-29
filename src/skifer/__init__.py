@@ -63,6 +63,11 @@ _EXPORTS = {
 # packaging/*/pyproject.toml and fails if it lies.
 _DISTRIBUTIONS = {
     "skifer.spark_factory": "skifer-engine",
+    "skifer.core.core": "skifer-engine",
+    "skifer.core.patterns": "skifer-engine",
+    "skifer.core.context": "skifer-engine",
+    "skifer.core.sandbox": "skifer-engine",
+    "skifer.core.rule_planner": "skifer-engine",
     "skifer.core.spark_backend": "skifer-engine",
     "skifer.core.spark_connector": "skifer-engine",
     "skifer.core.writer": "skifer-engine",

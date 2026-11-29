@@ -1,6 +1,6 @@
 # skifer-databricks
 
-`skifer-databricks` is the Databricks Model Serving layer of Skifer: an MLflow `ResponsesAgent` over the governed semantic layer, for a Genie supervisor or a serving endpoint. Install it through `skifer[serving]`.
+`skifer-databricks` is the Databricks Model Serving layer of Skifer: an MLflow `ResponsesAgent` over the governed semantic layer, for a Genie supervisor or a serving endpoint. It depends on the governed wheel, not the pipeline execution engine. Install it through `skifer[serving]`.
 
 ## Install by platform
 
@@ -10,7 +10,7 @@
 | Databricks Model Serving (Genie supervisor, serving endpoint) | `pip install 'skifer[serving]'` |
 | DuckDB | `pip install skifer-duckdb` |
 | Snowflake | `pip install skifer-snowflake` |
-| Governed layer without Spark (semantic layer, MCP server, local API) | `pip install skifer` |
+| Governed layer without the execution engine (semantic layer, MCP server, local API) | `pip install skifer` |
 | SQL compiler and dialect rendering only | `pip install 'skifer-core[dialects]'` |
 
 Local Spark needs a Java runtime (JDK 8–17); Databricks and Databricks Connect do not.

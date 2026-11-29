@@ -14,9 +14,9 @@ authors = [
 ]
 keywords = ["spark", "pyspark", "delta-lake", "databricks", "runtime", "data-engineering"]
 requires-python = ">=3.10"
-# The runtime builds on the governed layer: its interpreter uses rule_planner and
-# the sandbox resolver, which ship in `skifer`. Installing skifer-engine is how a
-# user opts into Spark execution — it brings pyspark and delta with it.
+# The runtime builds on the governed layer. Installing skifer-engine is how a
+# user opts into pipeline planning and Spark execution — it brings pyspark and
+# delta with it.
 dependencies = [
     "skifer==4.2.0",
     "pyspark>=3.3.0",
@@ -38,8 +38,8 @@ classifiers = [
 Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
 
-# One shared src/ tree. skifer-engine ships the six Spark-requiring modules; the
-# lazy package roots and the governed layer come from skifer-core / skifer.
+# One shared src/ tree. skifer-engine ships the twelve runtime modules; the lazy
+# package roots and the governed layer come from skifer-core / skifer.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
 
@@ -51,3 +51,8 @@ bypass-selection = true
 "../../src/skifer/core/loaders.py" = "skifer/core/loaders.py"
 "../../src/skifer/core/interpreter.py" = "skifer/core/interpreter.py"
 "../../src/skifer/core/rule_executor.py" = "skifer/core/rule_executor.py"
+"../../src/skifer/core/core.py" = "skifer/core/core.py"
+"../../src/skifer/core/patterns.py" = "skifer/core/patterns.py"
+"../../src/skifer/core/context.py" = "skifer/core/context.py"
+"../../src/skifer/core/sandbox.py" = "skifer/core/sandbox.py"
+"../../src/skifer/core/rule_planner.py" = "skifer/core/rule_planner.py"

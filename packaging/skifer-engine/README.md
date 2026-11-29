@@ -1,6 +1,6 @@
 # skifer-engine
 
-`skifer-engine` is the Spark and Databricks runtime of Skifer: it executes compiled pipelines on PySpark and Delta (Databricks or local), with the built-in loaders, streaming tables and materialized-view writes. Install it through `skifer[spark]`.
+`skifer-engine` is the pipeline runtime of Skifer: it owns `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox resolution, then executes compiled pipelines on PySpark and Delta (Databricks or local). Install it through `skifer[spark]`.
 
 ## Install by platform
 
@@ -10,7 +10,7 @@
 | Databricks Model Serving (Genie supervisor, serving endpoint) | `pip install 'skifer[serving]'` |
 | DuckDB | `pip install skifer-duckdb` |
 | Snowflake | `pip install skifer-snowflake` |
-| Governed layer without Spark (semantic layer, MCP server, local API) | `pip install skifer` |
+| Governed layer without the execution engine (semantic layer, MCP server, local API) | `pip install skifer` |
 | SQL compiler and dialect rendering only | `pip install 'skifer-core[dialects]'` |
 
 Local Spark needs a Java runtime (JDK 8–17); Databricks and Databricks Connect do not.

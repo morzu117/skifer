@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.18 — the pipeline runtime leaves the governed wheel (S6, D2).**
+  `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox
+  resolution now ship in `skifer-engine`; `skifer` keeps only the core modules needed
+  while loading the governed layer. The lazy distribution-ownership table names
+  `skifer-engine` when one of these runtime modules is requested without the engine.
 - **Plan 47.18 prerequisite — registry classification inheritance is governed-layer
   owned.** The pure inheritance helper now lives in `observability.metadata_index`, so
   classification-aware indexing no longer depends on the Spark runtime wheel; the

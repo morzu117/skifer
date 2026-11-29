@@ -93,9 +93,10 @@ dev = [
 [project.scripts]
 skifer = "skifer.cli:main"
 
-# One shared src/ tree, two distributions. skifer ships the governed layer and
-# the Spark runtime; the lazy package roots (skifer/__init__.py,
-# skifer/core/__init__.py) and the 11 language-core modules come from skifer-core.
+# One shared src/ tree, split across distributions. skifer ships the governed
+# layer; the lazy package roots (skifer/__init__.py, skifer/core/__init__.py) and
+# the 11 language-core modules come from skifer-core, while execution lives in
+# skifer-engine.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
 exclude = ["**/__pycache__", "**/*.pyc"]
@@ -117,11 +118,6 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 "../../src/skifer/cli.py" = "skifer/cli.py"
 "../../src/skifer/registry.py" = "skifer/registry.py"
 "../../src/skifer/utils.py" = "skifer/utils.py"
-"../../src/skifer/core/core.py" = "skifer/core/core.py"
 "../../src/skifer/core/config.py" = "skifer/core/config.py"
-"../../src/skifer/core/context.py" = "skifer/core/context.py"
 "../../src/skifer/core/catalog_inspector.py" = "skifer/core/catalog_inspector.py"
 "../../src/skifer/core/environment.py" = "skifer/core/environment.py"
-"../../src/skifer/core/patterns.py" = "skifer/core/patterns.py"
-"../../src/skifer/core/rule_planner.py" = "skifer/core/rule_planner.py"
-"../../src/skifer/core/sandbox.py" = "skifer/core/sandbox.py"

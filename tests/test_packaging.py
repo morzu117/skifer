@@ -81,11 +81,10 @@ def test_skifer_core_wheel_ships_the_testing_kit_guarded_by_the_core_contract():
     assert force_include["../../src/skifer/testing"] == "skifer/testing"
 
 
-def test_importing_core_engine_does_not_eagerly_load_the_runtime():
-    # The skifer-engine modules must not be imported at `import skifer.core.core`
-    # load time, so the skifer wheel imports without skifer-engine installed (the
-    # files are absent there). Run in a subprocess: this process already imported
-    # them. SkiferEngine() still pulls them lazily — that is the engine boundary.
+def test_importing_core_engine_does_not_eagerly_load_spark_modules():
+    # Loading the engine boundary itself must not eagerly load the Spark-specific
+    # modules. Run in a subprocess because this process may already have imported
+    # them; SkiferEngine() pulls them lazily when it is instantiated.
     code = (
         "import skifer.core.core, sys; "
         "runtime = {'skifer.core.interpreter', 'skifer.core.loaders'}; "
@@ -102,6 +101,11 @@ def test_importing_core_engine_does_not_eagerly_load_the_runtime():
 
 RUNTIME_MODULES = {
     "skifer/spark_factory.py",
+    "skifer/core/core.py",
+    "skifer/core/patterns.py",
+    "skifer/core/context.py",
+    "skifer/core/sandbox.py",
+    "skifer/core/rule_planner.py",
     "skifer/core/spark_backend.py",
     "skifer/core/spark_connector.py",
     "skifer/core/writer.py",
@@ -131,6 +135,20 @@ def test_skifer_engine_missing_gives_a_clear_install_hint(monkeypatch):
 def test_skifer_engine_wheel_ships_exactly_the_runtime_modules():
     dests = set(_force_include("packaging/skifer-engine/pyproject.toml").values())
     assert dests == RUNTIME_MODULES
+
+
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_skifer_wheel_keeps_only_the_load_time_governed_core_modules():
+    dests = set(_force_include("packaging/skifer/pyproject.toml").values())
+    governed_core = {
+        dest for dest in dests
+        if dest.startswith("skifer/core/")
+    }
+    assert governed_core == {
+        "skifer/core/config.py",
+        "skifer/core/environment.py",
+        "skifer/core/catalog_inspector.py",
+    }
 
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
