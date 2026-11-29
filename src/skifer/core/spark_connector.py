@@ -93,9 +93,11 @@ class SparkConnector:
         ]
 
     def _validate_select(self, select_sql: str) -> None:
+        from pyspark.errors import AnalysisException, ParseException
+
         try:
             self.backend.sql(f"SELECT * FROM ({select_sql}) LIMIT 0")
-        except Exception as exc:
+        except (AnalysisException, ParseException) as exc:
             raise ValueError("Provide exactly one valid SELECT statement") from exc
 
     def create_or_replace_view(self, fqn: str, select_sql: str) -> None:
@@ -113,7 +115,9 @@ class SparkConnector:
         dataframe = self.backend.sql(select_sql)
         target = self._quoted_fqn(fqn)
         if mode == "overwrite":
-            self.backend.write_table(dataframe, target, mode)
+            dataframe.write.format("delta").mode("overwrite").option(
+                "overwriteSchema", "true"
+            ).saveAsTable(target)
             return
         self._append_table(fqn, dataframe)
 

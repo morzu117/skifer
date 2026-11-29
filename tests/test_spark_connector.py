@@ -24,13 +24,21 @@ class TestSparkConnectorConformance(ConnectorConformance):
         logger_name = "SQLQueryContextLogger"
         logger_registry = logging.Logger.manager.loggerDict
         previous_logger = logger_registry.get(logger_name)
-        logging_plugin = request.config.pluginmanager.get_plugin("logging-plugin")
-        capture_handlers = (
-            logging_plugin.caplog_handler,
-            logging_plugin.report_handler,
+        plugin_manager = getattr(request.config, "pluginmanager", None)
+        get_plugin = getattr(plugin_manager, "get_plugin", None)
+        logging_plugin = (
+            get_plugin("logging-plugin") if callable(get_plugin) else None
+        )
+        capture_handlers = tuple(
+            handler
+            for handler in (
+                getattr(logging_plugin, "caplog_handler", None),
+                getattr(logging_plugin, "report_handler", None),
+            )
+            if isinstance(handler, logging.Handler)
         )
         original_formatters = tuple(
-            handler.formatter for handler in capture_handlers
+            getattr(handler, "formatter", None) for handler in capture_handlers
         )
         self.spark = spark
         yield
@@ -72,6 +80,53 @@ def test_select_validation_uses_an_unexecuted_subquery_analysis():
 
     backend.sql.assert_called_once_with("SELECT * FROM (SELECT 1 AS id) LIMIT 0")
     backend.execute_sql.assert_not_called()
+
+
+def test_select_validation_propagates_non_analysis_failures():
+    backend = MagicMock()
+    failure = RuntimeError("Spark session is unavailable")
+    backend.sql.side_effect = failure
+    connector = SparkConnector(backend)
+
+    with pytest.raises(RuntimeError, match="Spark session is unavailable") as caught:
+        connector._validate_select("SELECT 1 AS id")
+
+    assert caught.value is failure
+
+
+def test_overwrite_runtime_failure_preserves_existing_table(spark):
+    backend = SparkBackend(spark, is_local=True)
+    connector = SparkConnector(backend)
+    table = f"spark_connector_runtime_failure_{uuid4().hex}"
+    target = connector._quoted_fqn(table)
+    original = [
+        {"id": 1, "label": "first"},
+        {"id": 2, "label": "second"},
+    ]
+
+    try:
+        connector.write_table(
+            table,
+            "SELECT 1 AS id, 'first' AS label "
+            "UNION ALL SELECT 2, 'second'",
+            "overwrite",
+        )
+
+        with pytest.raises(Exception, match="spark-connector-runtime-failure"):
+            connector.write_table(
+                table,
+                "SELECT CAST(id AS INT) AS id, "
+                "CAST(raise_error(concat('spark-connector-runtime-failure-', id)) "
+                "AS STRING) AS label FROM range(2)",
+                "overwrite",
+            )
+
+        rows = connector.fetch_rows(
+            backend.sql(f"SELECT id, label FROM {target} ORDER BY id"), 10
+        )
+        assert rows == original
+    finally:
+        backend.drop_table(target)
 
 
 def test_semantic_engine_queries_through_spark_connector(tmp_path, spark):

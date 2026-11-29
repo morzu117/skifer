@@ -61,6 +61,14 @@ def test_conformance_detects_missing_caller_transaction_support_flag():
     )
 
 
+def test_conformance_detects_joining_unsupported_caller_transactions():
+    _assert_detected(
+        "test_declares_behavior_flags",
+        supports_caller_transactions=False,
+        joins_caller_transaction=True,
+    )
+
+
 @pytest.mark.parametrize(
     "missing_method",
     [
@@ -200,6 +208,20 @@ class WrongOverwriteConnector(DuckDBConnector):
 
 def test_conformance_detects_overwrite_that_does_not_publish_the_select():
     _assert_detected("test_write_table_overwrites_then_reads_back", WrongOverwriteConnector)
+
+
+class IgnoredEmptyOverwriteConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "overwrite" and "WHERE 1 = 0" in select_sql:
+            return None
+        return super().write_table(fqn, select_sql, mode)
+
+
+def test_conformance_detects_overwrite_that_ignores_an_empty_result():
+    _assert_detected(
+        "test_write_table_overwrites_with_an_empty_result",
+        IgnoredEmptyOverwriteConnector,
+    )
 
 
 class IgnoredAppendConnector(DuckDBConnector):
