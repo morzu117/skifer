@@ -1432,3 +1432,30 @@ def test_uc_tag_permission_error_never_fails_the_publication():
 
     assert result.state == "PROMOTED"
     assert backend._written["gold.orders"] == [{"id": 1}]
+
+
+def test_missing_uc_mirror_warns_once_and_never_fails_certified_publication(monkeypatch):
+    import sys
+    import skifer.observability.publication as publication
+
+    store, backend = SqliteCertificationStore(":memory:"), _TaggingBackend()
+    coordinator = PublicationCoordinator(
+        backend, _Monitor(_pass_result), store, uc_certification_tags=True
+    )
+    monkeypatch.setitem(sys.modules, "skifer.observability.uc_mirror", None)
+    monkeypatch.setattr(publication, "_uc_mirror_missing_warned", False)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = coordinator.publish(
+            FakeDataFrame([{"id": 1}]), "gold.orders", {}, _definition()
+        )
+        second = coordinator.publish(
+            FakeDataFrame([{"id": 2}]), "gold.orders", {}, _definition()
+        )
+
+    uc_warnings = [warning for warning in caught if "UC tags" in str(warning.message)]
+    assert first.state == second.state == "PROMOTED"
+    assert backend._written["gold.orders"] == [{"id": 2}]
+    assert len(uc_warnings) == 1
+    assert "skifer-databricks" in str(uc_warnings[0].message)

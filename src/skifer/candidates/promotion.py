@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, replace
 from datetime import datetime
+import importlib
 import re
 from typing import Any, Callable
 import uuid
@@ -23,7 +24,6 @@ import uuid
 from skifer.core.ir import parse_to_ir
 from skifer.core.sql_compiler import compile_select, sql_literal
 from skifer.semantic.evidence import hash_sql
-from skifer.semantic.metric_views import MetricViewTranslationError, metric_view_ddl
 
 from .models import ALLOWED_TRANSITIONS, CandidateRun, CertificationEvent, MetricCandidate
 
@@ -48,6 +48,21 @@ _PLACEHOLDER = re.compile(r"\{\{\s*p\d+\s*\}\}")
 # A measure is re-aggregated by the metric view over the already grouped view:
 # only these functions give the same number at every rollup.
 _ROLLUP = {"sum": "sum", "count": "sum", "min": "min", "max": "max"}
+_METRIC_VIEWS_MODULE = "skifer.semantic.metric_views"
+
+
+def _require_metric_views(name: str) -> None:
+    try:
+        importlib.import_module(_METRIC_VIEWS_MODULE)
+    except ModuleNotFoundError as exc:
+        missing = exc.name or ""
+        if missing != _METRIC_VIEWS_MODULE and not missing.startswith(_METRIC_VIEWS_MODULE + "."):
+            raise
+        raise ModuleNotFoundError(
+            f"`{name}` ships in the `skifer-databricks` distribution: "
+            f"`pip install 'skifer[serving]'` (module `{missing}` is not installed).",
+            name=missing,
+        ) from exc
 
 
 def _has_placeholder(value: Any) -> bool:
@@ -197,6 +212,9 @@ def level1_model(candidate: MetricCandidate, schema: str) -> dict:
         )
         rollup = _ROLLUP.get(str(func).lower())
         if rollup is None:
+            _require_metric_views("MetricViewTranslationError")
+            from skifer.semantic.metric_views import MetricViewTranslationError
+
             raise MetricViewTranslationError(
                 f"[metric_view] Candidate '{candidate.metric_name}', mesure '{target}' : "
                 f"'{func}' ne se ré-agrège pas sur une vue déjà groupée."
@@ -214,6 +232,9 @@ def level1_model(candidate: MetricCandidate, schema: str) -> dict:
 
 
 def level1_metric_view_ddl(candidate: MetricCandidate, catalog: str, schema: str) -> str:
+    _require_metric_views("metric_view_ddl")
+    from skifer.semantic.metric_views import metric_view_ddl
+
     return metric_view_ddl(level1_model(candidate, schema), catalog, candidates_schema(schema))
 
 
@@ -325,6 +346,7 @@ def apply_report(
     if report.outcome == "needs_review":
         return _needs_review(candidate, store, clock, report, report.to_dict(), dry_run=dry_run)
 
+    _require_metric_views("MetricViewTranslationError")
     from skifer.semantic.metric_views import MetricViewTranslationError
 
     try:

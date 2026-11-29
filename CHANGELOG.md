@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47.19 — Databricks-only helpers load at their point of use.** Unity Catalog
+  certification mirroring and metric-view translation no longer load when importing
+  observability or candidate promotion. Their public observability exports stay lazy,
+  an absent helper names `skifer-databricks`, and a missing UC mirror remains a
+  non-blocking, once-warned publication enhancement.
 - **Plan 47.18 — the pipeline runtime leaves the governed wheel (S6, D2).**
   `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox
   resolution now ship in `skifer-engine`; `skifer` keeps only the core modules needed

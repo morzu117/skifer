@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import subprocess
+import sys
 
 import pytest
 import yaml
@@ -28,6 +30,14 @@ from skifer.semantic.evidence import hash_sql
 from skifer.semantic.metric_views import MetricViewTranslationError
 
 NOW = datetime(2026, 10, 28, 12, tzinfo=timezone.utc)
+
+
+def test_promotion_import_does_not_load_metric_views_in_a_fresh_interpreter():
+    code = (
+        "import skifer.candidates.promotion, sys; "
+        "assert 'skifer.semantic.metric_views' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def stored_schema(**overrides) -> dict:
@@ -150,6 +160,14 @@ def test_level1_model_refuses_a_measure_that_does_not_roll_up():
     })
     with pytest.raises(MetricViewTranslationError, match="avg_amount"):
         level1_model(make_candidate(schema), "semantic")
+
+
+def test_metric_view_usage_names_its_distribution_when_module_is_missing(monkeypatch):
+    monkeypatch.setitem(sys.modules, "skifer.semantic.metric_views", None)
+
+    with pytest.raises(ModuleNotFoundError, match="`skifer-databricks` distribution") as excinfo:
+        level1_metric_view_ddl(make_candidate(), "main", "semantic")
+    assert excinfo.value.name == "skifer.semantic.metric_views"
 
 
 def test_tag_key_has_no_reserved_character():
