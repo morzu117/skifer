@@ -2764,7 +2764,7 @@ def run_semantic_metric_views(
             "skifer.semantic.metric_views", "skifer semantic metric-views"
         )
     except ModuleNotFoundError as exc:
-        print(f"[semantic.metric-views] {exc}")
+        print(f"[semantic.metric-views] {exc}", file=sys.stderr)
         return SEMANTIC_EXIT_ERROR
     MetricViewTranslationError = metric_views.MetricViewTranslationError
     metric_view_ddl = metric_views.metric_view_ddl

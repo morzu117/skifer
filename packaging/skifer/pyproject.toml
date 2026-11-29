@@ -102,6 +102,9 @@ bypass-selection = true
 exclude = [
     "**/__pycache__",
     "**/*.pyc",
+    # Hatch does not apply exclude to force-include entries. The explicit
+    # enumeration below is what keeps these platform modules out of this wheel;
+    # check_wheels.py's ownership probe fails if any src/ file ships in no wheel.
     "skifer/analyzer/history.py",
     "skifer/observability/uc_mirror.py",
     "skifer/semantic/metric_views.py",

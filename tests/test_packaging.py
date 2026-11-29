@@ -523,6 +523,43 @@ def test_databricks_install_hint_is_shared_by_lazy_platform_sites():
         assert "pip install 'skifer[serving]'" not in source
 
 
+@pytest.mark.parametrize(
+    ("module", "expected_hint"),
+    [
+        ("skifer.serving.responses_agent", "pip install 'skifer[serving]'"),
+        ("skifer.semantic.metric_views", "pip install 'skifer[databricks]'"),
+    ],
+)
+def test_databricks_distribution_install_hint_matches_the_missing_module(
+    module, expected_hint
+):
+    import skifer
+
+    error = ModuleNotFoundError(f"No module named '{module}'", name=module)
+    with pytest.raises(ModuleNotFoundError) as excinfo:
+        skifer._raise_if_distribution_missing("optional feature", error)
+    assert expected_hint in str(excinfo.value)
+
+
+def test_metric_views_missing_module_install_hint_is_written_to_stderr(monkeypatch, capsys):
+    from skifer import cli
+
+    def missing_module(_module_name, feature):
+        import skifer
+
+        error = ModuleNotFoundError(
+            "No module named 'skifer.semantic.metric_views'",
+            name="skifer.semantic.metric_views",
+        )
+        skifer._raise_if_distribution_missing(feature, error)
+
+    monkeypatch.setattr(cli, "_import_optional_skifer_module", missing_module)
+    assert cli.run_semantic_metric_views("unused", "catalog", "schema") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "pip install 'skifer[databricks]'" in captured.err
+
+
 def test_databricks_boundary_probe_requires_absent_modules_and_install_messages(monkeypatch):
     check_wheels = _check_wheels_module()
     probe = {

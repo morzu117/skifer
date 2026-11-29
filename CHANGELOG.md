@@ -14,8 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   there; `skifer[databricks]` installs the base platform and `skifer[serving]` adds
   MLflow, OpenAI, Databricks Connect and the bare engine. `skifer-engine` now keeps
   classic PySpark/Delta in its `[spark]` extra, so Connect can supply `pyspark`
-  without an incompatible second runtime. Missing platform commands consistently
-  recommend `pip install 'skifer[databricks]'`, and releases update pins with extras.
+  without an incompatible second runtime. The bare `skifer-databricks` package no
+  longer installs MLflow, OpenAI or Databricks Connect: serving now requires
+  `skifer-databricks[serving]` or `skifer[serving]`, a breaking change for users who
+  previously installed the bare package. Missing platform commands recommend
+  `pip install 'skifer[databricks]'`, while missing serving modules recommend
+  `pip install 'skifer[serving]'`; releases update pins with extras.
 - **Plan 47.19 — Databricks-only helpers load at their point of use.** Unity Catalog
   certification mirroring and metric-view translation no longer load when importing
   observability or candidate promotion. Their public observability exports stay lazy,

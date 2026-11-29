@@ -80,11 +80,18 @@ _DISTRIBUTIONS = {
     "skifer.serving": "skifer-databricks",
 }
 _DATABRICKS_INSTALL_HINT = "pip install 'skifer[databricks]'"
+_SERVING_INSTALL_HINT = "pip install 'skifer[serving]'"
 _INSTALL_HINTS = {
     "skifer": "pip install skifer",
     "skifer-engine": "pip install 'skifer[spark]'",
     "skifer-databricks": _DATABRICKS_INSTALL_HINT,
 }
+
+
+def _install_hint(module, distribution):
+    if module == "skifer.serving" or module.startswith("skifer.serving."):
+        return _SERVING_INSTALL_HINT
+    return _INSTALL_HINTS[distribution]
 
 
 def _distribution_of(module):
@@ -105,7 +112,8 @@ def _raise_if_distribution_missing(name, exc):
     distribution = _distribution_of(missing)
     raise ModuleNotFoundError(
         f"`{name}` ships in the `{distribution}` distribution: "
-        f"`{_INSTALL_HINTS[distribution]}` (module `{missing}` is not installed).",
+        f"`{_install_hint(missing, distribution)}` "
+        f"(module `{missing}` is not installed).",
         name=missing,
     ) from exc
 
