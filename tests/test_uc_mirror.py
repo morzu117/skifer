@@ -30,9 +30,10 @@ class _Backend:
 def test_observability_import_does_not_load_uc_mirror_in_a_fresh_interpreter():
     code = (
         "import skifer.observability, sys; "
-        "assert 'skifer.observability.uc_mirror' not in sys.modules"
+        "assert 'skifer.observability.uc_mirror' not in sys.modules; "
+        "assert 'skifer.semantic.metric_views' not in sys.modules"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
 def test_lazy_uc_mirror_export_names_its_distribution_when_missing(monkeypatch):

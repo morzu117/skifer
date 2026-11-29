@@ -35,9 +35,10 @@ NOW = datetime(2026, 10, 28, 12, tzinfo=timezone.utc)
 def test_promotion_import_does_not_load_metric_views_in_a_fresh_interpreter():
     code = (
         "import skifer.candidates.promotion, sys; "
+        "assert 'skifer.observability.uc_mirror' not in sys.modules; "
         "assert 'skifer.semantic.metric_views' not in sys.modules"
     )
-    subprocess.run([sys.executable, "-c", code], check=True)
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
 def stored_schema(**overrides) -> dict:

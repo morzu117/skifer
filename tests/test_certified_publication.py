@@ -1,5 +1,7 @@
 """Staging identity tests for Plan 29 certified publication."""
 import json
+import subprocess
+import sys
 import warnings
 
 import skifer.observability.certification_store as certification_store
@@ -28,6 +30,15 @@ class _Monitor:
     def check_from_schema(self, fqn, schema_dict, raise_on_critical=False):
         self.checked_fqns.append((fqn, raise_on_critical))
         return MonitorReport(fqn, [self.result_factory(fqn)])
+
+
+def test_publication_import_loads_neither_databricks_module_in_a_fresh_interpreter():
+    code = (
+        "import skifer.observability.publication, sys; "
+        "assert 'skifer.observability.uc_mirror' not in sys.modules; "
+        "assert 'skifer.semantic.metric_views' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-I", "-c", code], check=True)
 
 
 class _SequenceMonitor:
