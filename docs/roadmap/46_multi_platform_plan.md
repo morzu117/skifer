@@ -505,6 +505,50 @@ existant, quasi vide). L'intention produit exprimée est `skifer-databricks`. D�
 avant la phase 2 (migration du runtime) ; la phase 1 (`skifer-core` + `skifer`) en est
 indépendante. Par défaut : renommer/absorber le stub `skifer-engine` en `skifer-databricks`.
 
+**Réalisé le 25–26 novembre 2026** (`08d4047` : squelette des deux wheels ; `8931677`,
+`c239a1e`, `84db398` : `skifer-engine` ; `c0a0c30` : `skifer-databricks` pour le serving ;
+`52ae515` : erreur claire en l'absence de runtime ; `53348cd` : bump et pins des quatre wheels
+dans `release.py` ; `cd6129d` : publication des quatre wheels en CI ; `029a274` : décision de
+démarrage ; fusion via la PR #59 ; publication en 4.2.0 par `e2e36b7`, le 26 novembre 2026).
+
+- **Découpe par fichiers, pas par nouveau namespace.** Les quatre distributions utilisent
+  `force-include` sur un seul espace de noms `skifer.*`. Il n'existe ni module
+  `skifer_engine.spark`, ni shims avec `DeprecationWarning`.
+- **Étapes 2 à 4 remplacées par le Plan 47.** Le déplacement de `SkiferEngine` par packaging
+  relève de D2 / 47.18, l'adaptateur contractuel `SparkConnector` de 47.17, et la séparation de
+  plateforme qui fait de `skifer-databricks` la wheel Databricks de D7 / 47.20. Le nom du runtime
+  est ainsi réconcilié : `skifer-engine` est le runtime Spark ; `skifer-databricks` est la
+  plateforme Databricks.
+- **Migration documentée après publication.** Le CHANGELOG 4.2.0 ne portait aucune entrée sur
+  cette découpe. La note de migration a donc été ajoutée sous `[Unreleased]` le 30 novembre 2026,
+  avec un renvoi vers l'état courant décrit dans `docs/packaging.md`.
+
+#### Points ouverts repris de la note de reprise (`46_reprise.md`, 25/11)
+
+État vérifié le 29 novembre 2026.
+
+**Ouverts :**
+
+- Décision 2 à valider par l'utilisateur : `sql: 1` est refusé dans un modèle sémantique et doit
+  s'écrire `sql: "1"` ; le rendu Snowflake cite toujours les identifiants à casse exacte, comportement
+  épinglé par `f30b40f`.
+- Décision 4 : le backend du Board via `DuckDBConnector(connection=…)` n'a pas été testé.
+- Le run d'intégration contre un vrai compte Snowflake n'a jamais été exécuté ; le critère de 46.6
+  reste donc non satisfait.
+- Les modèles sémantiques des exemples 03 et 25 restent sans clé `name` : `fact_orders.yaml`,
+  `sales_customers.yaml` et `sales_orders.yaml`.
+- `pyproject.toml` conserve l'épinglage `duckdb<2` : DuckDB 2.x arrondit
+  `round(2.675::DOUBLE, 2)` à 2.67.
+
+**Fermés :**
+
+- Décision 1 : démarrage de 46.7 sans run Snowflake réel, décidé le 25 novembre 2026.
+- Décision 3 : fusion par une PR depuis la tête, la PR #59.
+- Le refus des dates ISO par `_assert_safe_scalar` a été corrigé par `e93300f`.
+- L'enum de jointure sans `left_semi` / `left_anti` a été corrigée par `6ca00a9`.
+- Le rendu des littéraux de filtre a été documenté et épinglé par `19646d1` : les nombres ne sont
+  pas cités et les chaînes le sont, par conception.
+
 ## 4. Séquencement, dépendances, estimation
 
 ```text

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 46.7 — migration note for the four wheels published in 4.2.0.** The 4.2.0
+  release introduced `skifer-core` for the Spark-free SQL language and connector
+  contracts, `skifer` for the governed layer, `skifer-engine` for the Spark runtime,
+  and `skifer-databricks` for Databricks serving. Install the wheel that matches that
+  usage rather than relying on the former single-distribution layout. See
+  [`docs/packaging.md`](docs/packaging.md) for the current installation matrix after
+  the subsequent Plan 47 boundary changes.
 - **Plan 47.21 — packaging and deployment documentation is synchronized with the
   wheel boundaries.** The runtime files `core/{core,patterns,context,sandbox,rule_planner}.py`
   are documented as owned by `skifer-engine`; Databricks-only
