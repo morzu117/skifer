@@ -1,4 +1,10 @@
-# Plan 47 — reprise (état au 28 novembre 2026)
+# Plan 47 — reprise (close le 30 novembre 2026)
+
+**Document clos.** Tous les points 47.0 à 47.21 sont implémentés. Le statut final et
+les PR de chaque lot sont consignés au §12 du
+[`47_wheel_boundaries_plan.md`](47_wheel_boundaries_plan.md). Le contenu ci-dessous est
+conservé comme historique de la reprise du 28 novembre 2026 et ne décrit plus le travail
+restant.
 
 Document de passation : il permet de reprendre le Plan 47 sur une autre machine sans le
 contexte de la session qui a livré le lot A. La source de vérité reste

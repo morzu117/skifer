@@ -139,7 +139,7 @@ Fournir un connecteur explicite en `with`, comme dans l’exemple, permet d’en
 ## Limites issues de la matrice
 
 La seule source des statuts est `skifer.core.capability_matrix.MATRIX["duckdb"]` : 48 `Supported`,
-7 `Conditional`, 2 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
+8 `Conditional`, 3 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
 parité : `report(parsed)` expose le motif, et la compilation reste possible sous ces conditions.
 Les motifs ci-dessous sont ceux de la matrice, reproduits exactement.
 
@@ -152,11 +152,13 @@ Les motifs ci-dessous sont ceux de la matrice, reproduits exactement.
 | `op:cast` | TRY_CAST on DuckDB: a double->int cast truncates on Spark but rounds on DuckDB, and an unconvertible value raises on Spark (ANSI) but yields NULL on DuckDB; parity proven for casts only (numeric text->double, integer->string, decimal->double) |
 | `op:split` | both engines split on a regex (Spark split, DuckDB str_split_regex) and sqlglot shifts the 0-based index; parity proven for a literal separator only, Java and RE2 regex syntax diverge beyond that |
 | `op:to_date` | sqlglot translates Java date tokens to strptime; parity proven for yyyy-MM-dd and dd/MM/yyyy only |
+| `literal:decimal_text` | compared to an integer column, Spark (ANSI) raises and the target rounds |
 
 | Capacité refusée | Motif exact |
 |---|---|
 | `filter:sql` | raw SQL fragments are authored in Spark SQL and are not rendered for another target |
 | `op:expr` | raw SQL fragments are authored in Spark SQL and are not rendered for another target |
+| `literal:like_backslash` | `'\' is a LIKE escape on Spark and a literal character on the target` |
 
 Une capacité refusée lève `SqlCompilationError`. Le connecteur n'implémente ni règles Python,
 ni `filter`/`join`/`with_column`, ni DataFrame universel, ni streaming. La publication gouvernée

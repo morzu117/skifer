@@ -814,10 +814,11 @@ Le jeu canonique contient 30 commandes, 12 clients et 6 pays. Les mêmes lignes 
 (`Decimal`, `date`, chaînes, nombres et `None`) alimentent des vues temporaires Spark
 et des tables DuckDB en mémoire ; chaque colonne déclare côte à côte ses deux types.
 Il comprend des valeurs nulles, négatives, décimales, des cas d'arrondi, du texte Unicode,
-des clés sans correspondance et des clients sans commande. Les 23 cas couvrent les filtres,
+des clés sans correspondance et des clients sans commande. Les 24 cas couvrent les filtres,
 les opérations de colonnes (y compris les conditions imbriquées), les agrégats et les sept
-jointures. Trois tests supplémentaires épinglent les divergences d'arrondi et d'échec de cast,
-ainsi que de type d'AVG.
+jointures. Sept tests supplémentaires épinglent respectivement l'arrondi de cast, l'échec de
+cast, le type d'AVG, les valeurs décimales textuelles, le pourcentage échappé dans `LIKE`, la
+barre oblique inverse dans `contains` et la clé droite après jointure.
 
 La comparaison porte sur les **valeurs, pas les types SQL** : elle ne dit rien du type SQL
 rendu. Les colonnes sont projetées dans l'ordre de leurs noms triés. `None`, les booléens
@@ -836,10 +837,10 @@ La promotion de la matrice DuckDB est mécanique :
 - Une clé `Refused` possède un YAML dont la compilation DuckDB lève `SqlCompilationError`
   en citant la clé. `filter:sql` et `op:expr` restent refusés.
 
-`test_duckdb_matrix_is_backed_by_executed_parity` vérifie sans démarrer Spark que les 57 clés
+`test_duckdb_matrix_is_backed_by_executed_parity` vérifie sans démarrer Spark que les 59 clés
 relèvent exactement d'une de ces catégories. Les clés exercées sont dérivées par
 `used_capabilities(parse_to_ir(parse_schema(yaml)))`, jamais déclarées à la main.
-Le bilan est **48 `Supported`, 7 `Conditional`, 2 `Refused`**. Les promotions sont
+Le bilan est **48 `Supported`, 8 `Conditional`, 3 `Refused`**. Les promotions sont
 énumérées dans `_DUCKDB_PROVEN` ; toute autre clé DuckDB est conditionnelle par défaut. Snowflake attend la parité
 exécutée de 46.6 ; un rendu SQL valide ne suffit pas à promouvoir une capacité.
 

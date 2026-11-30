@@ -6,13 +6,13 @@ exécuté contre un vrai compte**. Le critère du Plan 46.6 exigeant un run d’
 reste non satisfait, en attente d’un compte.
 
 Le paquet séparé [skifer-snowflake](https://github.com/morzu117/skifer-snowflake) implémente
-les trois contrats étroits du cœur : exécution SQL, catalogue et publication. Le cœur
+les quatre contrats étroits du cœur : exécution SQL, lecture bornée, catalogue et publication. Le cœur
 compile et rend le SQL ; le connecteur utilise une connexion DB-API injectée et retourne
 le curseur natif, sans DataFrame universel ni dispatch d’opérations par plateforme.
 
 ## Installation
 
-Python 3.10 ou supérieur, `skifer[dialects]>=4.2.0`, `snowflake-connector-python>=3.0` :
+Python 3.10 ou supérieur, `skifer-core[dialects]>=4.2.0`, `snowflake-connector-python>=3.0` :
 
 ```bash
 pip install skifer-snowflake
@@ -23,7 +23,7 @@ Avant la release 4.2, installer les sources du Plan 46 :
 ```bash
 cd /chemin/vers/skifer-snowflake
 /chemin/vers/skifer/.venv/bin/python -m venv .venv
-.venv/bin/pip install -e '/chemin/vers/skifer[dialects]' pytest ruff
+.venv/bin/pip install -e '/chemin/vers/skifer/packaging/skifer-core[dialects]' pytest ruff
 .venv/bin/pip install -e . --no-deps
 ```
 
@@ -128,15 +128,17 @@ et les preuves restent gérées par le cœur.
 
 ## Capacités et preuves
 
-La matrice du cœur est l’unique source de capacités : **51 `Conditional`, 6 `Refused`,
+La matrice du cœur est l’unique source de capacités : **52 `Conditional`, 7 `Refused`,
 0 `Supported`**. Le motif par défaut est `parity not executed against a Snowflake account`.
-Les conditions particulières de `cast`, `split` et `to_date` restent déclarées par le cœur.
+Les conditions particulières de `cast`, `split`, `to_date` et `literal:decimal_text`
+restent déclarées par le cœur.
 
 | Clés refusées | Motif |
 | --- | --- |
 | `filter:sql`, `op:expr` | Les fragments bruts sont écrits en Spark SQL et ne sont pas rendus pour une autre cible. |
 | `agg:first`, `agg:last` | Non déterministes sans ordre, pas d’équivalent portable déclaré. |
 | `join:left_semi`, `join:left_anti` | Pas de syntaxe SEMI/ANTI JOIN pour cette cible. |
+| `literal:like_backslash` | `'\'` est un échappement `LIKE` sur Spark et un caractère littéral sur la cible. |
 
 Ces refus remontent comme `SqlCompilationError` avant exécution. `report(parsed)` expose
 les conditions ; pouvoir compiler n’établit pas une parité de résultat. Les règles Python,

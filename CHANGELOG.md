@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 46.7 — migration note for the four wheels published in 4.2.0.** The 4.2.0
+  release introduced `skifer-core` for the Spark-free SQL language and connector
+  contracts, `skifer` for the governed layer, `skifer-engine` for the Spark runtime,
+  and `skifer-databricks` for Databricks serving. Install the wheel that matches that
+  usage rather than relying on the former single-distribution layout. See
+  [`docs/packaging.md`](docs/packaging.md) for the current installation matrix after
+  the subsequent Plan 47 boundary changes.
+- **Plan 47.21 — packaging and deployment documentation is synchronized with the
+  wheel boundaries.** The runtime files `core/{core,patterns,context,sandbox,rule_planner}.py`
+  are documented as owned by `skifer-engine`; Databricks-only
+  `analyzer/history.py`, `observability/uc_mirror.py`, and
+  `semantic/metric_views.py` are documented as owned by `skifer-databricks`.
+  Bare `skifer-engine` no longer installs PySpark/Delta (use its `[spark]` extra
+  for local classic Spark), and bare `skifer-databricks` no longer installs
+  MLflow/OpenAI/Databricks Connect (use `[serving]`, which installs bare
+  `skifer-engine`, and never combine it with `skifer-engine[spark]`). The new
+  packaging guide also publishes connector contract v1, its three transaction
+  declarations, the conformance kit, and the installation matrix.
 - **Plan 47.20 — `skifer-databricks` is the Databricks platform wheel (S7, D7).**
   Unity Catalog mirroring, metric-view translation and query-history access now ship
   there; `skifer[databricks]` installs the base platform and `skifer[serving]` adds
