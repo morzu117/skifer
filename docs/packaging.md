@@ -1,0 +1,142 @@
+# Packaging and connector contract
+
+Skifer is published as several distributions from one source tree. Install the
+distribution that owns the runtime or platform you use; the Python import namespace
+remains `skifer` in every case.
+
+## Which distribution to install
+
+| Need or platform | Install | What it brings |
+|---|---|---|
+| Parse YAML, inspect capabilities, compile SQL | `pip install 'skifer-core[dialects]'` | The 12 Spark-free language modules, SQL dialect rendering and connector contracts |
+| Governed semantic layer, agents, observability, MCP or local API | `pip install skifer` | The governed layer and `skifer-core`, without an execution engine or PySpark |
+| Local PySpark and Delta | `pip install 'skifer-engine[spark]'` | The pipeline engine plus PySpark and Delta |
+| Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
+| Databricks workspace helpers only | `pip install skifer-databricks` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
+| Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
+| DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
+| Snowflake | `pip install skifer-snowflake` | The external Snowflake connector and the language core |
+
+The bare `skifer-engine` distribution deliberately has no `pyspark` or `delta-spark`
+dependency. Its `[spark]` extra is for a classic local Spark runtime. Conversely,
+`skifer-databricks[serving]` installs bare `skifer-engine`; Databricks Connect supplies
+its compatible PySpark runtime. Never combine the serving extra with
+`skifer-engine[spark]`.
+
+The governed `skifer` distribution retains convenience extras (`[spark]`, `[engine]`,
+`[databricks]`, and `[serving]`) that delegate to the distributions above. Direct
+distribution names make deployment boundaries explicit and are used throughout this
+guide.
+
+## Connector contract v1
+
+The contract lives in `skifer.core.connector` and has no DataFrame or runtime
+dependency. `CONTRACT_VERSION` is `1`; a connector declares its SQL dialect, supported
+write modes and contract version with `ConnectorCapabilities`. The only write modes in
+v1 are `overwrite` and `append`.
+
+| Protocol | Required behavior |
+|---|---|
+| `ExecutionContract` | `execute_sql_with_metadata(sql)` returns `ExecutionResult`. Its `dataframe` is the native result object, `statement_id` is platform-issued or `None`, and `metadata` is connector-owned. |
+| `RowsContract` | `fetch_rows(result, limit)` consumes a native result and returns at most `limit` dictionaries with string keys. A negative limit is refused before reading and the native resource is released on success or failure. |
+| `CatalogContract` | `table_exists`, `columns`, and `resolve_fqn` accept literal, unquoted names of one to three non-empty parts. Quoting delimiters are refused; missing columns raise `LookupError`. |
+| `PublicationContract` | `create_or_replace_view` and `write_table` accept one SELECT and publish atomically. Append requires exactly the target's column names; type checking is declared separately by the implementation. |
+
+`ExecutionResult.dataframe` is intentionally native: a DuckDB relation, Snowflake
+cursor or Spark DataFrame does not get wrapped into a lowest-common-denominator
+DataFrame. Bounded conversion happens only through `RowsContract`.
+
+The stateless helpers in `skifer.core.pipeline` are the shared orchestration layer:
+`report()` evaluates the capability matrix, `compile()` resolves sources and renders the
+connector's dialect, `execute()` returns the connector's `ExecutionResult`, and
+`publish()` writes a table. Connector publication refuses governed `data_product`
+pipelines, non-Delta sinks and materializations other than `table`; those require
+`SkiferEngine`.
+
+### Publication transactions
+
+A connector chooses exactly one declaration, and documents it:
+
+| Platform behavior | `supports_caller_transactions` | `joins_caller_transaction` | Required publication behavior |
+|---|---:|---:|---|
+| Joins a caller transaction | `true` | `true` | Participate without committing; caller rollback removes the publication. |
+| Refuses a caller transaction | `true` | `false` | Refuse before changing either the target or the caller's transaction. |
+| No caller-side multi-statement transactions | `false` | `false` | Preserve publication atomicity: failure leaves the previous object unchanged. |
+
+The combination `supports_caller_transactions=false` and
+`joins_caller_transaction=true` is invalid. A connector never commits a transaction
+opened by its caller.
+
+## Writing a connector
+
+Depend on the language distribution, normally with dialect rendering:
+
+```toml
+[project]
+dependencies = [
+  "skifer-core[dialects]",
+  "your-database-driver>=1",
+]
+```
+
+Then implement the four structural protocols on one connector object:
+
+```python
+from skifer.core.connector import (
+    ColumnInfo,
+    ConnectorCapabilities,
+    ExecutionResult,
+)
+
+
+class ExampleConnector:
+    capabilities = ConnectorCapabilities("duckdb", {"overwrite", "append"})
+
+    def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
+        result = self.connection.sql(sql)
+        return ExecutionResult(result, statement_id=None, metadata={"dialect": "duckdb"})
+
+    def fetch_rows(self, result, limit: int) -> list[dict]:
+        if limit < 0:
+            raise ValueError("limit must be non-negative")
+        # Convert no more than limit rows and release/consume result here.
+        ...
+
+    def resolve_fqn(self, name: str) -> str: ...
+    def table_exists(self, fqn: str) -> bool: ...
+    def columns(self, fqn: str) -> list[ColumnInfo]: ...
+    def create_or_replace_view(self, fqn: str, select_sql: str) -> None: ...
+    def write_table(self, fqn: str, select_sql: str, mode: str) -> None: ...
+```
+
+Validate every object name as data before quoting it, validate that publication input is
+exactly one SELECT, and reject an unsupported mode before any mutation. Do not invent a
+statement ID, implicitly create namespaces or hide an unbounded fetch behind
+`fetch_rows`.
+
+### Run the conformance kit
+
+`skifer.testing.ConnectorConformance` is a runner-independent suite made only of plain
+assertions and `try`/`except`. Subclass it in the connector repository; pytest can
+collect the inherited checks directly:
+
+```python
+from skifer.testing import ConnectorConformance
+
+
+class TestExampleConnector(ConnectorConformance):
+    append_checks_types = True
+    supports_caller_transactions = True
+    joins_caller_transaction = False
+
+    def make_connector(self):
+        return ExampleConnector.for_disposable_namespace()
+```
+
+`make_connector()` must return a fresh connector pointed at a disposable namespace. The
+suite checks all four protocols, v1 capabilities, literal FQNs, catalog behavior,
+overwrite/append semantics, exact append columns, optional type validation, SELECT-only
+publication, atomicity and the declared transaction mode, platform-issued statement
+IDs, bounded rows and resource cleanup. Run it alongside the connector's own dialect
+and live-integration tests; structural protocol conformance alone is not proof of SQL
+result parity.

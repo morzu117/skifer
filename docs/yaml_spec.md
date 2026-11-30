@@ -98,6 +98,47 @@ incident management, and the governance coverage audit.
 
 ---
 
+## Pipeline SQL compilation guardrails
+
+The SQL compiler accepts a closed grammar for the type argument of a
+`cast:type` operation. Scalar names are case-insensitive:
+
+```text
+string | varchar | char | int | integer | bigint | long | smallint | short
+tinyint | byte | double | float | real | decimal | numeric | dec | boolean
+bool | date | timestamp | timestamp_ntz | datetime | binary
+```
+
+Only `decimal`, `numeric`, `dec`, `varchar`, and `char` accept an integer
+precision `(p)` or `(p,s)`. Composite types are `array<T>`, `map<K,V>`, and
+`struct<field:T,...>`; field names are identifiers and types may nest at most
+four levels. Whitespace is accepted between tokens. The compiler rebuilds the
+type from parsed tokens, maps `datetime` to `timestamp`, and raises
+`SqlCompilationError` for an unknown name, malformed type, forbidden character
+or deeper nesting. Examples:
+
+```yaml
+select_final:
+  - [amount, amount_decimal, ["cast:decimal(18,2)"]]
+  - [attributes, attributes, ["cast:map<string,array<int>>"]]
+```
+
+Two join shapes are also refused on the compiled-SQL path instead of producing
+silently different rows or columns:
+
+- With several entries in `tables:`, every alias other than the join base must
+  appear as `table_from` or `table_to` in `join:`. A table never joined is
+  refused because the compiled SQL would otherwise ignore it. The Spark
+  DataFrame path retains its historical behavior and emits a warning.
+- A final `SELECT *` projection (`keep_all_columns: true`, or neither
+  `select_final` nor `aggregate`) is refused when an `inner`, `left`, `right`,
+  or `full` join uses differently named left and right keys. SQL keeps the
+  right key while the DataFrame path drops it; declare `select_final:`
+  explicitly. Same-name keys, `cross`, `left_semi`, and `left_anti` do not have
+  this ambiguity.
+
+---
+
 ## File location
 
 ```

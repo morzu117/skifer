@@ -630,9 +630,9 @@ mixtes — demande un découpage de fichier, pas un déplacement de packaging) ;
 
 | Point | Lot | Dépôt | Statut |
 |---|---|---|---|
-| 47.0 – 47.9 | A | `skifer` | Implémenté — PR #60 ouverte, non mergée ; reprise : [`47_wheel_boundaries_resume.md`](47_wheel_boundaries_resume.md) |
-| 47.10 – 47.13 | B | `skifer` | À faire |
-| 47.14 | B | `skifer-duckdb` | À faire (prérequis : branche 46.4 mergée) |
-| 47.15 | B | `skifer-snowflake` | À faire (prérequis : branche 46.6 mergée) |
-| 47.16 – 47.20 | C | `skifer` | À faire |
-| 47.21 | D | `skifer` | À faire |
+| 47.0 – 47.9 | A | `skifer` | Implémenté — PR [#60](https://github.com/morzu117/skifer/pull/60) mergée |
+| 47.10 – 47.13 | B | `skifer` | Implémenté — PR [#61](https://github.com/morzu117/skifer/pull/61) |
+| 47.14 | B | `skifer-duckdb` | Implémenté — `skifer-duckdb` PR #1 |
+| 47.15 | B | `skifer-snowflake` | Implémenté — `skifer-snowflake` PR #1 |
+| 47.16 – 47.20 | C | `skifer` | Implémenté — PR [#62](https://github.com/morzu117/skifer/pull/62) |
+| 47.21 | D | `skifer` | Implémenté — lot `feat/plan47-d-docs` (PR à ouvrir par l'utilisateur) |

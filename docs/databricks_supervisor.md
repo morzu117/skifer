@@ -47,19 +47,21 @@ the publication. The tags are a snapshot taken at promotion: a certification tha
 through `semantic_certification_max_age` keeps its tag, and only the Skifer endpoint enforces the
 expiry.
 
-- **A Skifer release that contains `SkiferResponsesAgent`.** The endpoint installs
-  `skifer[serving]==<installed version>` from PyPI. A development install reports the version of
-  its last release, which may predate the agent; until the release is published, pass
-  `pip_requirements` pointing at a wheel the endpoint can install.
+- **A Skifer release that contains `SkiferResponsesAgent`.** The serving distribution is
+  `skifer-databricks[serving]`; it includes bare `skifer-engine`, while Databricks Connect
+  supplies PySpark. `log_agent` reaches that distribution through the retained compatibility
+  requirement `skifer[serving]==<installed version>`. A development install reports the version
+  of its last release, which may predate the agent; until the release is published, pass
+  `pip_requirements` pointing at installable wheels or at the direct serving distribution.
 
 ## 2. Log and register the agent
 
-From a Databricks notebook, install Skifer with MLflow and the OpenAI client, **without** the
-`serving` extra: that extra adds `databricks-connect`, which must not sit next to the cluster's
-own PySpark. The extra is for the endpoint, which `log_agent` declares for you.
+From a Databricks notebook, install the engine and Databricks platform wheel with MLflow and the
+OpenAI client, **without** the `serving` extra: that extra adds `databricks-connect`, which must not
+sit next to the cluster's own PySpark. The extra is for the endpoint, which `log_agent` declares.
 
 ```python
-%pip install skifer "mlflow>=3,<4" "openai>=1.0"
+%pip install skifer-engine skifer-databricks "mlflow>=3,<4" "openai>=1.0"
 dbutils.library.restartPython()
 ```
 
@@ -91,7 +93,8 @@ the Claude 5.5 endpoints refuse a `temperature` parameter, and the provider drop
 refusal.
 
 From a laptop, `scripts/deploy_to_databricks.py` does the same through Databricks Connect
-serverless; install `skifer[serving]` there, without `[spark]`:
+serverless; install `skifer-databricks[serving]` there. It includes bare `skifer-engine`;
+never add `skifer-engine[spark]` to this environment:
 
 ```bash
 export DATABRICKS_SERVERLESS_COMPUTE_ID=auto

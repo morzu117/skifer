@@ -10,6 +10,7 @@ Core design principle: **What** (YAML schema file or dict) is strictly decoupled
 ```
 src/skifer/
   core/
+    # 12 Spark-free language modules include schema/IR/SQL, connector contracts and pipeline.py
     core.py            # SkiferEngine — main entry point (run_process_to_table, etc.)
     backend.py         # Internal runtime boundary + VALID_SOURCE_TYPES (Spark-first)
     config.py          # ConfigurationManager — reads config.yaml, detects LOCAL/DEV/QA/PROD
@@ -23,11 +24,13 @@ src/skifer/
     connector.py       # Narrow execution/catalog/publication protocols + ExecutionResult (Plan 46.2)
     dialect.py         # Lazy SQL rendering: databricks / duckdb / snowflake (Plan 46.2)
     capability_matrix.py # Explicit supported / conditional / refused operations per target (Plan 46.2)
+    pipeline.py        # Stateless compile/report/execute/publish orchestration for thin connectors (Plan 47)
     sandbox.py         # SandboxResolver — transparent sandbox schema/table resolution
     catalog_inspector.py # CatalogInspector — catalog/schema/table introspection + suggestions
     loaders.py         # Built-in Delta table loaders
     writer.py          # Write helpers used by SparkBackend
     spark_backend.py   # SparkBackend — Databricks / local PySpark (single runtime backend)
+    spark_connector.py # Shared connector-contract adapter over SparkBackend (Plan 47)
     constants.py       # VALID_SOURCE_TYPES and shared constants
   sinks/
     jdbc.py            # JDBCSink — postgres/jdbc sink: block (run_process_to_table only)
@@ -48,6 +51,7 @@ src/skifer/
     metadata_index.py  # Spark-free pipeline indexing and cross-pipeline lineage (Plan 31)
     incidents.py       # Incident state machine, recovery, owner/downstream routing (Plan 31)
     audit.py           # Spark-free governance coverage audit (Plan 31)
+    store_backend.py   # Narrow governed-store persistence protocols (Plan 47)
   lineage/
     tracker.py         # LineageTracker/LineageGraph — static column-level lineage (no Spark)
     dictionary.py      # DataDictionary + FieldEntry
@@ -69,6 +73,7 @@ src/skifer/
     extractor.py       # NotebookExtractor + RuleInspector
     glossary.py        # GlossaryReader (JSON/YAML/TXT/PDF/PPTX)
     llm_provider.py    # LLMProvider ABC + get_llm_provider() factory
+    rows.py            # Bounded native-result reads through RowsContract (Plan 47)
   agentic/
     agent.py           # GenBIAgent — 2-step LLM pipeline (model selection → SemanticQuery)
     candidate_agent.py # MetricCandidateAgent — governed fallback outside the semantic layer (Plan 44)
@@ -160,6 +165,9 @@ src/skifer/
     index.py           # KnowledgeIndex — bm25 | dense | hybrid (RRF); D7 default via from_config
     embeddings.py      # optional [knowledge-embeddings]; lazy import, local cache only
     benchmark.py       # skifer knowledge benchmark — recall/rank/latency per config (D7)
+  testing/
+    connector_conformance.py # Runner-independent connector contract v1 conformance kit
+    normalize.py       # Shared parity value/row normalization helpers
   cli.py               # `skifer` CLI, including Plan 31 index/lineage/dictionary/incidents/api/audit
   spark_factory.py     # get_spark_session() — notebook > Connect serverless > Connect cluster > local[*]
   utils.py             # safe_columns and other helpers
@@ -176,7 +184,7 @@ pytest tests/test_core.py          # single file
 ruff check src/                    # lint
 pip install -e ".[dev]"            # dev mode
 pip install -e ".[llm-anthropic]"  # with LLM support (also: llm-openai, llm-google, semantic-full)
-pip install -e ".[serving]"        # MLflow 3 + OpenAI SDK + databricks-connect for Model Serving (never with [spark])
+pip install "skifer-databricks[serving]" # MLflow 3 + OpenAI + Connect + bare engine; never with skifer-engine[spark]
 pip install -e ".[api]"            # FastAPI + Uvicorn for the loopback local API
 pip install -e ".[docs]"           # mkdocs + material theme
 mkdocs build --strict              # build the site; must stay warning-free
@@ -955,7 +963,7 @@ The plan must include: context, phased steps with files to create/modify, risk a
 | [Project analyzer : du SQL existant aux pipelines Skifer (Plan 43)](docs/roadmap/43_project_analyzer_plan.md) | `feat/plan43-project-analyzer` | **Implémenté — 43.0 à 43.8 sont tous faits.** Corpus synthétique + parser + inventaire (43.0), `where:`/`where_groups:` post-jointure (43.1), mapper déterministe SQL → schema_dict + oracle de round-trip par `compile_select` + rapport + `skifer analyze --dry-run` (43.2), DAG de dépendances + découpage CTE/sous-requêtes en partials/tables intermédiaires/inline + `skifer analyze --dry-run --split` (43.3), fingerprints structurels + détection de motifs récurrents (règles partagées, divergences jamais arbitrées, sous-seuil jamais silencieux) + émission validée de drafts/stubs + `skifer analyze --emit [--out] [--min-occurrences] [--min-scripts] [--strict]` (43.4), run de parité données `ParityRunner`/`compare_tables` (table jetable, jamais la cible réelle ni la legacy) + `skifer analyze parity <draft.yaml> --against <fqn> --target-layer <layer> [--key col,…]` (43.5, `--target-layer` ajouté au-delà de l'esquisse du plan — requis par `run_process_to_table`) : 7/8 statements du corpus vérifient (05 et 07 résolus par le découpage), le 8e (`LAG()`) reste honnêtement bloqué ; sur le même corpus, `--emit` promeut `country` en règle partagée, trouve la divergence `net_margin`, et écrit 7 drafts + 1 stub. Les deux tests Spark de 43.5, initialement vérifiés par relecture seulement (pas de JRE local), ont depuis été réellement exécutés (JRE local installé) : la relecture avait raté un `filter:` mal placé dans un fixture de test (corrigé — aucun défaut côté `ParityRunner`/`compare_tables`), suite complète désormais verte avec Spark. Enrichissement LLM contraint optionnel (43.6) : `--enrich` sur `--emit` propose noms/docstrings de règles, descriptions de drafts et regroupements de fingerprints via JSON fermé (allowlist par clé, nom de règle proposé purement consultatif, jamais utilisé pour renommer) — additif au rapport JSON uniquement, no-op silencieux sans provider ; le corps de règle pour un fragment `needs_curation` reste un scope cut assumé (pas de fragment sûr isolable sans travail côté mapper). Front-ends notebooks (43.7, premier sous-point) : `skifer analyze` lit aussi un export Databricks `.py` (cellules `# MAGIC %sql` + appels `spark.sql(...)` littéraux scannés par `ast`) et un `.ipynb` (`%%sql` + `spark.sql(...)`), chaque statement gardant son origine fichier/cellule/ligne (`::cell:N` pour un ipynb, même convention de suffixe que 43.3) ; une f-string ou un argument non littéral est un `ExtractionResidue` nommé, jamais interpolé. Historique de requêtes (43.7, second sous-point) : `skifer analyze history --warehouse-id ID --days N` lit `system.query.history` via l'API Statement Execution du SDK Databricks, ne sélectionne jamais de colonne auteur/résultat, dédoublonne par fingerprint de contenu. Doc (43.8) : `docs/project_analyzer.md` (parcours guidé complet sur l'exemple 24), entrée `mkdocs.yml`, arborescence `analyzer/` et section prose dans `CLAUDE.md`/`AGENTS.md`. **Plan clos.** |
 | [Metric candidates : répondre hors du semantic layer, puis certifier (Plan 44)](docs/roadmap/44_metric_candidates_plan.md) | mergé via PR #55 (plan) puis #33, #35, #36, #39, #41, #43, #44, #45, #46, #47, #53 (S00–S10) — `b4b3fe0` | **Implémenté** (S00–S10). R1 levé en live ; D7 tranché le 29 octobre 2026 (hybride e5-small si un modèle est configuré, BM25 sinon). Exemple `examples/25_metric_candidates/`, page `docs/metric_candidates.md`. |
 | [Skifer multi-plateforme : cœur SQL-first, connecteurs, découpe (Plan 46)](docs/roadmap/46_multi_platform_plan.md) | `feat/plan46-multi-platform` (plan), `feat/plan46-46.0-foundations` | **En cours.** Plan validé le 23 novembre 2026 (ADR 0001 : SQL-first, connecteurs minces, divergence KPI arbitrée dans Atlas, règles Python jamais hors Spark). 46.0 à 46.5 livrés : ADR, CODEOWNERS, contrats import-linter (3), exports paresseux, résolveur sous `semantic/`, contrats de connecteur, matrice de capacités et rendu de dialecte ; harnais de parité à trois voies et exemple portable 26 (DuckDB : 48 `Supported`, 7 `Conditional`, 2 `Refused`). Connecteur `skifer-duckdb` : trois contrats, 23 cas contre référence Spark figée, helper sémantique et page d’intégration. 46.5 : noms/SQL textuels (clé de modèle nulle = repli sur le nom), JSON Schema sémantique, CLI `--schema`, corpus de 44 documents et fixture Atlas reconstruite exécutée sur DuckDB. **M1 atteint côté cœur** ; générateur Atlas encore à réaliser. 46.6 livré sur faux curseur dans `skifer-snowflake` : rendu Snowflake toujours cité, 20 SQL figés et 3 refus ; aucune capacité `Supported`, run réel en attente d’un compte. Suite : 46.7 découpe des wheels (M2), critère d’intégration réelle de 46.6 encore non satisfait. |
-| [Frontières des wheels, contrat de connecteur partagé, durcissement du compilateur (Plan 47)](docs/roadmap/47_wheel_boundaries_plan.md) | `feat/plan47-wheel-boundaries` (plan) | **Proposé, décisions arbitrées (26 novembre 2026) — implémentation non lancée.** Issu de l'audit de la 4.2.0 : deux injections SQL dans `compile_select` (type de `cast`, nom de table à backtick), divergences silencieuses sur des clés `Supported`, surface publique qui ment selon le wheel installé, contrat de connecteur dupliqué. 22 points en 4 lots : A durcissement (47.0–47.9, sans décision), B contrat/orchestration/kit de conformité partagés (47.10–47.15), C un wheel = un rôle ou une plateforme (47.16–47.20), D doc (47.21). Les huit décisions D1–D8 sont arbitrées (recommandations retenues). |
+| [Frontières des wheels, contrat de connecteur partagé, durcissement du compilateur (Plan 47)](docs/roadmap/47_wheel_boundaries_plan.md) | PRs [#60](https://github.com/morzu117/skifer/pull/60), [#61](https://github.com/morzu117/skifer/pull/61), [#62](https://github.com/morzu117/skifer/pull/62), puis `feat/plan47-d-docs` | **Implémenté (47.0–47.21).** Durcissement du compilateur, contrat/orchestration/kit de conformité v1 partagés, frontières des wheels par rôle et plateforme, puis documentation synchronisée. Connecteurs : `skifer-duckdb` PR #1 et `skifer-snowflake` PR #1. |
 
 ## Key files
 

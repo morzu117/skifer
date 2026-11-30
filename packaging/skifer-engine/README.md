@@ -1,6 +1,6 @@
 # skifer-engine
 
-`skifer-engine` is the pipeline runtime of Skifer: it owns `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox resolution, then executes compiled pipelines on PySpark and Delta (Databricks or local). Install it through `skifer[spark]`.
+`skifer-engine` is the pipeline runtime of Skifer: it owns `SkiferEngine`, execution context, pipeline patterns, rule planning and sandbox resolution, then executes compiled pipelines on PySpark and Delta (Databricks or local), with built-in loaders, streaming tables and materialized-view writes. Install it through `skifer[spark]`.
 
 ## Install by platform
 
