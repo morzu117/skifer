@@ -484,7 +484,7 @@ D7: `knowledge_search_mode: null` → `hybrid` when `knowledge_embedding_model` 
 otherwise. See `docs/metric_candidates.md`.
 
 ### Tests
-- `tests/parity/` executes 23 cases through Spark DataFrame, Spark SQL and DuckDB SQL, plus 3 divergence pins; every DuckDB promotion requires a passing case, with any condition matching the matrix reason verbatim.
+- `tests/parity/` executes 24 cases through Spark DataFrame, Spark SQL and DuckDB SQL, plus 7 divergence pins; every DuckDB promotion requires a passing case, with any condition matching the matrix reason verbatim.
 - LLM calls are always mocked; no live cluster, API key or network is needed.
 - Spark is **not** mocked everywhere: 246 tests run a real local Delta session (the `spark`
   fixture in `tests/conftest.py`, plus the examples), the rest use doubles. A test that

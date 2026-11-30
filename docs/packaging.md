@@ -9,7 +9,9 @@ remains `skifer` in every case.
 | Need or platform | Install | What it brings |
 |---|---|---|
 | Parse YAML, inspect capabilities, compile SQL | `pip install 'skifer-core[dialects]'` | The 12 Spark-free language modules, SQL dialect rendering and connector contracts |
-| Governed semantic layer, agents, observability, MCP or local API | `pip install skifer` | The governed layer and `skifer-core`, without an execution engine or PySpark |
+| Governed semantic layer, agents and observability | `pip install skifer` | The governed layer and `skifer-core`, without an execution engine or PySpark |
+| MCP server | `pip install 'skifer[mcp]'` | The governed layer plus the official MCP SDK |
+| Local API | `pip install 'skifer[api]'` | The governed layer plus FastAPI and Uvicorn |
 | Local PySpark and Delta | `pip install 'skifer-engine[spark]'` | The pipeline engine plus PySpark and Delta |
 | Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
 | Databricks workspace helpers only | `pip install skifer-databricks` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
@@ -79,7 +81,9 @@ dependencies = [
 ]
 ```
 
-Then implement the four structural protocols on one connector object:
+Then implement the four structural protocols on one connector object. The following is
+an illustrative skeleton, not a runnable connector: construction of `self.connection`
+and its lifecycle are deliberately omitted.
 
 ```python
 from skifer.core.connector import (
@@ -90,7 +94,10 @@ from skifer.core.connector import (
 
 
 class ExampleConnector:
-    capabilities = ConnectorCapabilities("duckdb", {"overwrite", "append"})
+    capabilities = ConnectorCapabilities(
+        dialect="duckdb",
+        writes=frozenset({"overwrite", "append"}),
+    )
 
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
         result = self.connection.sql(sql)
@@ -133,6 +140,8 @@ class TestExampleConnector(ConnectorConformance):
         return ExampleConnector.for_disposable_namespace()
 ```
 
+`for_disposable_namespace()` is an illustrative factory placeholder, not a method
+defined by this skeleton; implement the equivalent setup in the connector repository.
 `make_connector()` must return a fresh connector pointed at a disposable namespace. The
 suite checks all four protocols, v1 capabilities, literal FQNs, catalog behavior,
 overwrite/append semantics, exact append columns, optional type validation, SELECT-only

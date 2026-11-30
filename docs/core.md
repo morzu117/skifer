@@ -816,8 +816,9 @@ et des tables DuckDB en mémoire ; chaque colonne déclare côte à côte ses de
 Il comprend des valeurs nulles, négatives, décimales, des cas d'arrondi, du texte Unicode,
 des clés sans correspondance et des clients sans commande. Les 24 cas couvrent les filtres,
 les opérations de colonnes (y compris les conditions imbriquées), les agrégats et les sept
-jointures. Sept tests supplémentaires épinglent les divergences d'arrondi et d'échec de cast,
-de type d'AVG, de valeurs décimales textuelles, d'échappement `LIKE` et de clé droite après jointure.
+jointures. Sept tests supplémentaires épinglent respectivement l'arrondi de cast, l'échec de
+cast, le type d'AVG, les valeurs décimales textuelles, le pourcentage échappé dans `LIKE`, la
+barre oblique inverse dans `contains` et la clé droite après jointure.
 
 La comparaison porte sur les **valeurs, pas les types SQL** : elle ne dit rien du type SQL
 rendu. Les colonnes sont projetées dans l'ordre de leurs noms triés. `None`, les booléens
