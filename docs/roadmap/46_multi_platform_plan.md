@@ -529,9 +529,6 @@ démarrage ; fusion via la PR #59 ; publication en 4.2.0 par `e2e36b7`, le 26 no
 
 **Ouverts :**
 
-- Décision 2 à valider par l'utilisateur : `sql: 1` est refusé dans un modèle sémantique et doit
-  s'écrire `sql: "1"` ; le rendu Snowflake cite toujours les identifiants à casse exacte, comportement
-  épinglé par `f30b40f`.
 - Décision 4 : le backend du Board via `DuckDBConnector(connection=…)` n'a pas été testé.
 - Le run d'intégration contre un vrai compte Snowflake n'a jamais été exécuté ; le critère de 46.6
   reste donc non satisfait.
@@ -543,6 +540,9 @@ démarrage ; fusion via la PR #59 ; publication en 4.2.0 par `e2e36b7`, le 26 no
 **Fermés :**
 
 - Décision 1 : démarrage de 46.7 sans run Snowflake réel, décidé le 25 novembre 2026.
+- Décision 2 validée par l'utilisateur le 30 novembre 2026 : `sql: 1` est refusé dans un modèle
+  sémantique et doit s'écrire `sql: "1"` ; le rendu Snowflake cite toujours les identifiants à casse
+  exacte, comportement épinglé par `f30b40f`.
 - Décision 3 : fusion par une PR depuis la tête, la PR #59.
 - Le refus des dates ISO par `_assert_safe_scalar` a été corrigé par `e93300f`.
 - L'enum de jointure sans `left_semi` / `left_anti` a été corrigée par `6ca00a9`.
