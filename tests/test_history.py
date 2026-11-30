@@ -26,6 +26,18 @@ def test_history_entry_to_dict():
     assert d["question"] == "Quel est le CA ?"
     assert d["model_used"] == "kpi_orders.erp"
     assert d["kpi_value"] == 2847320.0
+    assert d["chart_truncated"] is False
+
+
+def test_history_entry_serializes_chart_truncation():
+    entry = HistoryEntry(
+        timestamp="2026-03-27T14:35:12",
+        question="Quel est le CA ?",
+        response_format="chart",
+        chart_truncated=True,
+    )
+
+    assert entry.to_dict()["chart_truncated"] is True
 
 
 # ---------------------------------------------------------------------------

@@ -51,6 +51,7 @@ class HistoryEntry:
         table_markdown:  Tableau Markdown si format=table.
         chart_config:    Config axes si format=chart.
         chart_image_b64: Image PNG base64 si format=chart (généré par matplotlib).
+        chart_truncated: True si le graphique ne montre que les premières lignes.
         text_summary:    Résumé narratif si format=text_analysis.
         error:           Message d'erreur ou None si succès.
     """
@@ -69,6 +70,7 @@ class HistoryEntry:
 
     chart_config: dict | None = None
     chart_image_b64: str | None = None
+    chart_truncated: bool = False
 
     text_summary: str | None = None
 

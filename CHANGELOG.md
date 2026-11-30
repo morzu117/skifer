@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Agentic chart exports now use bounded row reads.** `GenBIAgent` plots at most
+  10,000 rows by default (configurable with `chart_row_limit`), marks truncated
+  chart titles, and persists the truncation state in session history.
 - **Plan 47 follow-up — bounded row reads reject duplicate column names.**
   `RowsContract` and its conformance kit now require `fetch_rows()` to raise
   `ValueError` before reading results whose platform-returned column names contain
