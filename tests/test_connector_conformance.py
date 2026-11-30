@@ -604,6 +604,24 @@ def test_conformance_detects_accepted_negative_limit():
     _assert_detected("test_fetch_rows_refuses_a_negative_limit", NegativeLimitConnector)
 
 
+class DuplicateOverwritingConnector(DuckDBConnector):
+    def fetch_rows(self, result, limit):
+        if limit < 0:
+            raise ValueError("limit must be non-negative")
+        columns = list(result.columns)
+        return [
+            dict(zip(columns, row, strict=True))
+            for row in result.limit(limit).fetchall()
+        ]
+
+
+def test_conformance_detects_duplicate_column_overwrite():
+    _assert_detected(
+        "test_fetch_rows_refuses_duplicate_column_names",
+        DuplicateOverwritingConnector,
+    )
+
+
 class NonemptyZeroLimitConnector(DuckDBConnector):
     def fetch_rows(self, result, limit):
         return super().fetch_rows(result, max(limit, 1))

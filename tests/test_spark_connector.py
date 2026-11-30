@@ -94,6 +94,17 @@ def test_select_validation_propagates_non_analysis_failures():
     assert caught.value is failure
 
 
+def test_fetch_rows_refuses_duplicate_columns_before_reading():
+    result = MagicMock()
+    result.columns = ["id", "id"]
+    connector = SparkConnector(MagicMock())
+
+    with pytest.raises(ValueError, match=r"Duplicate result columns: \['id'\]"):
+        connector.fetch_rows(result, 1)
+
+    result.limit.assert_not_called()
+
+
 def test_overwrite_runtime_failure_preserves_existing_table(spark):
     backend = SparkBackend(spark, is_local=True)
     connector = SparkConnector(backend)

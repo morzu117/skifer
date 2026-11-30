@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47 follow-up — bounded row reads reject duplicate column names.**
+  `RowsContract` and its conformance kit now require `fetch_rows()` to raise
+  `ValueError` before reading results whose platform-returned column names contain
+  exact duplicates, preventing silent data loss when rows are converted to dictionaries.
+  The Spark connector and DuckDB reference connector implement the check.
 - **Plan 47 follow-up — legacy batch write semantics are explicit.**
   `SparkBackend.write_table()` now refuses every mode except `overwrite` instead of
   silently ignoring it. Its legacy empty-result behavior is retained and documented:

@@ -51,6 +51,9 @@ class DuckDBConnector:
         if limit < 0:
             raise ValueError("limit must be non-negative")
         columns = list(result.columns)
+        duplicates = sorted({name for name in columns if columns.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"Duplicate result columns: {duplicates}; use unique aliases")
         return [
             dict(zip(columns, row, strict=True))
             for row in result.limit(limit).fetchall()
