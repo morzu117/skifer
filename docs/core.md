@@ -844,13 +844,14 @@ La promotion de la matrice DuckDB est mécanique :
 `test_duckdb_matrix_is_backed_by_executed_parity` vérifie sans démarrer Spark que les 59 clés
 relèvent exactement d'une de ces catégories. Les clés exercées sont dérivées par
 `used_capabilities(parse_to_ir(parse_schema(yaml)))`, jamais déclarées à la main.
-Le bilan est **48 `Supported`, 8 `Conditional`, 3 `Refused`**. Les promotions sont
+Le bilan est **47 `Supported`, 9 `Conditional`, 3 `Refused`**. Les promotions sont
 énumérées dans `_DUCKDB_PROVEN` ; toute autre clé DuckDB est conditionnelle par défaut. Snowflake attend la parité
 exécutée de 46.6 ; un rendu SQL valide ne suffit pas à promouvoir une capacité.
 
 | Capacité | Divergence ou limite | Condition prouvée |
 |---|---|---|
 | `op:cast` | `2.7 → int` donne 2 sur Spark et 3 sur DuckDB ; un texte non convertible lève sur Spark ANSI mais donne NULL via `TRY_CAST` sur DuckDB. | TRY_CAST on DuckDB: a double->int cast truncates on Spark but rounds on DuckDB, and an unconvertible value raises on Spark (ANSI) but yields NULL on DuckDB; parity proven for casts only (numeric text->double, integer->string, decimal->double) |
+| `op:round` | Sur `DOUBLE`, DuckDB 2 arrondit la valeur binaire (`ROUND(2.675::DOUBLE, 2) = 2.67`) tandis que Spark arrondit sa représentation décimale (`2.68`). | parity proven on DECIMAL; on DOUBLE, DuckDB 2 rounds the binary value (ROUND(2.675::DOUBLE, 2) = 2.67) while Spark rounds its decimal representation (2.68) |
 | `agg:avg` | `AVG(DECIMAL(12,2))` retourne un `Decimal` à 6 décimales sur Spark, un `float` sur DuckDB ; la précision peut différer. | Entrées DOUBLE uniquement. |
 | `agg:first`, `agg:last` | L'ordre n'est pas garanti sans `ORDER BY`. | Chaque groupe possède une seule valeur distincte non nulle (`country_name` par `country`). |
 | `agg:approx_count_distinct` | Les algorithmes d'approximation diffèrent selon le moteur. | approximate algorithms differ by engine; parity proven exact on the canonical dataset (at most 2 distinct values per group on the canonical dataset) |

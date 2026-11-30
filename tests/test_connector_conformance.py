@@ -22,6 +22,24 @@ class TestDuckDBConnectorConformance(ConnectorConformance):
         return DuckDBConnector()
 
 
+def test_duckdb_reference_connector_preserves_non_select_result_rows():
+    connector = DuckDBConnector()
+    try:
+        explain = connector.execute_sql_with_metadata("EXPLAIN SELECT 1")
+        explain_rows = connector.fetch_rows(explain.dataframe, 10)
+        connector.execute_sql_with_metadata("CREATE TABLE returning_result (id INTEGER)")
+        returning = connector.execute_sql_with_metadata(
+            "INSERT INTO returning_result VALUES (7) RETURNING id"
+        )
+        returning_rows = connector.fetch_rows(returning.dataframe, 10)
+    finally:
+        connector.close()
+
+    assert explain_rows
+    assert set(explain_rows[0]) == {"explain_key", "explain_value"}
+    assert returning_rows == [{"id": 7}]
+
+
 def test_conformance_module_contains_no_assert_statements():
     module_path = Path(sys.modules[ConnectorConformance.__module__].__file__)
     tree = ast.parse(module_path.read_text(encoding="utf-8"))

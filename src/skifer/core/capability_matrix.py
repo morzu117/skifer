@@ -57,7 +57,7 @@ _DUCKDB_PROVEN = frozenset({
     "filter:less_than_equal", "filter:in", "filter:not_in", "filter:between",
     "filter:not_between", "filter:contains", "filter:not_contains",
     "filter:starts_with", "filter:ends_with", "filter:like", "filter:not_like",
-    "op:upper", "op:lower", "op:trim", "op:length", "op:substring", "op:round",
+    "op:upper", "op:lower", "op:trim", "op:length", "op:substring",
     "op:abs", "op:ceil", "op:nvl", "op:coalesce", "op:lit", "op:col",
     "op:when", "op:then", "op:else",
     "agg:sum", "agg:min", "agg:max", "agg:count", "agg:count_distinct",
@@ -106,6 +106,10 @@ _matrix["duckdb"]["op:cast"] = Conditional(
     'TRY_CAST on DuckDB: a double->int cast truncates on Spark but rounds on DuckDB, and an '
     'unconvertible value raises on Spark (ANSI) but yields NULL on DuckDB; parity proven for '
     'casts only (numeric text->double, integer->string, decimal->double)'
+)
+_matrix["duckdb"]["op:round"] = Conditional(
+    'parity proven on DECIMAL; on DOUBLE, DuckDB 2 rounds the binary value '
+    '(ROUND(2.675::DOUBLE, 2) = 2.67) while Spark rounds its decimal representation (2.68)'
 )
 _matrix["duckdb"]["op:split"] = Conditional(
     'both engines split on a regex (Spark split, DuckDB str_split_regex) and sqlglot shifts the '

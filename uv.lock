@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -5811,6 +5811,7 @@ semantic-pdf = [
 serving = [
     { name = "databricks-connect", version = "16.1.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "databricks-connect", version = "18.3.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "databricks-sdk" },
     { name = "mlflow" },
     { name = "openai" },
 ]
@@ -5830,8 +5831,9 @@ requires-dist = [
     { name = "anthropic", marker = "extra == 'semantic-full'", specifier = ">=0.30.0" },
     { name = "databricks-connect", marker = "extra == 'serving'", specifier = ">=16.1" },
     { name = "databricks-sdk", marker = "extra == 'databricks'", specifier = ">=0.20.0" },
+    { name = "databricks-sdk", marker = "extra == 'serving'", specifier = ">=0.20.0" },
     { name = "delta-spark", marker = "extra == 'spark'", specifier = ">=2.0.0" },
-    { name = "duckdb", marker = "extra == 'dev'", specifier = ">=1,<2" },
+    { name = "duckdb", marker = "extra == 'dev'", specifier = ">=1.5.6,<3" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.110" },
     { name = "fpdf2", marker = "extra == 'semantic-full'", specifier = ">=2.7.0" },
     { name = "fpdf2", marker = "extra == 'semantic-pdf'", specifier = ">=2.7.0" },
