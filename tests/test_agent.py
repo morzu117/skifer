@@ -3,6 +3,8 @@ Tests unitaires pour GenBIAgent._format_kpi.
 """
 from datetime import date, datetime, timezone
 import json
+import sys
+from types import ModuleType
 from types import SimpleNamespace
 import pytest
 import yaml
@@ -10,7 +12,7 @@ from unittest.mock import MagicMock
 
 from skifer.agentic.agent import GenBIAgent
 from skifer.semantic.resolver import SemanticQuery
-from skifer.agentic.models import ResponseFormat
+from skifer.agentic.models import AgentResponse, FormattedResult, ResponseFormat
 from skifer.observability.certification_store import Certification
 from skifer.semantic.access_policy import CertificationDecision
 from skifer.semantic.semantic import SemanticEngine
@@ -25,6 +27,7 @@ def _make_agent():
     agent.llm = llm
     agent._conv_history = None
     agent._resolver = MagicMock()
+    agent.chart_row_limit = 10_000
     from skifer.agentic.history import SessionHistory
     agent._session = SessionHistory("test")
     return agent
@@ -139,6 +142,153 @@ def test_markdown_rendering_accepts_connector_dictionaries():
     assert agent._df_to_markdown([{"country": "FR", "revenue": 12}], max_rows=1) == (
         "| country | revenue |\n| --- | --- |\n| FR | 12 |"
     )
+
+
+class _ChartBackend:
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+
+    def fetch_rows(self, result, limit):
+        self.calls.append((result, limit))
+        return self.rows[:limit]
+
+
+class _ChartAxes:
+    def __init__(self):
+        self.title = None
+        self.values = None
+
+    def bar(self, x_values, y_values):
+        self.values = (x_values, y_values)
+
+    def plot(self, x_values, y_values, marker=None):
+        self.values = (x_values, y_values)
+
+    def pie(self, y_values, labels=None, autopct=None):
+        self.values = (labels, y_values)
+
+    def set_title(self, title):
+        self.title = title
+
+    def set_xlabel(self, label):
+        pass
+
+    def set_ylabel(self, label):
+        pass
+
+
+def _chart_result(frame):
+    return FormattedResult(
+        format=ResponseFormat.CHART,
+        data=frame,
+        title="CA par région",
+        chart_config={
+            "type": "bar",
+            "x_axis": {"field": "region", "label": "Région"},
+            "y_axis": {"field": "revenue", "label": "CA"},
+        },
+    )
+
+
+def _stub_matplotlib(monkeypatch):
+    axes = _ChartAxes()
+    matplotlib_module = ModuleType("matplotlib")
+    matplotlib_module.__path__ = []
+    pyplot_module = ModuleType("matplotlib.pyplot")
+    pyplot_module.subplots = lambda **kwargs: (object(), axes)
+    pyplot_module.tight_layout = lambda: None
+    pyplot_module.savefig = lambda buffer, **kwargs: buffer.write(b"chart")
+    pyplot_module.close = lambda figure: None
+    matplotlib_module.pyplot = pyplot_module
+    monkeypatch.setitem(sys.modules, "matplotlib", matplotlib_module)
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", pyplot_module)
+    return axes
+
+
+def test_chart_history_reads_limit_plus_one_and_marks_truncation(monkeypatch):
+    agent = _make_agent()
+    agent.chart_row_limit = 2
+    frame = object()
+    backend = _ChartBackend(
+        [
+            {"region": "FR", "revenue": 10},
+            {"region": "DE", "revenue": 20},
+            {"region": "ES", "revenue": 30},
+        ]
+    )
+    agent.semantic.core._get_backend.return_value = backend
+    axes = _stub_matplotlib(monkeypatch)
+
+    entry = agent._to_history_entry(
+        AgentResponse(question="CA ?", result=_chart_result(frame))
+    )
+
+    assert backend.calls == [(frame, 3)]
+    assert axes.values == (["FR", "DE"], [10, 20])
+    assert axes.title == "CA par région (2 premières lignes)"
+    assert entry.chart_truncated is True
+    assert entry.chart_image_b64 is not None
+
+
+def test_chart_history_does_not_mark_result_below_limit(monkeypatch):
+    agent = _make_agent()
+    agent.chart_row_limit = 2
+    frame = object()
+    backend = _ChartBackend([{"region": "FR", "revenue": 10}])
+    agent.semantic.core._get_backend.return_value = backend
+    axes = _stub_matplotlib(monkeypatch)
+
+    entry = agent._to_history_entry(
+        AgentResponse(question="CA ?", result=_chart_result(frame))
+    )
+
+    assert backend.calls == [(frame, 3)]
+    assert axes.title == "CA par région"
+    assert entry.chart_truncated is False
+
+
+def test_chart_history_does_not_mark_result_at_limit(monkeypatch):
+    agent = _make_agent()
+    agent.chart_row_limit = 2
+    frame = object()
+    backend = _ChartBackend(
+        [
+            {"region": "FR", "revenue": 10},
+            {"region": "DE", "revenue": 20},
+        ]
+    )
+    agent.semantic.core._get_backend.return_value = backend
+    axes = _stub_matplotlib(monkeypatch)
+
+    entry = agent._to_history_entry(
+        AgentResponse(question="CA ?", result=_chart_result(frame))
+    )
+
+    assert backend.calls == [(frame, 3)]
+    assert axes.values == (["FR", "DE"], [10, 20])
+    assert axes.title == "CA par région"
+    assert entry.chart_truncated is False
+
+
+def test_chart_history_without_matplotlib_does_not_read_rows(monkeypatch):
+    agent = _make_agent()
+    backend = _ChartBackend([{"region": "FR", "revenue": 10}])
+    agent.semantic.core._get_backend.return_value = backend
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+
+    image, truncated = agent._generate_chart_image(_chart_result(object()))
+
+    assert image is None
+    assert truncated is False
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize("invalid_limit", [0, -1, 1.5, True])
+def test_chart_row_limit_must_be_a_positive_integer(invalid_limit):
+    with pytest.raises(ValueError, match="chart_row_limit"):
+        GenBIAgent(MagicMock(), MagicMock(), chart_row_limit=invalid_limit)
 
 
 # ---------------------------------------------------------------------------

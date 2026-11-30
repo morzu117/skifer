@@ -148,6 +148,8 @@ class GenBIAgent:
         llm_provider: LLMProvider,
         history: bool = False,
         session_title: str = "Analyse KPI",
+        *,
+        chart_row_limit: int = 10_000,
     ):
         """
         Args:
@@ -155,9 +157,15 @@ class GenBIAgent:
             llm_provider:    Instance LLMProvider (OpenAI, Anthropic, …).
             history:         Active l'historique conversationnel multi-turn.
             session_title:   Titre de la session pour l'export PDF.
+            chart_row_limit: Nombre maximal de lignes tracées dans un graphique.
         """
+        if isinstance(chart_row_limit, bool) or not isinstance(chart_row_limit, int):
+            raise ValueError("chart_row_limit must be an integer greater than or equal to 1.")
+        if chart_row_limit < 1:
+            raise ValueError("chart_row_limit must be an integer greater than or equal to 1.")
         self.semantic = semantic_engine
         self.llm = llm_provider
+        self.chart_row_limit = chart_row_limit
         self._conv_history: list[dict] | None = [] if history else None
         self._session = SessionHistory(session_title)
         self._resolver = QueryResolver(
@@ -812,15 +820,20 @@ class GenBIAgent:
 
             elif fmt.format == ResponseFormat.CHART:
                 entry.chart_config = fmt.chart_config
-                entry.chart_image_b64 = self._generate_chart_image(fmt)
+                entry.chart_image_b64, entry.chart_truncated = (
+                    self._generate_chart_image(fmt)
+                )
 
             elif fmt.format == ResponseFormat.TEXT_ANALYSIS:
                 entry.text_summary = fmt.text_summary
 
         return entry
 
-    def _generate_chart_image(self, fmt: FormattedResult) -> str | None:
+    def _generate_chart_image(
+        self, fmt: FormattedResult
+    ) -> tuple[str | None, bool]:
         """Génère un PNG base64 depuis matplotlib pour l'historique PDF."""
+        truncated = False
         try:
             import matplotlib.pyplot as plt
 
@@ -829,9 +842,15 @@ class GenBIAgent:
             y_field = cfg.get("y_axis", {}).get("field", "")
             chart_type = cfg.get("type", "bar")
 
-            rows = fmt.data.collect()
+            rows = fetch_bounded_rows(
+                self.semantic.core._get_backend(),
+                fmt.data,
+                self.chart_row_limit + 1,
+            )
+            truncated = len(rows) > self.chart_row_limit
+            rows = rows[: self.chart_row_limit]
             if not rows or not x_field or not y_field:
-                return None
+                return None, truncated
 
             x_vals = [str(r[x_field]) for r in rows]
             y_vals = [r[y_field] for r in rows]
@@ -846,7 +865,11 @@ class GenBIAgent:
             else:
                 ax.bar(x_vals, y_vals)
 
-            ax.set_title(fmt.title)
+            chart_title = fmt.title
+            if truncated:
+                formatted_limit = f"{self.chart_row_limit:,}".replace(",", " ")
+                chart_title = f"{chart_title} ({formatted_limit} premières lignes)"
+            ax.set_title(chart_title)
             ax.set_xlabel(cfg.get("x_axis", {}).get("label", x_field))
             ax.set_ylabel(cfg.get("y_axis", {}).get("label", y_field))
             plt.tight_layout()
@@ -855,12 +878,12 @@ class GenBIAgent:
             plt.savefig(buf, format="png", dpi=100)
             plt.close(fig)
             buf.seek(0)
-            return base64.b64encode(buf.read()).decode("utf-8")
+            return base64.b64encode(buf.read()).decode("utf-8"), truncated
 
         except ImportError:
-            return None
+            return None, truncated
         except Exception:
-            return None
+            return None, truncated
 
     # ------------------------------------------------------------------
     # Utilitaires

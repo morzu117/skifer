@@ -56,6 +56,18 @@ sink:
   type: delta
 """
 
+DELTA_SINK_SCHEMA_OVERRIDE_YAML = PIPELINE_YAML + """
+sink:
+  type: delta
+  schema: x
+"""
+
+DELTA_SINK_TABLE_OVERRIDE_YAML = PIPELINE_YAML + """
+sink:
+  type: delta
+  table: y
+"""
+
 TABLE_MATERIALIZATION_YAML = PIPELINE_YAML + """
 materialization: table
 """
@@ -162,6 +174,8 @@ def test_publish_accepts_declared_table_paths(yaml, mode, writes):
     [
         (R3_YAML, "overwrite", "SkiferEngine"),
         (NON_DELTA_SINK_YAML, "overwrite", "sink type 'postgres'"),
+        (DELTA_SINK_SCHEMA_OVERRIDE_YAML, "overwrite", "FQN passed"),
+        (DELTA_SINK_TABLE_OVERRIDE_YAML, "overwrite", "FQN passed"),
         (NON_TABLE_MATERIALIZATION_YAML, "overwrite", "materialization type 'table'"),
         (PIPELINE_YAML, "merge", "write mode 'merge'"),
     ],
@@ -171,5 +185,16 @@ def test_publish_refuses_before_calling_any_connector_method(yaml, mode, message
 
     with pytest.raises(PublicationRefused, match=message):
         publish(_parsed(yaml), connector, "analytics.orders", mode)
+
+    assert connector.calls == []
+
+
+def test_publish_refuses_a_non_mapping_sink_before_calling_connector():
+    connector = MemoryConnector()
+    parsed = _parsed()
+    parsed.raw["sink"] = "delta"
+
+    with pytest.raises(PublicationRefused, match="'sink' to be a mapping or null"):
+        publish(parsed, connector, "analytics.orders", "overwrite")
 
     assert connector.calls == []

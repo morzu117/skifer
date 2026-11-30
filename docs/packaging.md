@@ -52,8 +52,9 @@ The stateless helpers in `skifer.core.pipeline` are the shared orchestration lay
 `report()` evaluates the capability matrix, `compile()` resolves sources and renders the
 connector's dialect, `execute()` returns the connector's `ExecutionResult`, and
 `publish()` writes a table. Connector publication refuses governed `data_product`
-pipelines, non-Delta sinks and materializations other than `table`; those require
-`SkiferEngine`.
+pipelines, non-Delta sinks, `sink.schema`/`sink.table` target overrides, and
+materializations other than `table`; those require `SkiferEngine`. The FQN passed
+to `publish()` is the authoritative publication target.
 
 ### Publication transactions
 
@@ -123,9 +124,10 @@ statement ID, implicitly create namespaces or hide an unbounded fetch behind
 
 ### Run the conformance kit
 
-`skifer.testing.ConnectorConformance` is a runner-independent suite made only of plain
-assertions and `try`/`except`. Subclass it in the connector repository; pytest can
-collect the inherited checks directly:
+`skifer.testing.ConnectorConformance` is a runner-independent suite made only of
+explicit checks and `try`/`except`. Its checks remain active under optimized Python
+(`python -O`). Subclass it in the connector repository; pytest can collect the
+inherited checks directly:
 
 ```python
 from skifer.testing import ConnectorConformance

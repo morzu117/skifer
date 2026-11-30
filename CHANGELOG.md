@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Connector conformance checks remain active under optimized Python.** The shared
+  runner-independent kit now uses explicit `AssertionError` checks instead of
+  `assert` statements, so faulty connectors are still rejected under `python -O`,
+  with actual and expected values included in equality failure diagnostics.
+- **Connector publication now refuses sink target overrides.** `publish()` rejects
+  `sink.schema` and `sink.table` before compilation or any connector call because
+  its explicit FQN is authoritative, and rejects non-mapping sink declarations;
+  use `SkiferEngine` when YAML controls the target.
+- **Agentic chart exports now use bounded row reads.** `GenBIAgent` plots at most
+  10,000 rows by default (configurable with `chart_row_limit`), marks truncated
+  chart titles, persists the truncation state in session history, and avoids reading
+  chart rows when Matplotlib is unavailable.
 - **Plan 47 follow-up — bounded row reads reject duplicate column names.**
   `RowsContract` and its conformance kit now require `fetch_rows()` to raise
   `ValueError` before reading results whose platform-returned column names contain
