@@ -131,6 +131,23 @@ def test_skifer_engine_missing_gives_a_clear_install_hint(monkeypatch):
         skifer.SkiferEngine()
 
 
+def test_deferred_governed_engine_import_names_missing_distribution():
+    code = """
+import sys
+
+import skifer
+
+sys.modules["skifer.core.core"] = None
+from skifer.services.execution import _default_engine_factory
+
+_default_engine_factory(None, None)
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert result.returncode != 0
+    assert "skifer-engine" in result.stderr
+
+
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
 def test_skifer_engine_wheel_ships_exactly_the_runtime_modules():
     dests = set(_force_include("packaging/skifer-engine/pyproject.toml").values())

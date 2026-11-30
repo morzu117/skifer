@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table name, which used to compile, now raises `SqlCompilationError`.
 
 ### Fixed
+- Deferred engine imports in the governed CLI, services, and serving layer now use
+  the lazy public export, so a missing runtime names the `skifer-engine` distribution.
 - **Plan 47.3 — a table declared but never joined is no longer ignored in silence (R6).**
   With more than one table in `tables:`, every alias other than the join base must appear
   as `table_from` or `table_to` of a join. On the SQL path (`compile_select`: materialized

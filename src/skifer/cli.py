@@ -801,7 +801,7 @@ def run_candidates_command(
     clock = clock or (lambda: datetime.now(timezone.utc))
     try:
         if semantic is None:
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
             from skifer.observability.certification_store import default_certification_store
             from skifer.semantic.semantic import SemanticEngine
 
@@ -889,7 +889,7 @@ def run_candidates_arbitration(args: argparse.Namespace, *, service=None, decide
     command = args.candidates_command
     try:
         if service is None:
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
             from skifer.observability.certification_store import default_certification_store
             from skifer.semantic.semantic import SemanticEngine
 
@@ -1018,7 +1018,7 @@ def run_candidates_reference(
     try:
         if store is None or (semantic is None and command == "bootstrap"):
             from skifer.candidates.store import default_candidate_store
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
             from skifer.semantic.semantic import SemanticEngine
 
             with contextlib.redirect_stdout(sys.stderr):  # keep --json parseable
@@ -1099,7 +1099,7 @@ def run_candidates_evaluate(
         if hub is None or index is None or store is None:
             from skifer.agentic.hub import AgenticHub
             from skifer.candidates.store import default_candidate_store
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
             from skifer.knowledge.index import KnowledgeIndex
             from skifer.knowledge.store import default_knowledge_store
             from skifer.observability.certification_store import default_certification_store
@@ -1178,7 +1178,7 @@ def run_candidates_drift(
     try:
         if candidate_store is None or index is None or catalog_models is None or env_config is None:
             from skifer.candidates.store import default_candidate_store
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
             from skifer.knowledge.index import KnowledgeIndex
             from skifer.knowledge.store import default_knowledge_store
             from skifer.semantic.semantic import SemanticEngine
@@ -1324,7 +1324,7 @@ def _knowledge_sync(args, domains, *, store=None, engine=None) -> int:
 
     try:
         if engine is None and domains:
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
 
             engine = SkiferEngine(config_path=args.config)
         if store is None:
@@ -1475,7 +1475,7 @@ def run_analyze_parity_command(args: argparse.Namespace, *, engine=None) -> int:
 
     try:
         if engine is None:
-            from skifer.core.core import SkiferEngine
+            from skifer import SkiferEngine
 
             engine = SkiferEngine(config_path=args.config)
         draft_schema = load_schema(args.draft, params=engine.default_params)
