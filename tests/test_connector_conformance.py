@@ -1,5 +1,7 @@
 """The shared suite accepts the reference connector and catches each broken promise."""
 
+import ast
+from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -18,6 +20,52 @@ class TestDuckDBConnectorConformance(ConnectorConformance):
 
     def make_connector(self):
         return DuckDBConnector()
+
+
+def test_conformance_module_contains_no_assert_statements():
+    module_path = Path(sys.modules[ConnectorConformance.__module__].__file__)
+    tree = ast.parse(module_path.read_text(encoding="utf-8"))
+    assert not any(isinstance(node, ast.Assert) for node in ast.walk(tree))
+
+
+def test_conformance_checks_remain_active_under_optimized_python():
+    repository = Path(__file__).resolve().parents[1]
+    script = f"""
+import sys
+sys.path[:0] = [{str(repository)!r}, {str(repository / "src")!r}]
+
+from skifer.testing.connector_conformance import ConnectorConformance
+from tests.fakes.duckdb_connector import DuckDBConnector
+
+
+class WrongOverwriteConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "overwrite":
+            select_sql = "SELECT 999 AS id, 'wrong' AS label"
+        return super().write_table(fqn, select_sql, mode)
+
+
+class Suite(ConnectorConformance):
+    append_checks_types = True
+    joins_caller_transaction = True
+
+    def make_connector(self):
+        return WrongOverwriteConnector()
+
+
+try:
+    Suite().test_write_table_overwrites_then_reads_back()
+except AssertionError:
+    raise SystemExit(0)
+raise SystemExit("faulty connector passed the conformance check")
+"""
+    probe = subprocess.run(
+        [sys.executable, "-O", "-I", "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0, probe.stderr
 
 
 def _suite(connector_type=DuckDBConnector, **flags):

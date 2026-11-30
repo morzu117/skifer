@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Connector conformance checks remain active under optimized Python.** The shared
+  runner-independent kit now uses explicit `AssertionError` checks instead of
+  `assert` statements, so faulty connectors are still rejected under `python -O`.
 - **Connector publication now refuses sink target overrides.** `publish()` rejects
   `sink.schema` and `sink.table` before compilation or any connector call because
   its explicit FQN is authoritative; use `SkiferEngine` when YAML controls the target.

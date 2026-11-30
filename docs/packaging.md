@@ -124,9 +124,10 @@ statement ID, implicitly create namespaces or hide an unbounded fetch behind
 
 ### Run the conformance kit
 
-`skifer.testing.ConnectorConformance` is a runner-independent suite made only of plain
-assertions and `try`/`except`. Subclass it in the connector repository; pytest can
-collect the inherited checks directly:
+`skifer.testing.ConnectorConformance` is a runner-independent suite made only of
+explicit checks and `try`/`except`. Its checks remain active under optimized Python
+(`python -O`). Subclass it in the connector repository; pytest can collect the
+inherited checks directly:
 
 ```python
 from skifer.testing import ConnectorConformance
