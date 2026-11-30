@@ -763,7 +763,7 @@ aggregate:
     @pytest.mark.parametrize("target", ["duckdb", "snowflake"])
     def test_report_exposes_conditionals_without_logging_or_mutation(self, target, caplog):
         from copy import deepcopy
-        from skifer.core.capability_matrix import Conditional, Supported, capability
+        from skifer.core.capability_matrix import Conditional, capability
         from skifer.core.sql_compiler import capability_report
 
         parsed = parse_to_ir(parse_schema(_single_table('''select_final:
@@ -773,11 +773,7 @@ aggregate:
         report = capability_report(parsed, target)
         assert list(report) == ["op:cast", "op:round"]
         assert report == {key: capability(target, key) for key in report}
-        if target == "snowflake":
-            assert all(isinstance(status, Conditional) for status in report.values())
-        else:
-            assert report == {"op:cast": capability("duckdb", "op:cast"), "op:round": Supported()}
-            assert isinstance(report["op:cast"], Conditional)
+        assert all(isinstance(status, Conditional) for status in report.values())
         compile_select(parsed, dialect=target)
         assert parsed == before
         assert not caplog.records

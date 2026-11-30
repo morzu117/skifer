@@ -79,6 +79,11 @@ def test_explicit_conditional_reasons(target):
                 'shifts the 0-based index; parity proven for a literal separator only, Java and RE2 '
                 'regex syntax diverge beyond that'
             ),
+            "op:round": (
+                'parity proven on DECIMAL; on DOUBLE, DuckDB 2 rounds the binary value '
+                '(ROUND(2.675::DOUBLE, 2) = 2.67) while Spark rounds its decimal '
+                'representation (2.68)'
+            ),
             "op:to_date": (
                 'sqlglot translates Java date tokens to strptime; parity proven for yyyy-MM-dd and '
                 'dd/MM/yyyy only'

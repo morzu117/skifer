@@ -902,7 +902,7 @@ connaissance : BM25 sans dépendance, dense/hybride via `[knowledge-embeddings]`
 Voir `docs/metric_candidates.md`.
 
 ### Tests
-- `tests/parity/` exécute 24 cas sur Spark DataFrame, Spark SQL et DuckDB SQL, plus 7 pins de divergence ; toute promotion DuckDB exige un cas vert, avec une condition identique au motif de la matrice si nécessaire.
+- `tests/parity/` exécute 24 cas sur Spark DataFrame, Spark SQL et DuckDB SQL, plus 8 pins de divergence ; toute promotion DuckDB exige un cas vert, avec une condition identique au motif de la matrice si nécessaire.
 - LLM calls are always mocked; no live cluster, API key or network is needed.
 - Spark, however, is **not** mocked everywhere: 246 tests run a real local Delta session
   (the `spark` fixture in `tests/conftest.py`, plus the examples), the other ~2200 use

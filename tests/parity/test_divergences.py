@@ -3,11 +3,31 @@
 from decimal import Decimal
 import logging
 
+import duckdb
 import pytest
 
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import compile_select
+
+
+def test_double_rounding_diverges_from_duckdb_2(parity_spark, duck):
+    """op:round: DuckDB 1.5 matches Spark; DuckDB 2 exposes the DOUBLE divergence."""
+    parsed = parse_to_ir(parse_schema('''
+ tables:
+   - name: orders
+     alias: ord
+     filter: ["order_id:equals:1"]
+ select_final:
+   - [unit_price, rounded_price, ["round:2"]]
+'''))
+    spark_values = {row[0] for row in parity_spark.sql(compile_select(parsed)).collect()}
+    duck_values = {row[0] for row in duck.execute(compile_select(parsed, dialect="duckdb")).fetchall()}
+    assert spark_values == {2.68}
+    if int(duckdb.__version__.split(".", 1)[0]) >= 2:
+        assert duck_values == {2.67}
+    else:
+        assert duck_values == {2.68}
 
 
 def test_cast_integer_rounding_diverges(parity_spark, duck):

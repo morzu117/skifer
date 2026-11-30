@@ -27,6 +27,10 @@ AVG = (
     "AVG over DECIMAL yields DECIMAL(p+4,s+4) on Spark and DOUBLE on DuckDB; "
     "parity proven over DOUBLE inputs only"
 )
+ROUND = (
+    "parity proven on DECIMAL; on DOUBLE, DuckDB 2 rounds the binary value "
+    "(ROUND(2.675::DOUBLE, 2) = 2.67) while Spark rounds its decimal representation (2.68)"
+)
 FIRST_LAST = (
     "order-dependent without ORDER BY; parity proven only when every group holds "
     "a single non-null distinct value"
@@ -84,11 +88,11 @@ CASES = [
                       ["note", "middle", ["substring:4,3"]]],
     )),
     ParityCase("numeric_ops", _yaml(select_final=[
-        ["order_id", "order_id"], ["unit_price", "rounded_2", ["round:2"]],
-        ["unit_price", "rounded_0", ["round:0"]], ["amount", "absolute", ["abs"]],
+        ["order_id", "order_id"], ["amount", "rounded_2", ["round:2"]],
+        ["amount", "rounded_0", ["round:0"]], ["amount", "absolute", ["abs"]],
         ["amount", "ceiling", ["ceil"]], ["amount", "filled", ["nvl:0"]],
         ["amount", "coalesced", ["coalesce:0"]],
-    ])),
+    ]), {"op:round": ROUND}),
     ParityCase("bounded_casts", _yaml(
         table={"name": "orders", "alias": "ord", "fields": [
             ["order_id", "order_id"], ["order_id", "numeric_text", ["cast:string"]],
@@ -112,13 +116,13 @@ CASES = [
         ["note", "label", ["when:is_not_null", "then:upper", "else:lit:missing"]],
     ])),
     ParityCase("conditional_mapping_add_columns", _yaml(add_columns=[
-        {"source": "unit_price", "target": "rounded", "ops": [
+        {"source": "amount", "target": "rounded", "ops": [
             {"when": "greater_than:0", "then": "round:2"}, {"else": "lit:0"},
         ]},
         {"source": "note", "target": "label", "ops": [
             {"when": "is_not_null", "then": "lower"}, {"else": "lit:missing"},
         ]},
-    ], keep_all_columns=True)),
+    ], keep_all_columns=True), {"op:round": ROUND}),
     ParityCase("aggregates_having", _yaml(
         add_columns=[["country", "country_code", ["upper"]]],
         aggregate={"group_by": ["country_code"], "measures": [

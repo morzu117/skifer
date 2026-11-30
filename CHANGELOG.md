@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **DuckDB 2 rounding divergence is explicit.** `op:round` is now `Conditional` on
+  DuckDB: executed parity remains green for `DECIMAL`, while DuckDB 2 rounds the
+  binary `DOUBLE` value `2.675` to `2.67` where Spark rounds its decimal
+  representation to `2.68`. The version-aware divergence pin also documents that
+  DuckDB 1.5.x still returns `2.68`; the supported range is `>=1.5.6,<3`.
 - **Connector conformance checks remain active under optimized Python.** The shared
   runner-independent kit now uses explicit `AssertionError` checks instead of
   `assert` statements, so faulty connectors are still rejected under `python -O`,

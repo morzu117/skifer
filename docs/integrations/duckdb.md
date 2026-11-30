@@ -6,7 +6,7 @@ SQL DuckDB ; le connecteur gère une connexion et renvoie une `DuckDBPyRelation`
 
 ## Installation
 
-Python 3.10 ou supérieur, Skifer 4.2 et DuckDB `>=1.5.6,<2` :
+Python 3.10 ou supérieur, Skifer 4.2 et DuckDB `>=1.5.6,<3` :
 
 ```bash
 pip install skifer-duckdb
@@ -17,7 +17,7 @@ Tant que Skifer 4.2 n'est pas sur PyPI, installer depuis les sources du Plan 46 
 ```bash
 cd /chemin/vers/skifer-duckdb
 python3 -m venv .venv
-.venv/bin/pip install -e "/chemin/vers/skifer[dialects]" "duckdb>=1.5.6,<2" "pytest>=7.0" "ruff>=0.1.0"
+.venv/bin/pip install -e "/chemin/vers/skifer[dialects]" "duckdb>=1.5.6,<3" "pytest>=7.0" "ruff>=0.1.0"
 .venv/bin/pip install --no-deps -e ".[dev]"
 ```
 
@@ -27,9 +27,9 @@ des dépendances ; elle ne change aucune version. `pip check` signale ce décala
 attendu jusqu'au passage du cœur à 4.2. La contrainte distribuée reste `skifer[dialects]>=4.2.0`.
 
 La CI du connecteur installe temporairement Skifer depuis GitHub `main` ; elle ne pourra être
-verte qu'après le merge du Plan 46 sur `main`. La borne DuckDB exclut 2.x : la parité exécutée
-observe `round(2.675, 2) = 2.67` avec 2.0.1, contre `2.68` dans la référence Spark / DuckDB 1.5.6.
-Aucune tolérance supplémentaire ne masque cette différence.
+verte qu'après le merge du Plan 46 sur `main`. DuckDB 2.x est admis, avec `op:round` conditionnel :
+la parité exécutée observe `round(2.675, 2) = 2.67` avec 2.0.1, contre `2.68` dans la référence
+Spark / DuckDB 1.5.6. Aucune tolérance supplémentaire ne masque cette différence.
 
 ## Pipeline et publication
 
@@ -138,8 +138,8 @@ Fournir un connecteur explicite en `with`, comme dans l’exemple, permet d’en
 
 ## Limites issues de la matrice
 
-La seule source des statuts est `skifer.core.capability_matrix.MATRIX["duckdb"]` : 48 `Supported`,
-8 `Conditional`, 3 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
+La seule source des statuts est `skifer.core.capability_matrix.MATRIX["duckdb"]` : 47 `Supported`,
+9 `Conditional`, 3 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
 parité : `report(parsed)` expose le motif, et la compilation reste possible sous ces conditions.
 Les motifs ci-dessous sont ceux de la matrice, reproduits exactement.
 
@@ -150,6 +150,7 @@ Les motifs ci-dessous sont ceux de la matrice, reproduits exactement.
 | `agg:first` | order-dependent without ORDER BY; parity proven only when every group holds a single non-null distinct value |
 | `agg:last` | order-dependent without ORDER BY; parity proven only when every group holds a single non-null distinct value |
 | `op:cast` | TRY_CAST on DuckDB: a double->int cast truncates on Spark but rounds on DuckDB, and an unconvertible value raises on Spark (ANSI) but yields NULL on DuckDB; parity proven for casts only (numeric text->double, integer->string, decimal->double) |
+| `op:round` | parity proven on DECIMAL; on DOUBLE, DuckDB 2 rounds the binary value (ROUND(2.675::DOUBLE, 2) = 2.67) while Spark rounds its decimal representation (2.68) |
 | `op:split` | both engines split on a regex (Spark split, DuckDB str_split_regex) and sqlglot shifts the 0-based index; parity proven for a literal separator only, Java and RE2 regex syntax diverge beyond that |
 | `op:to_date` | sqlglot translates Java date tokens to strptime; parity proven for yyyy-MM-dd and dd/MM/yyyy only |
 | `literal:decimal_text` | compared to an integer column, Spark (ANSI) raises and the target rounds |
