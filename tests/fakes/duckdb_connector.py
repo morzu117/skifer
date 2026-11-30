@@ -20,6 +20,52 @@ def _quote_fqn(name: str) -> str:
     return ".".join('"' + part + '"' for part in _parts(name))
 
 
+_DML_STATEMENT_TYPES = {"DELETE", "INSERT", "MERGE_INTO", "UPDATE"}
+_NO_RESULT_STATEMENT_TYPES = {
+    "ALTER",
+    "ANALYZE",
+    "ATTACH",
+    "CREATE",
+    "CREATE_FUNC",
+    "DETACH",
+    "DROP",
+    "LOAD",
+    "PREPARE",
+    "SET",
+    "TRANSACTION",
+    "VACUUM",
+    "VARIABLE_SET",
+}
+
+
+def _has_returning_clause(sql: str) -> bool:
+    """Find a top-level DML RETURNING clause without matching strings or comments."""
+    tokens = duckdb.tokenize(sql)
+    depth = 0
+    found_dml = False
+    for index, (start, token_type) in enumerate(tokens):
+        end = tokens[index + 1][0] if index + 1 < len(tokens) else len(sql)
+        token = sql[start:end].strip()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif token_type == duckdb.token_type.keyword and depth == 0:
+            keyword = token.upper()
+            if keyword in _DML_STATEMENT_TYPES:
+                found_dml = True
+            elif found_dml and keyword == "RETURNING":
+                return True
+    return False
+
+
+def _has_no_result(statement) -> bool:
+    statement_type = statement.type.name
+    if statement_type in _DML_STATEMENT_TYPES:
+        return not _has_returning_clause(statement.query)
+    return statement_type in _NO_RESULT_STATEMENT_TYPES
+
+
 class DuckDBConnector:
     """Small reference connector used only by the core repository's tests."""
 
@@ -54,7 +100,7 @@ class DuckDBConnector:
 
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
         statements = self.connection.extract_statements(sql)
-        if len(statements) == 1 and statements[0].type != duckdb.StatementType.SELECT:
+        if len(statements) == 1 and _has_no_result(statements[0]):
             self._execute_command(sql)
             return ExecutionResult(
                 dataframe=None,
