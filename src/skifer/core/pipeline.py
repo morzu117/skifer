@@ -31,7 +31,7 @@ def execute(parsed: ParsedSchema, connector: Any) -> ExecutionResult:
 
 
 def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
-    """Compile and publish to ``fqn``; this path does not apply sink schema/table fields."""
+    """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
     raw = parsed.raw
     if raw.get("data_product") is not None:
         raise PublicationRefused(
@@ -39,6 +39,11 @@ def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
         )
 
     sink = raw.get("sink")
+    if sink is not None and ("schema" in sink or "table" in sink):
+        raise PublicationRefused(
+            "The FQN passed to connector publication is authoritative; remove the "
+            "sink schema/table override or publish through SkiferEngine."
+        )
     if sink is not None and sink.get("type") != "delta":
         raise PublicationRefused(
             f"Connector publication does not support sink type {sink.get('type')!r}; "

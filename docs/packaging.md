@@ -52,8 +52,9 @@ The stateless helpers in `skifer.core.pipeline` are the shared orchestration lay
 `report()` evaluates the capability matrix, `compile()` resolves sources and renders the
 connector's dialect, `execute()` returns the connector's `ExecutionResult`, and
 `publish()` writes a table. Connector publication refuses governed `data_product`
-pipelines, non-Delta sinks and materializations other than `table`; those require
-`SkiferEngine`.
+pipelines, non-Delta sinks, `sink.schema`/`sink.table` target overrides, and
+materializations other than `table`; those require `SkiferEngine`. The FQN passed
+to `publish()` is the authoritative publication target.
 
 ### Publication transactions
 

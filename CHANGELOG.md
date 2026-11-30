@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Connector publication now refuses sink target overrides.** `publish()` rejects
+  `sink.schema` and `sink.table` before compilation or any connector call because
+  its explicit FQN is authoritative; use `SkiferEngine` when YAML controls the target.
 - **Agentic chart exports now use bounded row reads.** `GenBIAgent` plots at most
   10,000 rows by default (configurable with `chart_row_limit`), marks truncated
   chart titles, and persists the truncation state in session history.
