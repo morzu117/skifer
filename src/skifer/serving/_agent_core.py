@@ -31,7 +31,7 @@ def build_hub(
     without it ``DATABRICKS_LLM_MODEL`` is required.
     """
     from skifer.agentic.hub import AgenticHub
-    from skifer.core.core import SkiferEngine
+    from skifer import SkiferEngine
     from skifer.observability.certification_store import default_certification_store
     from skifer.semantic.llm_provider import get_llm_provider
     from skifer.semantic.semantic import SemanticEngine

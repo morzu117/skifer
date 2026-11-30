@@ -458,6 +458,12 @@ class ConnectorConformance:
             result = self._execute(connector, "SELECT 1 AS id")
             self._assert_raises(ValueError, connector.fetch_rows, result.dataframe, -1)
 
+    def test_fetch_rows_refuses_duplicate_column_names(self):
+        """Compare the exact column names returned by the platform."""
+        with self._connector() as connector:
+            result = self._execute(connector, "SELECT 1 AS id, 2 AS id")
+            self._assert_raises(ValueError, connector.fetch_rows, result.dataframe, 1)
+
     def test_fetch_rows_honors_zero_limit(self):
         with self._connector() as connector:
             result = self._execute(connector, "SELECT 1 AS id")

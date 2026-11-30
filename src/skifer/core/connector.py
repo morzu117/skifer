@@ -68,6 +68,11 @@ class RowsContract(Protocol):
     Python values.  It raises ``ValueError`` before reading when ``limit < 0``
     and releases the native resource, including a cursor, before returning or
     raising.  A result passed to this method is consumed and must not be reused.
+
+    Platform-returned column names must not contain exact duplicates;
+    ``fetch_rows`` raises ``ValueError`` before reading when they do.  The
+    comparison preserves the platform's casing: differently cased names remain
+    distinct unless the platform itself folds them to the same value.
     """
 
     def fetch_rows(self, result: Any, limit: int) -> list[dict[str, Any]]: ...

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47 follow-up — bounded row reads reject duplicate column names.**
+  `RowsContract` and its conformance kit now require `fetch_rows()` to raise
+  `ValueError` before reading results whose platform-returned column names contain
+  exact duplicates, preventing silent data loss when rows are converted to dictionaries.
+  The Spark connector and DuckDB reference connector implement the check. External
+  connectors (`skifer-duckdb` and `skifer-snowflake`) must implement this requirement
+  to continue passing the conformance kit; their updates will follow.
+- **Plan 47 follow-up — legacy batch write semantics are explicit.**
+  `SparkBackend.write_table()` now refuses every mode except `overwrite` instead of
+  silently ignoring it. Its legacy empty-result behavior is retained and documented:
+  the write is skipped with a logged warning and an existing target keeps its rows,
+  unlike contract-v1 `SparkConnector` publication, which publishes the empty result.
 - **Plan 46.7 — migration note for the four wheels published in 4.2.0.** The 4.2.0
   release introduced `skifer-core` for the Spark-free SQL language and connector
   contracts, `skifer` for the governed layer, `skifer-engine` for the Spark runtime,
@@ -90,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table name, which used to compile, now raises `SqlCompilationError`.
 
 ### Fixed
+- Deferred engine imports in the governed CLI, services, and serving layer now use
+  the lazy public export, so a missing runtime names the `skifer-engine` distribution.
 - **Plan 47.3 — a table declared but never joined is no longer ignored in silence (R6).**
   With more than one table in `tables:`, every alias other than the join base must appear
   as `table_from` or `table_to` of a join. On the SQL path (`compile_select`: materialized

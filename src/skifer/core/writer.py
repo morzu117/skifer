@@ -2,7 +2,10 @@
 Writer module — DataFrame write helpers and table management.
 Extracted from core.py for reuse by backend implementations.
 """
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 
 def _quote_namespace(namespace):
@@ -14,8 +17,11 @@ def _quote_namespace(namespace):
 
 
 def write_dataframe(df, fqn, label, is_local, spark):
-    """
-    Writes a DataFrame to a Delta table, overwriting the schema.
+    """Write a DataFrame to a Delta table, overwriting the schema.
+
+    An empty result deliberately skips the write, so an existing target keeps
+    its rows. The contract-v1 ``SparkConnector`` instead publishes an empty
+    result when asked to overwrite a target.
 
     Args:
         df: PySpark DataFrame.
@@ -26,7 +32,10 @@ def write_dataframe(df, fqn, label, is_local, spark):
     """
     try:
         if df.isEmpty():
-            print(f"     -> [Write] WARNING: Dataframe for {label} is empty. Skipping write.")
+            logger.warning(
+                "     -> [Write] WARNING: Dataframe for %s is empty. Skipping write.",
+                label,
+            )
             return
     except Exception:
         # isEmpty() triggers collect() via gRPC on Databricks Connect v2 — skip safely.

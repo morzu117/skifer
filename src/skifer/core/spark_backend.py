@@ -834,6 +834,11 @@ class SparkBackend:
         return reader.load(path)
 
     def write_table(self, df: Any, fqn: str, mode: str = "overwrite") -> None:
+        if mode != "overwrite":
+            raise ValueError(
+                f"[write_table] Unsupported write mode {mode!r}; only 'overwrite' "
+                "is supported."
+            )
         if getattr(df, "isStreaming", False):
             raise ValueError(
                 f"[write_table] Cannot batch-write a streaming DataFrame to '{fqn}'. "

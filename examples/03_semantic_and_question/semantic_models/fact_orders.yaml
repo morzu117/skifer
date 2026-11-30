@@ -1,5 +1,6 @@
 models:
-  - key: sales.orders
+  - name: orders
+    key: sales.orders
     description: Certified order revenue by region and date
     layer: gold
     table: gold.fact_orders

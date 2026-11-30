@@ -283,7 +283,9 @@ def test_build_hub_wires_engine_store_and_databricks_llm():
         "skifer.agentic.hub": fake_hub_module,
     }
 
-    with patch.dict(sys.modules, fake_modules):
+    with patch("skifer.SkiferEngine", fake_core.SkiferEngine), patch.dict(
+        sys.modules, fake_modules
+    ):
         hub = build_hub({"config": "config.yaml", "models_dir": "semantic"})
 
     assert hub is mock_hub
@@ -301,15 +303,18 @@ def test_build_hub_wires_engine_store_and_databricks_llm():
 
 def test_build_hub_uses_the_llm_endpoint_from_model_config():
     fake_llm = MagicMock()
+    fake_engine = MagicMock()
     fake_modules = {
-        "skifer.core.core": MagicMock(),
+        "skifer.core.core": fake_engine,
         "skifer.observability.certification_store": MagicMock(),
         "skifer.semantic.llm_provider": fake_llm,
         "skifer.semantic.semantic": MagicMock(),
         "skifer.agentic.hub": MagicMock(),
     }
 
-    with patch.dict(sys.modules, fake_modules):
+    with patch("skifer.SkiferEngine", fake_engine.SkiferEngine), patch.dict(
+        sys.modules, fake_modules
+    ):
         build_hub({}, {"llm_endpoint": "my-chat-endpoint"})
 
     fake_llm.get_llm_provider.assert_called_once_with("databricks", model="my-chat-endpoint")
@@ -335,7 +340,9 @@ def _build_hub_with_env(env):
         "skifer.candidates": fake_candidates,
         "skifer.knowledge": fake_knowledge,
     }
-    with patch.dict(sys.modules, fake_modules):
+    with patch("skifer.SkiferEngine", fake_core.SkiferEngine), patch.dict(
+        sys.modules, fake_modules
+    ):
         build_hub({})
     return engine, fake_hub_module, fake_candidate_agent, fake_candidates, fake_knowledge
 

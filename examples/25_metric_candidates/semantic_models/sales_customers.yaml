@@ -1,5 +1,6 @@
 models:
-  - key: sales.customers
+  - name: customers
+    key: sales.customers
     description: Certified customer count by segment
     layer: gold
     table: gold.dim_customers

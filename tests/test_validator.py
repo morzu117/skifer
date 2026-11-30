@@ -674,14 +674,14 @@ def test_domain_identifiers_are_checked_before_coercion(validator, valid_model, 
 
 
 EXISTING_MODEL_VERDICTS = dict([
-    ("03_semantic_and_question/semantic_models/fact_orders.yaml", ["[model #0] Champ obligatoire manquant : 'name'"]),
+    ("03_semantic_and_question/semantic_models/fact_orders.yaml", []),
     ("14_domain_graph/semantic_models/customers.yaml", []),
     ("14_domain_graph/semantic_models/order_lines.yaml", []),
     ("14_domain_graph/semantic_models/orders.yaml", []),
     ("15_genbi_agent/semantic_models/inventory.yaml", []),
     ("15_genbi_agent/semantic_models/orders.yaml", []),
-    ("25_metric_candidates/semantic_models/sales_customers.yaml", ["[model #0] Champ obligatoire manquant : 'name'"]),
-    ("25_metric_candidates/semantic_models/sales_orders.yaml", ["[model #0] Champ obligatoire manquant : 'name'"]),
+    ("25_metric_candidates/semantic_models/sales_customers.yaml", []),
+    ("25_metric_candidates/semantic_models/sales_orders.yaml", []),
 ])
 
 

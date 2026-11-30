@@ -161,7 +161,7 @@ class _BackendQuarantineReader:
 
 def _default_engine_factory(config_path: str | None, force_env: str | None):
     """Build a SkiferEngine wired for certified publication and history."""
-    from skifer.core.core import SkiferEngine
+    from skifer import SkiferEngine
     from skifer.observability.certification_store import SqliteCertificationStore
     from skifer.observability.history import SqliteHistoryStore
     from skifer.observability.monitor import DataMonitor

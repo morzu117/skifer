@@ -273,7 +273,7 @@ class ProjectService:
         require_scope(ctx, SCOPE_PROJECT_READ)
         pipeline = self._valid_pipeline(ctx, path)
         assert pipeline.normalized is not None
-        from skifer.core.core import SkiferEngine
+        from skifer import SkiferEngine
 
         engine = object.__new__(SkiferEngine)
         return engine.explain_rules_report(pipeline.normalized)

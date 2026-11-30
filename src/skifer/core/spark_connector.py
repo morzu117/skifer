@@ -54,6 +54,10 @@ class SparkConnector:
     def fetch_rows(self, result: Any, limit: int) -> list[dict[str, Any]]:
         if limit < 0:
             raise ValueError("limit must be non-negative")
+        columns = list(result.columns)
+        duplicates = sorted({name for name in columns if columns.count(name) > 1})
+        if duplicates:
+            raise ValueError(f"Duplicate result columns: {duplicates}; use unique aliases")
         return [row.asDict(recursive=True) for row in result.limit(limit).collect()]
 
     def resolve_fqn(self, name: str) -> str:

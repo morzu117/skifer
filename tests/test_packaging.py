@@ -99,6 +99,28 @@ def test_importing_core_engine_does_not_eagerly_load_spark_modules():
     )
 
 
+def test_engine_imports_stay_behind_package_boundaries():
+    forbidden_imports = (
+        "from skifer.core.core import SkiferEngine",
+        "import skifer.core.core",
+    )
+    source_root = ROOT / "src" / "skifer"
+    violations = []
+
+    for path in sorted(source_root.rglob("*.py")):
+        relative = path.relative_to(source_root)
+        if relative.parts[0] == "core" or relative == pathlib.Path("__init__.py"):
+            continue
+        source = path.read_text(encoding="utf-8")
+        if any(forbidden in source for forbidden in forbidden_imports):
+            violations.append(str(path.relative_to(ROOT)))
+
+    assert not violations, (
+        "SkiferEngine must be resolved through the package boundary outside skifer.core: "
+        f"{violations}"
+    )
+
+
 RUNTIME_MODULES = {
     "skifer/spark_factory.py",
     "skifer/core/core.py",
@@ -129,6 +151,23 @@ def test_skifer_engine_missing_gives_a_clear_install_hint(monkeypatch):
     monkeypatch.setitem(sys.modules, "skifer.spark_factory", None)
     with pytest.raises(RuntimeError, match="skifer-engine"):
         skifer.SkiferEngine()
+
+
+def test_deferred_governed_engine_import_names_missing_distribution():
+    code = """
+import sys
+
+import skifer
+
+sys.modules["skifer.core.core"] = None
+from skifer.services.execution import _default_engine_factory
+
+_default_engine_factory(None, None)
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert result.returncode != 0
+    assert "skifer-engine" in result.stderr
 
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")

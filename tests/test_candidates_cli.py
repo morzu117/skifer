@@ -276,8 +276,8 @@ def test_read_commands_print_json(arbitration, capsys):
 
 def test_json_output_stays_parseable_when_the_engine_prints(arbitration, monkeypatch, capsys):
     """Spark and the semantic catalogue print on start-up; ``--json`` must still be pure JSON."""
+    import skifer
     import skifer.candidates.service as service_module
-    import skifer.core.core as core_module
     import skifer.observability.certification_store as certification_module
     import skifer.semantic.semantic as semantic_module
 
@@ -288,7 +288,7 @@ def test_json_output_stays_parseable_when_the_engine_prints(arbitration, monkeyp
         def __init__(self, *args, **kwargs):
             print("[SparkFactory] session initialized")
 
-    monkeypatch.setattr(core_module, "SkiferEngine", Chatty)
+    monkeypatch.setattr(skifer, "SkiferEngine", Chatty)
     monkeypatch.setattr(semantic_module, "SemanticEngine", Chatty)
     monkeypatch.setattr(certification_module, "default_certification_store", lambda e: None)
     monkeypatch.setattr(service_module, "build_candidate_service",
