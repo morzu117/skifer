@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **DuckDB 2 connector compatibility.** The reference connector now consumes every
+  command result before reusing its connection, as required by DuckDB 2, while the
+  development dependency supports the tested `>=1.5.6,<3` range.
 - **DuckDB 2 rounding divergence is explicit.** `op:round` is now `Conditional` on
   DuckDB: executed parity remains green for `DECIMAL`, while DuckDB 2 rounds the
   binary `DOUBLE` value `2.675` to `2.67` where Spark rounds its decimal

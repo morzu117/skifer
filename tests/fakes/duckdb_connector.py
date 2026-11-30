@@ -40,7 +40,27 @@ class DuckDBConnector:
         if self._owns_connection:
             self.connection.close()
 
+    def _execute_command(self, sql: str) -> None:
+        self.connection.execute(sql).fetchall()
+
+    def _fetchone(self, sql: str, parameters=None):
+        if parameters is None:
+            result = self.connection.execute(sql)
+        else:
+            result = self.connection.execute(sql, parameters)
+        row = result.fetchone()
+        result.fetchall()
+        return row
+
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
+        statements = self.connection.extract_statements(sql)
+        if len(statements) == 1 and statements[0].type != duckdb.StatementType.SELECT:
+            self._execute_command(sql)
+            return ExecutionResult(
+                dataframe=None,
+                statement_id=None,
+                metadata={"dialect": "duckdb"},
+            )
         return ExecutionResult(
             dataframe=self.connection.sql(sql),
             statement_id=None,
@@ -66,17 +86,17 @@ class DuckDBConnector:
     def _catalog_parts(self, name: str) -> list[str]:
         parts = _parts(self.resolve_fqn(name))
         if len(parts) == 2:
-            catalog = self.connection.execute("SELECT current_database()").fetchone()[0]
+            catalog = self._fetchone("SELECT current_database()")[0]
             return [catalog, *parts]
         return parts
 
     def table_exists(self, fqn: str) -> bool:
-        return self.connection.execute(
+        return self._fetchone(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
             "WHERE lower(table_catalog) = lower(?) AND lower(table_schema) = lower(?) "
             "AND lower(table_name) = lower(?))",
             self._catalog_parts(fqn),
-        ).fetchone()[0]
+        )[0]
 
     def columns(self, fqn: str) -> list[ColumnInfo]:
         rows = self.connection.execute(
@@ -94,18 +114,18 @@ class DuckDBConnector:
 
     @contextmanager
     def _transaction(self):
-        first = self.connection.execute("SELECT current_transaction_id()").fetchone()[0]
-        second = self.connection.execute("SELECT current_transaction_id()").fetchone()[0]
+        first = self._fetchone("SELECT current_transaction_id()")[0]
+        second = self._fetchone("SELECT current_transaction_id()")[0]
         if first == second:
             yield
             return
-        self.connection.execute("BEGIN")
+        self._execute_command("BEGIN")
         try:
             yield
-            self.connection.execute("COMMIT")
+            self._execute_command("COMMIT")
         except BaseException:
             with suppress(BaseException):
-                self.connection.execute("ROLLBACK")
+                self._execute_command("ROLLBACK")
             raise
 
     def _validate_select(self, select_sql: str) -> None:
@@ -120,7 +140,7 @@ class DuckDBConnector:
         self._validate_select(select_sql)
         target = _quote_fqn(self.resolve_fqn(fqn))
         with self._transaction():
-            self.connection.execute(f"CREATE OR REPLACE VIEW {target} AS {select_sql}")
+            self._execute_command(f"CREATE OR REPLACE VIEW {target} AS {select_sql}")
 
     def write_table(self, fqn: str, select_sql: str, mode: WriteMode) -> None:
         if mode not in self.capabilities.writes:
@@ -132,15 +152,15 @@ class DuckDBConnector:
         else:
             statement = f"CREATE OR REPLACE TABLE {target} AS {select_sql}"
         with self._transaction():
-            self.connection.execute(statement)
+            self._execute_command(statement)
 
     def _append_statement(self, fqn: str, select_sql: str, target: str) -> str:
-        table = self.connection.execute(
+        table = self._fetchone(
             "SELECT table_type FROM information_schema.tables "
             "WHERE lower(table_catalog) = lower(?) AND lower(table_schema) = lower(?) "
             "AND lower(table_name) = lower(?)",
             self._catalog_parts(fqn),
-        ).fetchone()
+        )
         if table is None:
             raise ValueError(f"Cannot append: table {fqn!r} does not exist; create it first")
         if table[0] != "BASE TABLE":
