@@ -440,6 +440,17 @@ def test_write_table_rejects_streaming_dataframe(backend):
         backend.write_table(df, "`silver`.`events`")
 
 
+def test_write_table_rejects_unsupported_mode_without_writing(backend, monkeypatch):
+    write_dataframe = MagicMock()
+    monkeypatch.setattr("skifer.core.spark_backend.write_dataframe", write_dataframe)
+    df = MagicMock()
+
+    with pytest.raises(ValueError, match="only 'overwrite' is supported"):
+        backend.write_table(df, "`silver`.`events`", mode="append")
+
+    write_dataframe.assert_not_called()
+
+
 def test_write_stream_table_rejects_batch_dataframe(backend):
     df = MagicMock()
     df.isStreaming = False

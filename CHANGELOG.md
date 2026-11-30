@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 47 follow-up — legacy batch write semantics are explicit.**
+  `SparkBackend.write_table()` now refuses every mode except `overwrite` instead of
+  silently ignoring it. Its legacy empty-result behavior is retained and documented:
+  the write is skipped with a logged warning and an existing target keeps its rows,
+  unlike contract-v1 `SparkConnector` publication, which publishes the empty result.
 - **Plan 46.7 — migration note for the four wheels published in 4.2.0.** The 4.2.0
   release introduced `skifer-core` for the Spark-free SQL language and connector
   contracts, `skifer` for the governed layer, `skifer-engine` for the Spark runtime,

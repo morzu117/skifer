@@ -87,6 +87,10 @@ resp = agent.ask("What is the Q4 revenue?")
 
 The primary entry point. Executes the pipeline and writes the result to a Delta table.
 
+On the legacy batch path, an empty result skips the write and leaves an existing
+target unchanged; contract-v1 `SparkConnector` publication instead overwrites the
+target with the empty result.
+
 ```python
 engine.run_process_to_table(
     schema_dict=schema,
