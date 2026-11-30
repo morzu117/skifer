@@ -835,6 +835,8 @@ class GenBIAgent:
         """Génère un PNG base64 depuis matplotlib pour l'historique PDF."""
         truncated = False
         try:
+            import matplotlib.pyplot as plt
+
             cfg = fmt.chart_config or {}
             x_field = cfg.get("x_axis", {}).get("field", "")
             y_field = cfg.get("y_axis", {}).get("field", "")
@@ -849,8 +851,6 @@ class GenBIAgent:
             rows = rows[: self.chart_row_limit]
             if not rows or not x_field or not y_field:
                 return None, truncated
-
-            import matplotlib.pyplot as plt
 
             x_vals = [str(r[x_field]) for r in rows]
             y_vals = [r[y_field] for r in rows]

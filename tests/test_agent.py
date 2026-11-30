@@ -248,6 +248,43 @@ def test_chart_history_does_not_mark_result_below_limit(monkeypatch):
     assert entry.chart_truncated is False
 
 
+def test_chart_history_does_not_mark_result_at_limit(monkeypatch):
+    agent = _make_agent()
+    agent.chart_row_limit = 2
+    frame = object()
+    backend = _ChartBackend(
+        [
+            {"region": "FR", "revenue": 10},
+            {"region": "DE", "revenue": 20},
+        ]
+    )
+    agent.semantic.core._get_backend.return_value = backend
+    axes = _stub_matplotlib(monkeypatch)
+
+    entry = agent._to_history_entry(
+        AgentResponse(question="CA ?", result=_chart_result(frame))
+    )
+
+    assert backend.calls == [(frame, 3)]
+    assert axes.values == (["FR", "DE"], [10, 20])
+    assert axes.title == "CA par région"
+    assert entry.chart_truncated is False
+
+
+def test_chart_history_without_matplotlib_does_not_read_rows(monkeypatch):
+    agent = _make_agent()
+    backend = _ChartBackend([{"region": "FR", "revenue": 10}])
+    agent.semantic.core._get_backend.return_value = backend
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+
+    image, truncated = agent._generate_chart_image(_chart_result(object()))
+
+    assert image is None
+    assert truncated is False
+    assert backend.calls == []
+
+
 @pytest.mark.parametrize("invalid_limit", [0, -1, 1.5, True])
 def test_chart_row_limit_must_be_a_positive_integer(invalid_limit):
     with pytest.raises(ValueError, match="chart_row_limit"):

@@ -32,6 +32,8 @@ def test_conformance_checks_remain_active_under_optimized_python():
     repository = Path(__file__).resolve().parents[1]
     script = f"""
 import sys
+if not sys.flags.optimize:
+    raise SystemExit("probe not optimized")
 sys.path[:0] = [{str(repository)!r}, {str(repository / "src")!r}]
 
 from skifer.testing.connector_conformance import ConnectorConformance
@@ -55,7 +57,10 @@ class Suite(ConnectorConformance):
 
 try:
     Suite().test_write_table_overwrites_then_reads_back()
-except AssertionError:
+except AssertionError as exc:
+    expected = "[{{'id': 999, 'label': 'wrong'}}] != [{{'id': 2, 'label': 'replaced'}}]"
+    if str(exc) != expected:
+        raise SystemExit(f"unexpected conformance failure: {{type(exc).__name__}}: {{exc}}")
     raise SystemExit(0)
 raise SystemExit("faulty connector passed the conformance check")
 """

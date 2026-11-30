@@ -39,6 +39,10 @@ def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
         )
 
     sink = raw.get("sink")
+    if sink is not None and not isinstance(sink, dict):
+        raise PublicationRefused(
+            "Connector publication requires 'sink' to be a mapping or null."
+        )
     if sink is not None and ("schema" in sink or "table" in sink):
         raise PublicationRefused(
             "The FQN passed to connector publication is authoritative; remove the "

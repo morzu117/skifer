@@ -187,3 +187,14 @@ def test_publish_refuses_before_calling_any_connector_method(yaml, mode, message
         publish(_parsed(yaml), connector, "analytics.orders", mode)
 
     assert connector.calls == []
+
+
+def test_publish_refuses_a_non_mapping_sink_before_calling_connector():
+    connector = MemoryConnector()
+    parsed = _parsed()
+    parsed.raw["sink"] = "delta"
+
+    with pytest.raises(PublicationRefused, match="'sink' to be a mapping or null"):
+        publish(parsed, connector, "analytics.orders", "overwrite")
+
+    assert connector.calls == []
