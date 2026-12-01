@@ -43,4 +43,4 @@ jobs:
         with:
           # Jeton d'API PyPI (portée : tous les projets) : un seul secret publie les
           # quatre distributions, sans trusted publisher par projet.
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          password: ${{ secrets.PRODAPITOKENPYPI }}
