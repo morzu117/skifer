@@ -99,11 +99,19 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           v="${{ steps.prep.outputs.version }}"
+          # Les quatre distributions, pas seulement `skifer` : en 4.2.0, `skifer` est arrivé
+          # pendant que `skifer-core` était refusé, et la release a été déclarée réussie.
+          missing="skifer skifer-core skifer-engine skifer-databricks"
           for i in $(seq 1 40); do
-            if curl -fsS "https://pypi.org/pypi/skifer/$v/json" >/dev/null; then
-              echo "skifer $v est sur PyPI."; exit 0
+            still=""
+            for p in $missing; do
+              curl -fsS "https://pypi.org/pypi/$p/$v/json" >/dev/null || still="$still $p"
+            done
+            missing="${still# }"
+            if [ -z "$missing" ]; then
+              echo "Les quatre distributions $v sont sur PyPI."; exit 0
             fi
             sleep 15
           done
-          echo "::error::skifer $v n'est pas apparu sur PyPI en 10 min. Voir le run 'Publish to PyPI' (relançable : gh workflow run publish-pypi.yml --ref v$v)."
+          echo "::error::Absentes de PyPI après 10 min : $missing ($v). Voir le run 'Publish to PyPI' (relançable : gh workflow run publish-pypi.yml --ref v$v)."
           exit 1
