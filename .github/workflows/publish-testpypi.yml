@@ -42,3 +42,6 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
+          # Jeton d'API TestPyPI (portée : tous les projets) : un seul secret publie les
+          # quatre distributions, sans trusted publisher par projet.
+          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
