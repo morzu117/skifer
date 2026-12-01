@@ -41,6 +41,9 @@ jobs:
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
+          # Un fichier déjà publié est ignoré au lieu de faire échouer le run : une release
+          # interrompue après une partie des wheels se termine en relançant ce workflow.
+          skip-existing: true
           # Jeton d'API PyPI (portée : tous les projets) : un seul secret publie les
           # quatre distributions, sans trusted publisher par projet.
           password: ${{ secrets.PRODAPITOKENPYPI }}
