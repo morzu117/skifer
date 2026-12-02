@@ -8,49 +8,274 @@ import re
 
 TARGETS = ("databricks", "duckdb", "snowflake", "fabric")
 
-FABRIC_ALLOWED_FUNCTIONS = frozenset({
-    "COUNT", "COUNT_BIG", "SUM", "MIN", "MAX", "AVG", "STDEV", "VAR",
-    "APPROX_COUNT_DISTINCT", "UPPER", "LOWER", "TRIM", "LEN", "SUBSTRING",
-    "ROUND", "ABS", "CEILING", "COALESCE", "CAST", "TRY_CAST", "CASE",
+# These names are deliberately strings: sqlglot is an optional dependency and must
+# remain lazily imported. This is the complete AST surface accepted on both sides of
+# the Fabric render. A valid T-SQL construct absent here is refused until reviewed.
+FABRIC_ALLOWED_NODE_CLASSES = frozenset({
+    "Abs", "Alias", "And", "Anonymous", "ApproxDistinct", "Avg", "Between",
+    "CTE", "Case", "Cast", "Ceil", "Coalesce", "Column", "Count", "DataType",
+    "DataTypeParam", "Distinct", "EQ", "Except", "Exists", "From", "GT", "GTE",
+    "Group", "Having", "Identifier", "If", "In", "Intersect", "Is", "Join",
+    "LT", "LTE", "Length", "Like", "Limit", "Literal", "Lower", "Max", "Min",
+    "NEQ", "Not", "Null", "Or", "Order", "Ordered", "Paren", "Round", "Select",
+    "Star", "Stddev", "Subquery", "Substring", "Sum", "Table", "TableAlias",
+    "Trim", "TryCast", "Union", "Upper", "Var", "Variance", "Where", "With",
 })
+
+# Source spellings are the scalar cast types emitted by compile_select after Spark
+# parsing. The rendered list is the closed T-SQL surface. Nested ARRAY/MAP/STRUCT are
+# intentionally absent. Semantic parity of LEN, integer AVG and integer division is a
+# Plan 48.2 capability concern; this guard only proves syntactic shape.
+FABRIC_ALLOWED_SOURCE_CAST_TYPES = frozenset({
+    "BIGINT", "BINARY", "BOOLEAN", "CHAR", "DATE", "DATETIME", "DECIMAL",
+    "DOUBLE", "FLOAT", "INT", "REAL", "SMALLINT", "TEXT", "TIMESTAMPNTZ",
+    "TIMESTAMPTZ", "TINYINT", "VARCHAR",
+})
+FABRIC_ALLOWED_CAST_TYPES = frozenset({
+    "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME2", "DECIMAL", "FLOAT",
+    "INT", "REAL", "SMALLINT", "TINYINT", "VARCHAR",
+})
+
+# Exact arities accepted from compile_select and QueryResolver. Refusing other valid
+# arities is intentional until they have an executed Fabric parity case.
+FABRIC_FUNCTION_ARITIES = {
+    "ABS": frozenset({1}),
+    "APPROX_COUNT_DISTINCT": frozenset({1}),
+    "AVG": frozenset({1}),
+    "CAST": frozenset({2}),
+    "CEILING": frozenset({1}),
+    "COALESCE": frozenset({2}),
+    "COUNT": frozenset({1}),
+    "COUNT_BIG": frozenset({1}),
+    "LEN": frozenset({1}),
+    "LOWER": frozenset({1}),
+    "MAX": frozenset({1}),
+    "MIN": frozenset({1}),
+    "ROUND": frozenset({2, 3}),
+    "STDEV": frozenset({1}),
+    "SUBSTRING": frozenset({3}),
+    "SUM": frozenset({1}),
+    "TRIM": frozenset({1}),
+    "TRY_CAST": frozenset({2}),
+    "UPPER": frozenset({1}),
+    "VAR": frozenset({1}),
+}
+
+_FABRIC_BOOLEAN_NODE_CLASSES = frozenset({
+    "And", "Between", "EQ", "Exists", "GT", "GTE", "In", "Is", "Like", "LT",
+    "LTE", "NEQ", "Not", "Or",
+})
+_ASCII_FUNCTION_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 class DialectError(ValueError):
     """SQL cannot be rendered for the requested target."""
 
 
+def _fabric_refuse(construction: str) -> None:
+    raise DialectError(
+        f"Construction {construction!r} is not allowed for target 'fabric'."
+    )
+
+
 def _fabric_function_name(node, exp) -> str | None:
     """Return the callable name emitted for Fabric, excluding SQL syntax nodes."""
-    if isinstance(node, (exp.And, exp.Or, exp.Exists)):
+    if isinstance(node, (exp.And, exp.Or, exp.Exists, exp.Case)):
         return None
     if isinstance(node, exp.If) and isinstance(node.parent, exp.Case):
         return None
     if isinstance(node, exp.Anonymous):
-        return node.name.upper()
+        name = node.name
+        if not name.isascii() or _ASCII_FUNCTION_NAME.fullmatch(name) is None:
+            _fabric_refuse("non-ASCII function name")
+        return name.upper()
     if isinstance(node, exp.Count):
         return "COUNT_BIG" if node.args.get("big_int") else "COUNT"
     if isinstance(node, exp.ApproxDistinct):
         return "APPROX_COUNT_DISTINCT"
+    if isinstance(node, exp.Variance):
+        return "VAR"
     if isinstance(node, exp.Stddev):
         return "STDEV"
     if isinstance(node, exp.Length):
         return "LEN"
     if isinstance(node, exp.Ceil):
         return "CEILING"
+    if type(node).__name__ in {"StrToDate", "TsOrDsToDate"}:
+        # This is the callable name Fabric's generator would emit; name it in
+        # the refusal even when the source-side Spark node has a different name.
+        return "STR_TO_TIME"
     return node.sql_name().upper()
 
 
-def _guard_fabric_rendered(statement, exp) -> None:
-    """Refuse target SQL outside Skifer's closed, known-safe Fabric surface."""
-    for function in statement.find_all(exp.Func):
-        name = _fabric_function_name(function, exp)
-        if name is not None and name not in FABRIC_ALLOWED_FUNCTIONS:
-            raise DialectError(f"Function {name!r} is not allowed for target 'fabric'.")
-    if statement.find(exp.Bracket) is not None:
-        raise DialectError("Construction 'array index' is not allowed for target 'fabric'.")
+def _fabric_guard_query_root(statement, exp) -> None:
+    """Require a SELECT or a set operation whose leaves are SELECT queries."""
+    set_operations = (exp.Union, exp.Intersect, exp.Except)
+
+    def is_query(node) -> bool:
+        while isinstance(node, (exp.Subquery, exp.Paren)):
+            node = node.this
+        if isinstance(node, exp.Select):
+            return True
+        return isinstance(node, set_operations) and is_query(node.this) and is_query(
+            node.expression
+        )
+
+    if not is_query(statement):
+        _fabric_refuse(type(statement).__name__)
+
+
+def _fabric_has_extra_correction_arguments(node) -> bool:
+    return any(
+        key != "this" and value is not None
+        for key, value in node.args.items()
+    )
+
+
+def _fabric_is_unsigned_integer_param(param, exp) -> bool:
+    value = param.this if isinstance(param, exp.DataTypeParam) else None
+    return (
+        isinstance(value, exp.Literal)
+        and not value.is_string
+        and str(value.this).isascii()
+        and str(value.this).isdigit()
+    )
+
+
+def _guard_fabric_cast_type(data_type, exp, *, rendered: bool) -> None:
+    name = data_type.this.name
+    # Fabric's parser models LEN(x) as Length(Cast(x, TEXT)); that cast is not
+    # present in the rendered SQL and is not part of the admitted CAST surface.
+    if (
+        rendered
+        and name == "TEXT"
+        and isinstance(data_type.parent, exp.Cast)
+        and isinstance(data_type.parent.parent, exp.Length)
+    ):
+        return
+    allowed = FABRIC_ALLOWED_CAST_TYPES if rendered else FABRIC_ALLOWED_SOURCE_CAST_TYPES
+    if data_type.args.get("nested") or name not in allowed:
+        _fabric_refuse(f"data type {name}")
+
+    params = list(data_type.expressions)
+    if not rendered:
+        if name == "DECIMAL":
+            valid = len(params) in (0, 1, 2) and all(
+                _fabric_is_unsigned_integer_param(item, exp) for item in params
+            )
+            if valid and params:
+                precision = int(params[0].this.this)
+                scale = int(params[1].this.this) if len(params) == 2 else 0
+                valid = 1 <= precision <= 38 and 0 <= scale <= precision
+        else:
+            valid = not params
+        if not valid:
+            _fabric_refuse(f"{name} cast parameters")
+        return
+
+    if name in {"VARCHAR", "CHAR"}:
+        valid = len(params) == 1
+        if valid and isinstance(params[0], exp.DataTypeParam):
+            value = params[0].this
+            if isinstance(value, exp.Var):
+                valid = name == "VARCHAR" and value.this == "MAX"
+            else:
+                valid = _fabric_is_unsigned_integer_param(params[0], exp)
+                if valid:
+                    valid = 1 <= int(value.this) <= 8000
+        else:
+            valid = False
+    elif name == "DECIMAL":
+        valid = len(params) in (0, 1, 2) and all(
+            _fabric_is_unsigned_integer_param(item, exp) for item in params
+        )
+        if valid and params:
+            precision = int(params[0].this.this)
+            scale = int(params[1].this.this) if len(params) == 2 else 0
+            valid = 1 <= precision <= 38 and 0 <= scale <= precision
+    elif name == "DATETIME2":
+        valid = len(params) == 1 and _fabric_is_unsigned_integer_param(params[0], exp)
+        if valid:
+            valid = 0 <= int(params[0].this.this) <= 7
+    else:
+        valid = not params
+    if not valid:
+        _fabric_refuse(f"{name} cast parameters")
+
+
+def _fabric_predicate_is_in_value_position(node, exp) -> bool:
+    current = node
+    while current.parent is not None and (
+        type(current.parent).__name__ in _FABRIC_BOOLEAN_NODE_CLASSES
+        or isinstance(current.parent, exp.Paren)
+    ):
+        current = current.parent
+    parent = current.parent
+    if isinstance(parent, (exp.Where, exp.Having)) and current.arg_key == "this":
+        return False
+    if isinstance(parent, exp.Join) and current.arg_key == "on":
+        return False
+    if isinstance(parent, exp.If) and current.arg_key == "this":
+        return False
+    return True
+
+
+def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
+    """Refuse every AST shape outside Skifer's reviewed Fabric surface."""
+    _fabric_guard_query_root(statement, exp)
+
+    for with_node in statement.find_all(exp.With):
+        if with_node.parent is not statement:
+            _fabric_refuse("nested WITH")
     for join in statement.find_all(exp.Join):
+        if join.args.get("method") == "NATURAL":
+            _fabric_refuse("NATURAL JOIN")
         if join.args.get("using"):
-            raise DialectError("Construction 'USING' is not allowed for target 'fabric'.")
+            _fabric_refuse("USING")
+    if statement.find(exp.Lambda) is not None:
+        _fabric_refuse("lambda")
+    for function in statement.find_all(exp.Func):
+        if isinstance(function, (exp.ApproxDistinct, exp.Variance)) and (
+            _fabric_has_extra_correction_arguments(function)
+        ):
+            name = _fabric_function_name(function, exp)
+            raise DialectError(
+                f"Function {name!r} with extra arguments is not allowed for target "
+                "'fabric'."
+            )
+        name = _fabric_function_name(function, exp)
+        if name is None:
+            continue
+        arities = FABRIC_FUNCTION_ARITIES.get(name)
+        if arities is None:
+            raise DialectError(f"Function {name!r} is not allowed for target 'fabric'.")
+        arity = sum(1 for _ in function.iter_expressions())
+        if arity not in arities:
+            raise DialectError(
+                f"Function {name!r} has an unsupported arity for target 'fabric'."
+            )
+    if statement.find(exp.Bracket) is not None:
+        _fabric_refuse("array index")
+    if statement.find(exp.Interval) is not None:
+        _fabric_refuse("INTERVAL")
+    if statement.find(exp.ILike) is not None:
+        _fabric_refuse("ILIKE")
+    for star in statement.find_all(exp.Star):
+        if any(star.args.get(key) for key in ("except_", "replace", "rename", "ilike")):
+            _fabric_refuse("star EXCEPT/REPLACE")
+    for group in statement.find_all(exp.Group):
+        if group.args.get("all"):
+            _fabric_refuse("GROUP BY ALL")
+    for node in statement.walk():
+        if (
+            type(node).__name__ in _FABRIC_BOOLEAN_NODE_CLASSES
+            and _fabric_predicate_is_in_value_position(node, exp)
+        ):
+            _fabric_refuse("predicate in value position")
+
+    for data_type in statement.find_all(exp.DataType):
+        _guard_fabric_cast_type(data_type, exp, rendered=rendered)
+
     for select in statement.find_all(exp.Select):
         having = select.args.get("having")
         if having is None:
@@ -62,6 +287,7 @@ def _guard_fabric_rendered(statement, exp) -> None:
         }
         if any(
             column.find_ancestor(exp.Select) is select
+            and not column.table
             and column.name.casefold() in aliases
             for column in having.find_all(exp.Column)
         ):
@@ -69,12 +295,19 @@ def _guard_fabric_rendered(statement, exp) -> None:
                 "HAVING cannot reference a SELECT alias for target 'fabric'."
             )
 
+    for node in statement.walk():
+        name = type(node).__name__
+        if name not in FABRIC_ALLOWED_NODE_CLASSES:
+            _fabric_refuse(name)
+
 
 def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
     """Render Spark SQL to Fabric after the two name-only AST corrections."""
     statements = sqlglot.parse(source, read="spark")
     if len(statements) != 1 or statements[0] is None:
-        raise DialectError("SQL must render to exactly one statement.")
+        raise DialectError("SQL must render to exactly one statement for 'fabric'.")
+    statement = statements[0]
+    _guard_fabric_rendered(statement, exp, rendered=False)
 
     def correct_function_name(node):
         if isinstance(node, exp.Variance):
@@ -85,14 +318,14 @@ def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
             )
         return node
 
-    corrected = statements[0].transform(correct_function_name)
+    corrected = statement.transform(correct_function_name)
     rendered = corrected.sql(
-        dialect="fabric", unsupported_level=error_level.RAISE
+        dialect="fabric", unsupported_level=error_level.RAISE, identify=True
     )
-    if corrected.find(exp.Bracket) is not None:
-        _guard_fabric_rendered(corrected, exp)
-    rendered_statement = sqlglot.parse_one(rendered, read="fabric")
-    _guard_fabric_rendered(rendered_statement, exp)
+    rendered_statements = sqlglot.parse(rendered, read="fabric")
+    if len(rendered_statements) != 1 or rendered_statements[0] is None:
+        raise DialectError("SQL must render to exactly one statement for 'fabric'.")
+    _guard_fabric_rendered(rendered_statements[0], exp, rendered=True)
     return rendered
 
 
@@ -122,8 +355,9 @@ def render(sql: str, target: str) -> str:
     if target == "fabric":
         try:
             return _render_fabric(source, sqlglot, exp, ErrorLevel)
-        except SqlglotError as exc:
-            raise DialectError("SQL cannot be rendered for 'fabric'.") from exc
+        except SqlglotError:
+            pass
+        raise DialectError("SQL cannot be rendered for 'fabric'.") from None
     try:
         statements = sqlglot.transpile(
             source, read="spark", write=target, unsupported_level=ErrorLevel.RAISE,

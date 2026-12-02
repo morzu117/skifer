@@ -9,13 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
-- **Plan 48.1 — Fabric is a guarded T-SQL render target.** The new `fabric`
-  target applies a closed post-render function allowlist, name-only AST
-  corrections for `VAR` and `APPROX_COUNT_DISTINCT`, and named refusals for
-  unsupported functions, array indexing, `USING`, `FIRST`/`LAST`, and SELECT
-  aliases in `HAVING`. Its provisional capability-matrix column is entirely
-  conditional pending Warehouse parity in 48.2; no Fabric capability is
-  `Supported`.
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the
   development dependency supports the tested `>=1.5.6,<3` range.
@@ -181,6 +174,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 48.1 — Fabric is a guarded T-SQL render target.** The new `fabric`
+  target quotes every identifier with T-SQL brackets and applies closed guards to
+  both the parsed source tree and the rendered tree: query roots, node classes,
+  scalar cast types and function arities must all be explicitly admitted. Name-only
+  AST corrections render `VAR` and `APPROX_COUNT_DISTINCT`; DDL/DML, unsupported
+  functions and types, non-T-SQL constructs, projected predicates, and SELECT aliases
+  in `HAVING` are refused by name. Its provisional capability-matrix column is
+  entirely conditional pending Warehouse parity in 48.2; no Fabric capability is
+  `Supported`.
 - **Plan 47.17 — Spark and Databricks implement the shared connector contract.**
   `SparkConnector` adapts an existing `SparkBackend` to the four narrow connector
   protocols, including bounded row dictionaries, literal FQN resolution, analyzed

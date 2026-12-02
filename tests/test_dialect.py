@@ -5,7 +5,7 @@ import sys
 import pytest
 import sqlglot
 
-from skifer.core.dialect import DialectError, render
+from skifer.core.dialect import FABRIC_ALLOWED_CAST_TYPES, DialectError, render
 
 
 SQL = """SELECT `o`.`country` AS `country`,
@@ -225,11 +225,70 @@ def test_fabric_two_statements_are_refused():
         render("SELECT 1; SELECT 2", "fabric")
 
 
+def test_fabric_rendered_output_must_also_be_exactly_one_statement(monkeypatch):
+    original_parse = sqlglot.parse
+
+    def parse_with_injected_second_statement(sql, *args, **kwargs):
+        statements = original_parse(sql, *args, **kwargs)
+        if kwargs.get("read") == "fabric":
+            statements.extend(original_parse("SELECT 2", read="fabric"))
+        return statements
+
+    monkeypatch.setattr(sqlglot, "parse", parse_with_injected_second_statement)
+    with pytest.raises(DialectError, match="exactly one statement"):
+        render("SELECT 1", "fabric")
+
+
 def test_fabric_name_only_function_corrections():
     assert render(
         "SELECT VARIANCE(`x`) AS `v`, APPROX_COUNT_DISTINCT(`x`) AS `n` FROM `t`",
         "fabric",
     ) == "SELECT VAR([x]) AS [v], APPROX_COUNT_DISTINCT([x]) AS [n] FROM [t]"
+
+
+def test_fabric_name_correction_refuses_extra_arguments_without_losing_them():
+    with pytest.raises(DialectError, match="APPROX_COUNT_DISTINCT") as raised:
+        render("SELECT approx_count_distinct(x, 0.01) FROM t", "fabric")
+    assert "0.01" not in str(raised.value)
+    assert "extra arguments" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("sql", "construction"),
+    [
+        ("OPTIMIZE private_table", "Command"),
+        ("VACUUM private_table", "Command"),
+        ("INSERT INTO private_table SELECT 1", "Insert"),
+        ("DROP TABLE private_table", "Drop"),
+    ],
+)
+def test_fabric_root_must_be_a_query(sql, construction):
+    with pytest.raises(DialectError, match=construction) as raised:
+        render(sql, "fabric")
+    assert "private_table" not in str(raised.value)
+    assert "'fabric'" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT a FROM t", "SELECT [a] FROM [t]"),
+        (
+            "SELECT a FROM t UNION ALL SELECT a FROM u",
+            "SELECT [a] FROM [t] UNION ALL SELECT [a] FROM [u]",
+        ),
+        (
+            "SELECT a FROM t INTERSECT SELECT a FROM u",
+            "SELECT [a] FROM [t] INTERSECT SELECT [a] FROM [u]",
+        ),
+        (
+            "SELECT a FROM t EXCEPT SELECT a FROM u",
+            "SELECT [a] FROM [t] EXCEPT SELECT [a] FROM [u]",
+        ),
+    ],
+)
+def test_fabric_query_roots_are_accepted(sql, expected):
+    assert render(sql, "fabric") == expected
 
 
 @pytest.mark.parametrize(
@@ -255,6 +314,97 @@ def test_fabric_closed_guard_refuses_using():
         render("SELECT * FROM `left` JOIN `right` USING (`id`)", "fabric")
 
 
+def test_fabric_closed_guard_refuses_natural_join():
+    with pytest.raises(DialectError, match="NATURAL JOIN"):
+        render("SELECT a FROM t NATURAL JOIN u", "fabric")
+
+
+@pytest.mark.parametrize("type_sql", ["ARRAY<INT>", "MAP<STRING,INT>", "STRUCT<x:INT>"])
+def test_fabric_closed_guard_refuses_nested_cast_types(type_sql):
+    with pytest.raises(DialectError, match=r"data type (ARRAY|MAP|STRUCT)"):
+        render(f"SELECT CAST(a AS {type_sql}) FROM t", "fabric")
+
+
+@pytest.mark.parametrize(
+    ("source_type", "target_type"),
+    [
+        ("STRING", "VARCHAR"),
+        ("VARCHAR(12)", "VARCHAR"),
+        ("INT", "INT"),
+        ("BIGINT", "BIGINT"),
+        ("SMALLINT", "SMALLINT"),
+        ("TINYINT", "SMALLINT"),
+        ("DOUBLE", "FLOAT"),
+        ("REAL", "FLOAT"),
+        ("DECIMAL(10,2)", "DECIMAL"),
+        ("BOOLEAN", "BIT"),
+        ("DATE", "DATE"),
+        ("TIMESTAMP", "DATETIME2"),
+        ("BINARY", "BINARY"),
+    ],
+)
+def test_fabric_closed_guard_accepts_compiler_scalar_cast_types(
+    source_type, target_type
+):
+    rendered = render(f"SELECT CAST(a AS {source_type}) FROM t", "fabric")
+    data_type = sqlglot.parse_one(rendered, read="fabric").find(sqlglot.exp.DataType)
+    assert data_type.this.name == target_type
+    assert target_type in FABRIC_ALLOWED_CAST_TYPES
+
+
+def test_fabric_closed_guard_refuses_invalid_decimal_bounds_without_value():
+    with pytest.raises(DialectError, match="DECIMAL cast parameters") as raised:
+        render("SELECT CAST(a AS DECIMAL(99, 2)) FROM private_table", "fabric")
+    assert "99" not in str(raised.value)
+    assert "private_table" not in str(raised.value)
+
+
+def test_fabric_closed_guard_refuses_interval():
+    with pytest.raises(DialectError, match="INTERVAL"):
+        render("SELECT d + INTERVAL 1 DAY FROM t", "fabric")
+
+
+def test_fabric_closed_guard_refuses_ilike():
+    with pytest.raises(DialectError, match="ILIKE"):
+        render("SELECT a FROM t WHERE a ILIKE 'x%'", "fabric")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a > 1 AS flag FROM t",
+        "SELECT CASE WHEN a > 1 THEN b > 2 ELSE c END FROM t",
+        "SELECT CASE WHEN a > 1 THEN b ELSE c > 2 END FROM t",
+        "SELECT COALESCE(a > 1, 0) FROM t",
+    ],
+)
+def test_fabric_closed_guard_refuses_predicates_in_value_positions(sql):
+    with pytest.raises(DialectError, match="predicate in value position"):
+        render(sql, "fabric")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * EXCEPT (a) FROM t",
+        "SELECT * REPLACE (a + 1 AS a) FROM t",
+    ],
+)
+def test_fabric_closed_guard_refuses_star_modifiers(sql):
+    with pytest.raises(DialectError, match="star EXCEPT/REPLACE"):
+        render(sql, "fabric")
+
+
+def test_fabric_closed_guard_refuses_group_by_all():
+    with pytest.raises(DialectError, match="GROUP BY ALL"):
+        render("SELECT a, COUNT(*) FROM t GROUP BY ALL", "fabric")
+
+
+def test_fabric_closed_guard_refuses_lambda():
+    with pytest.raises(DialectError, match="lambda"):
+        render("SELECT TRANSFORM(a, x -> x + 1) FROM t", "fabric")
+
+
 @pytest.mark.parametrize("function_name", ["FIRST", "LAST"])
 def test_fabric_closed_guard_refuses_first_and_last(function_name):
     with pytest.raises(DialectError, match=function_name):
@@ -276,6 +426,58 @@ def test_fabric_closed_guard_accepts_having_aggregate_expression():
     ) == "SELECT COUNT_BIG([x]) AS [n] FROM [t] HAVING COUNT_BIG([x]) > 1"
 
 
+def test_fabric_closed_guard_accepts_qualified_column_in_having():
+    assert render(
+        "SELECT o.country AS country, COUNT(*) AS n FROM t AS o "
+        "GROUP BY o.country HAVING o.country = 'FR'",
+        "fabric",
+    ) == (
+        "SELECT [o].[country] AS [country], COUNT_BIG(*) AS [n] FROM [t] AS [o] "
+        "GROUP BY [o].[country] HAVING [o].[country] = 'FR'"
+    )
+
+
+def test_fabric_closed_guard_refuses_having_alias_in_subquery():
+    with pytest.raises(DialectError, match="HAVING"):
+        render(
+            "SELECT * FROM (SELECT o.country AS country, COUNT(*) AS n FROM t AS o "
+            "GROUP BY o.country HAVING n > 1) AS grouped",
+            "fabric",
+        )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ROUND(a) FROM t",
+        "SELECT SUBSTRING(a, 2) FROM t",
+    ],
+)
+def test_fabric_closed_guard_refuses_invalid_function_arity(sql):
+    with pytest.raises(DialectError, match="unsupported arity"):
+        render(sql, "fabric")
+
+
+def test_fabric_closed_guard_accepts_documented_round_arities():
+    assert render("SELECT ROUND(a, 2), ROUND(a, 2, 1) FROM t", "fabric") == (
+        "SELECT ROUND([a], 2), ROUND([a], 2, 1) FROM [t]"
+    )
+
+
+def test_fabric_function_names_are_ascii_strict():
+    with pytest.raises(DialectError, match="non-ASCII function name"):
+        render("SELECT ı(a) FROM t", "fabric")
+
+
+def test_fabric_parse_error_has_no_sqlglot_exception_chain():
+    with pytest.raises(DialectError) as raised:
+        render("SELECT private_value FROM WHERE", "fabric")
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert raised.value.__suppress_context__ is True
+    assert "private_value" not in str(raised.value)
+
+
 def test_fabric_closed_guard_error_does_not_copy_literal():
     with pytest.raises(DialectError) as raised:
         render("SELECT MYSTERY('private-filter-value')", "fabric")
@@ -287,6 +489,12 @@ def test_fabric_closed_guard_error_does_not_copy_literal():
 def test_fabric_closed_guard_accepts_known_function():
     assert render("SELECT UPPER(`name`) FROM `t`", "fabric") == (
         "SELECT UPPER([name]) FROM [t]"
+    )
+
+
+def test_fabric_identifies_reserved_aliases():
+    assert render("SELECT a AS order, b AS key FROM t", "fabric") == (
+        "SELECT [a] AS [order], [b] AS [key] FROM [t]"
     )
 
 
@@ -319,10 +527,11 @@ def test_fabric_semantic_single_model_exact_sql():
         date_to="2026-12-31",
     )
     assert QueryResolver(dialect="fabric").resolve(query, model, "main").full_sql == (
-        "SELECT region AS region, SUM(amount) AS revenue, COUNT_BIG(DISTINCT order_id) "
-        "AS orders, AVG(amount) AS average FROM [main].[gold].[orders] WHERE region = "
-        "'EMEA' AND product IN ('A', 'B') AND order_date >= '2026-01-01' AND "
-        "order_date <= '2026-12-31' GROUP BY region"
+        "SELECT [region] AS [region], SUM([amount]) AS [revenue], "
+        "COUNT_BIG(DISTINCT [order_id]) AS [orders], AVG([amount]) AS [average] "
+        "FROM [main].[gold].[orders] WHERE [region] = 'EMEA' AND [product] IN "
+        "('A', 'B') AND [order_date] >= '2026-01-01' AND [order_date] <= "
+        "'2026-12-31' GROUP BY [region]"
     )
 
 
@@ -395,8 +604,8 @@ def test_fabric_semantic_multi_model_exact_sql():
         SemanticPlanner(Semantic()), dialect="fabric"
     ).resolve(query, models["orders"], "main")
     assert result.full_sql == (
-        "SELECT m1.[segment] AS segment, SUM(m0.[amount]) AS revenue FROM "
-        "[main].[gold].[orders] AS m0 LEFT JOIN [main].[gold].[customers] AS m1 "
-        "ON m0.[customer_id] = m1.[id] AND m0.[customer_tenant] = m1.[tenant] "
-        "GROUP BY m1.[segment]"
+        "SELECT [m1].[segment] AS [segment], SUM([m0].[amount]) AS [revenue] FROM "
+        "[main].[gold].[orders] AS [m0] LEFT JOIN [main].[gold].[customers] AS [m1] "
+        "ON [m0].[customer_id] = [m1].[id] AND [m0].[customer_tenant] = "
+        "[m1].[tenant] GROUP BY [m1].[segment]"
     )
