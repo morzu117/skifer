@@ -385,6 +385,34 @@ class ConnectorConformance:
             )
             _check_equal(self._two_column_rows(connector, target), [])
 
+    def test_failed_overwrite_preserves_existing_table(self):
+        with self._connector() as connector:
+            if "overwrite" not in connector.capabilities.writes:
+                return
+            target = self._relation_name("failed_overwrite_target")
+            missing = self._relation_name("failed_overwrite_missing")
+            self._make_two_column_table(connector, target)
+            rows_before = self._two_column_rows(connector, target)
+            columns_before = [
+                (column.name, column.type) for column in connector.columns(target)
+            ]
+
+            self._assert_raises(
+                Exception,
+                connector.write_table,
+                target,
+                f"SELECT * FROM {connector.resolve_fqn(missing)}",
+                "overwrite",
+            )
+
+            _check(connector.table_exists(target) is True)
+            _check_equal(self._two_column_rows(connector, target), rows_before)
+            _check_equal(
+                [(column.name, column.type) for column in connector.columns(target)],
+                columns_before,
+            )
+            _check(connector.table_exists(missing) is False)
+
     def test_write_table_appends_to_an_existing_table(self):
         with self._connector() as connector:
             if "append" not in connector.capabilities.writes:
@@ -585,25 +613,66 @@ class ConnectorConformance:
                     self._assert_undeclared_write_refused(connector, "overwrite")
                     return
                 marker = self._relation_name("read_only_transaction_marker")
-                target = self._relation_name("read_only_transaction_target")
+                absent = self._relation_name("read_only_transaction_absent")
+                existing = self._relation_name("read_only_transaction_existing")
                 marker_fqn = connector.resolve_fqn(marker)
                 self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
+                self._make_two_column_table(connector, existing)
+                rows_before = self._two_column_rows(connector, existing)
+                columns_before = [
+                    (column.name, column.type)
+                    for column in connector.columns(existing)
+                ]
                 self._execute(connector, self.caller_begin_sql)
                 try:
                     self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                     self._assert_raises(
                         ValueError,
                         connector.write_table,
-                        target,
+                        absent,
                         "SELECT 1 AS id",
                         "overwrite",
+                    )
+                    _check(connector.table_exists(absent) is False)
+                    _check_equal(
+                        self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
+                        [{"id": 1}],
+                    )
+                    self._assert_raises(
+                        ValueError,
+                        connector.write_table,
+                        existing,
+                        "SELECT 2 AS id, 'changed' AS label",
+                        "overwrite",
+                    )
+                    _check(connector.table_exists(existing) is True)
+                    _check_equal(self._two_column_rows(connector, existing), rows_before)
+                    _check_equal(
+                        [
+                            (column.name, column.type)
+                            for column in connector.columns(existing)
+                        ],
+                        columns_before,
+                    )
+                    _check_equal(
+                        self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
+                        [{"id": 1}],
                     )
                     self._execute(connector, self.caller_rollback_sql)
                     _check_equal(
                         self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
                         [],
                     )
-                    _check(connector.table_exists(target) is False)
+                    _check(connector.table_exists(absent) is False)
+                    _check(connector.table_exists(existing) is True)
+                    _check_equal(self._two_column_rows(connector, existing), rows_before)
+                    _check_equal(
+                        [
+                            (column.name, column.type)
+                            for column in connector.columns(existing)
+                        ],
+                        columns_before,
+                    )
                 finally:
                     try:
                         self._execute(connector, self.caller_rollback_sql)
@@ -628,43 +697,72 @@ class ConnectorConformance:
                 return
 
             marker = self._relation_name("transaction_marker")
-            target = self._relation_name("transaction_target")
+            absent = self._relation_name("transaction_absent")
+            existing = self._relation_name("transaction_existing")
             marker_fqn = connector.resolve_fqn(marker)
             self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
-            before = None
-            if mode == "append":
-                self._make_two_column_table(connector, target)
-                before = self._two_column_rows(connector, target)
+            self._make_two_column_table(connector, existing)
+            rows_before = self._two_column_rows(connector, existing)
+            columns_before = [
+                (column.name, column.type) for column in connector.columns(existing)
+            ]
             self._execute(connector, self.caller_begin_sql)
             try:
                 self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                 if self.joins_caller_transaction:
                     connector.write_table(
-                        target,
-                        "SELECT 2 AS id, 'second' AS label"
-                        if mode == "append"
-                        else "SELECT 1 AS id",
+                        existing if mode == "append" else absent,
+                        "SELECT 2 AS id, 'second' AS label",
                         mode,
                     )
                 else:
                     self._assert_raises(
                         ValueError,
                         connector.write_table,
-                        target,
-                        "SELECT 2 AS id, 'second' AS label"
-                        if mode == "append"
-                        else "SELECT 1 AS id",
+                        absent,
+                        "SELECT 2 AS id, 'changed' AS label",
                         mode,
+                    )
+                    _check(connector.table_exists(absent) is False)
+                    _check_equal(
+                        self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
+                        [{"id": 1}],
+                    )
+                    self._assert_raises(
+                        ValueError,
+                        connector.write_table,
+                        existing,
+                        "SELECT 2 AS id, 'changed' AS label",
+                        mode,
+                    )
+                    _check(connector.table_exists(existing) is True)
+                    _check_equal(self._two_column_rows(connector, existing), rows_before)
+                    _check_equal(
+                        [
+                            (column.name, column.type)
+                            for column in connector.columns(existing)
+                        ],
+                        columns_before,
+                    )
+                    _check_equal(
+                        self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
+                        [{"id": 1}],
                     )
                 self._execute(connector, self.caller_rollback_sql)
                 _check(connector.table_exists(marker) is True)
                 _check_equal(
                     self._read_rows(connector, f"SELECT id FROM {marker_fqn}"), []
                 )
-                if before is None:
-                    _check(connector.table_exists(target) is False)
-                else:
-                    _check_equal(self._two_column_rows(connector, target), before)
+                _check(connector.table_exists(absent) is False)
+                _check(connector.table_exists(existing) is True)
+                _check_equal(self._two_column_rows(connector, existing), rows_before)
+                _check_equal(
+                    [
+                        (column.name, column.type)
+                        for column in connector.columns(existing)
+                    ],
+                    columns_before,
+                )
             finally:
                 try:
                     self._execute(connector, self.caller_rollback_sql)

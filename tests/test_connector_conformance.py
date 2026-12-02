@@ -409,6 +409,21 @@ def test_conformance_detects_overwrite_that_ignores_an_empty_result():
     )
 
 
+class DropsThenFailsOverwriteConnector(DuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "overwrite" and "failed_overwrite_missing" in select_sql:
+            self.connection.execute(f"DROP TABLE {_quote_relation(self, fqn)}")
+            raise ValueError("overwrite failed after dropping the target")
+        return super().write_table(fqn, select_sql, mode)
+
+
+def test_conformance_detects_failed_overwrite_that_drops_the_target():
+    _assert_detected(
+        "test_failed_overwrite_preserves_existing_table",
+        DropsThenFailsOverwriteConnector,
+    )
+
+
 class IgnoredAppendConnector(DuckDBConnector):
     def write_table(self, fqn, select_sql, mode):
         if mode == "append":
@@ -509,6 +524,13 @@ def test_conformance_detects_write_despite_read_only_declaration():
 
 def test_conformance_detects_read_only_refusal_after_target_creation():
     _assert_read_only_refusal_detected(CreatesThenRefusesReadOnlyConnector)
+
+
+def test_conformance_detects_read_only_transaction_refusal_after_target_creation():
+    _assert_read_only_refusal_detected(
+        CreatesThenRefusesReadOnlyConnector,
+        "test_publication_obeys_caller_transaction_declaration",
+    )
 
 
 def test_conformance_detects_read_only_refusal_after_target_mutation():
@@ -747,8 +769,9 @@ class CommittingConnector(DuckDBConnector):
 
     def write_table(self, fqn, select_sql, mode):
         result = super().write_table(fqn, select_sql, mode)
-        self.connection.execute("COMMIT")
-        self.committed = True
+        if "transaction_absent" in fqn:
+            self.connection.execute("COMMIT")
+            self.committed = True
         return result
 
     def execute_sql_with_metadata(self, sql):
@@ -761,14 +784,40 @@ class CommittingThenRefusingConnector(DuckDBConnector):
     committed = False
 
     def write_table(self, fqn, select_sql, mode):
-        self.connection.execute("COMMIT")
-        self.committed = True
-        raise ValueError("publication refused after committing the caller transaction")
+        if "transaction_absent" in fqn:
+            self.connection.execute("COMMIT")
+            self.committed = True
+            raise ValueError("publication refused after committing the caller transaction")
+        return super().write_table(fqn, select_sql, mode)
 
     def execute_sql_with_metadata(self, sql):
         if self.committed and sql == "ROLLBACK":
             return ExecutionResult(dataframe=None)
         return super().execute_sql_with_metadata(sql)
+
+
+class CreatesThenRefusesCallerTransactionConnector(DuckDBConnector):
+    in_caller_transaction = False
+
+    def execute_sql_with_metadata(self, sql):
+        if sql == "BEGIN":
+            result = super().execute_sql_with_metadata(sql)
+            self.in_caller_transaction = True
+            return result
+        if sql == "ROLLBACK":
+            try:
+                return super().execute_sql_with_metadata(sql)
+            finally:
+                self.in_caller_transaction = False
+        return super().execute_sql_with_metadata(sql)
+
+    def write_table(self, fqn, select_sql, mode):
+        if self.in_caller_transaction:
+            self.connection.execute(
+                f"CREATE OR REPLACE TABLE {_quote_relation(self, fqn)} AS {select_sql}"
+            )
+            raise ValueError("publication refused after creating the target")
+        return super().write_table(fqn, select_sql, mode)
 
 
 class NonAtomicTransactionlessConnector(DuckDBConnector):
@@ -795,6 +844,14 @@ def test_conformance_detects_commit_before_declared_transaction_refusal():
     _assert_detected(
         "test_publication_obeys_caller_transaction_declaration",
         CommittingThenRefusingConnector,
+        joins_caller_transaction=False,
+    )
+
+
+def test_conformance_detects_uncommitted_mutation_before_transaction_refusal():
+    _assert_detected(
+        "test_publication_obeys_caller_transaction_declaration",
+        CreatesThenRefusesCallerTransactionConnector,
         joins_caller_transaction=False,
     )
 
