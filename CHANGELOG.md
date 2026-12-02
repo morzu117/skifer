@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plan 48.2 — Fabric capabilities now carry motivated T-SQL boundaries.** The
   Fabric column explicitly refuses non-portable raw Spark SQL, split, date parsing,
   first/last aggregates, and Spark backslash LIKE semantics; it records reviewed
-  conditions for casts, text and numeric semantics, approximate distinct counts,
-  LIKE patterns, substrings, and every join shape, while promoting no capability to
-  `Supported` before execution on a Fabric Warehouse.
+  conditions for casts, trailing-space comparisons and distinct counts, integer
+  aggregate overflow, text and numeric semantics, approximate distinct counts,
+  LIKE patterns, substrings, and every join shape. The 24-case probe now confronts
+  the capability report with compilation, and direct render-guard tests cover six
+  `to_date` forms and indexed splits. No capability is promoted to `Supported`
+  before execution on a Fabric Warehouse; HAVING over a measure alias remains an
+  explicitly tested guard-only refusal pending a rewrite-or-refuse decision.
 
 ### Changed
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every

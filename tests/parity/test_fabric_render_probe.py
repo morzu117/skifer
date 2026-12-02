@@ -12,11 +12,10 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
+from skifer.core.dialect import DialectError, render
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import parse_schema
-from skifer.core.capability_matrix import Refused
 from skifer.core.sql_compiler import SqlCompilationError, compile_select
-from skifer.core.sql_compiler import capability_report
 from tests.parity.test_three_way_parity import CASES
 
 
@@ -208,29 +207,25 @@ def test_fabric_probe_classification_and_goldens_are_exhaustive():
     }
 
 
-def test_fabric_capability_report_explains_all_24_probe_cases():
-    matrix_refusals = {
-        "split_literal": {"op:split"},
-        "date_formats": {"op:to_date"},
-        "functional_dependency_first_last": {"agg:first", "agg:last"},
-    }
-    reports = {}
-    for case in CASES:
-        parsed = parse_to_ir(parse_schema(case.yaml))
-        report = capability_report(parsed, "fabric")
-        reports[case.id] = report
-        refused = {
-            key: status for key, status in report.items() if isinstance(status, Refused)
-        }
-        if case.id in matrix_refusals:
-            assert set(refused) == matrix_refusals[case.id]
-            assert all(status.reason for status in refused.values())
-        elif case.id == "aggregates_having":
-            assert refused == {}
-            with pytest.raises(SqlCompilationError, match=r"\bHAVING\b"):
-                compile_select(parsed, dialect="fabric")
-        else:
-            assert refused == {}
+@pytest.mark.parametrize(
+    "date_format",
+    [
+        "yyyy-MM-dd",
+        "dd/MM/yyyy",
+        "yyyyMMdd",
+        "MM-dd-yyyy",
+        "yyyy-MM-dd HH:mm:ss",
+        None,
+    ],
+    ids=lambda value: value or "no_format",
+)
+def test_fabric_render_guard_alone_refuses_to_date(date_format):
+    arguments = "x" if date_format is None else f"x, '{date_format}'"
+    with pytest.raises(DialectError, match="STR_TO_TIME"):
+        render(f"SELECT to_date({arguments}) FROM t", "fabric")
 
-    assert len(reports) == 24
-    assert set(reports) == {case.id for case in CASES}
+
+@pytest.mark.parametrize("sql", ["split(x, '-')[0]", "split(x, ',')[1]"])
+def test_fabric_render_guard_alone_refuses_indexed_split(sql):
+    with pytest.raises(DialectError, match="REGEXP_SPLIT"):
+        render(f"SELECT {sql} FROM t", "fabric")

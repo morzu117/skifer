@@ -8,7 +8,12 @@ from skifer.core.capability_matrix import MATRIX, Conditional, Refused, Supporte
 from skifer.core.capability_matrix import _DUCKDB_PROVEN, _KEYS
 from skifer.core.dialect import TARGETS
 from skifer.core.ir import VALID_JOIN_TYPES, _JOIN_TYPE_ALIASES
+from skifer.core.ir import parse_to_ir
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, COLUMN_OPS, FILTER_OPERATORS
+from skifer.core.schema_loader import parse_schema
+from skifer.core.sql_compiler import SqlCompilationError, capability_report, compile_select
+from tests.parity.test_fabric_render_probe import REFUSED_CASES, RENDERED_CASE_IDS
+from tests.parity.test_three_way_parity import CASES, _yaml
 
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
@@ -169,50 +174,77 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
         ),
         "op:length": Conditional("T-SQL LEN ignores trailing spaces"),
         "op:round": Conditional(
-            "T-SQL ROUND on FLOAT follows approximate binary floating-point semantics"
+            "Spark rounds a DOUBLE half-up on its decimal representation; T-SQL ROUND over FLOAT "
+            "operates on the binary floating-point value"
         ),
         "agg:avg": Conditional("T-SQL AVG over an integer expression returns an integer"),
+        "agg:sum": Conditional(
+            "T-SQL SUM over an INT expression returns INT and raises on overflow; Spark returns BIGINT"
+        ),
         "literal:decimal_text": Conditional(
             "T-SQL type precedence implicitly converts decimal-looking text according to the compared column type"
         ),
         "op:substring": Conditional(
-            "the Fabric guard requires a literal SUBSTRING start greater than or equal to 1"
+            "in T-SQL, a start less than or equal to 0 does not follow Spark semantics: Spark treats 0 "
+            "as 1 and a negative start from the end; the Fabric guard therefore requires a literal "
+            "start greater than or equal to 1"
         ),
         "filter:like": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:not_like": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:contains": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:not_contains": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:starts_with": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:ends_with": Conditional(
-            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
-            "character classes are not portable from Spark"
+            "only '[' opens a T-SQL LIKE character class; the Fabric guard also refuses ']' and "
+            "'\\' conservatively because Spark patterns are not portable"
         ),
         "filter:equals": Conditional(
-            "T-SQL ignores trailing spaces when comparing strings for equality"
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
         ),
         "filter:not_equals": Conditional(
-            "T-SQL ignores trailing spaces when comparing strings for equality"
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:greater_than": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:less_than": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:greater_than_equal": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:less_than_equal": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
         ),
         "filter:in": Conditional(
-            "T-SQL ignores trailing spaces when comparing strings for equality"
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
         ),
         "filter:not_in": Conditional(
-            "T-SQL ignores trailing spaces when comparing strings for equality"
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:between": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "filter:not_between": Conditional(
+            "T-SQL pads the shorter string with trailing spaces before string comparisons"
+        ),
+        "agg:count_distinct": Conditional(
+            "T-SQL COUNT(DISTINCT ...) treats values differing only by trailing spaces as equal"
         ),
         "agg:approx_count_distinct": Conditional(
             "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
@@ -252,6 +284,68 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
         key for key, status in MATRIX["fabric"].items()
         if isinstance(status, Conditional) and status != base
     } == set(conditional)
+
+
+def test_fabric_having_measure_alias_is_a_named_guard_gap_not_a_capability():
+    grouped_having = parse_to_ir(parse_schema(_yaml(
+        aggregate={
+            "group_by": ["country"],
+            "measures": [["order_id", "nb_orders", "count"]],
+            "having": ["country:equals:FR"],
+        },
+    )))
+    alias_having = parse_to_ir(parse_schema(_yaml(
+        aggregate={
+            "group_by": ["country"],
+            "measures": [["order_id", "nb_orders", "count"]],
+            "having": ["nb_orders:greater_than:1"],
+        },
+    )))
+
+    assert "HAVING" in compile_select(grouped_having, dialect="fabric")
+    assert not any(
+        isinstance(status, Refused)
+        for status in capability_report(grouped_having, "fabric").values()
+    )
+    assert not any(
+        isinstance(status, Refused)
+        for status in capability_report(alias_having, "fabric").values()
+    )
+    with pytest.raises(
+        SqlCompilationError,
+        match="HAVING cannot reference a SELECT alias for target 'fabric'",
+    ):
+        compile_select(alias_having, dialect="fabric")
+
+
+def test_fabric_capability_report_explains_all_24_probe_cases():
+    named_guard_constructions = {"aggregates_having": "HAVING"}
+    rendered_case_ids = set()
+    refused_case_ids = set()
+
+    for case in CASES:
+        parsed = parse_to_ir(parse_schema(case.yaml))
+        refused = {
+            key: status
+            for key, status in capability_report(parsed, "fabric").items()
+            if isinstance(status, Refused)
+        }
+        try:
+            compile_select(parsed, dialect="fabric")
+        except SqlCompilationError as error:
+            message = str(error)
+            explained_by_matrix = any(key in message for key in refused)
+            guard = named_guard_constructions.get(case.id)
+            explained_by_guard = guard is not None and guard in message
+            assert explained_by_matrix or explained_by_guard, (case.id, message, refused)
+            refused_case_ids.add(case.id)
+        else:
+            assert refused == {}, case.id
+            rendered_case_ids.add(case.id)
+
+    assert len(CASES) == 24
+    assert refused_case_ids == set(REFUSED_CASES)
+    assert rendered_case_ids == RENDERED_CASE_IDS
 
 
 # --- Plan 47.5: value-conditioned keys --------------------------------------------------
