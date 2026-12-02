@@ -77,3 +77,29 @@ Les docstrings des quatre Protocols dans `core/connector.py` sont la spécificat
 littéraux non cités d'une à trois parties, identifiant d'instruction exclusivement fourni par la plateforme,
 propriété et libération explicites du résultat, publication atomique sans commit de la transaction appelante,
 et append aux mêmes noms de colonnes avec politique de contrôle des types documentée par le connecteur.
+
+## Addendum du 2 décembre 2026 — Microsoft Fabric
+
+Fabric expose trois surfaces distinctes : le Warehouse en T-SQL, le SQL analytics endpoint en T-SQL
+et en lecture sur les tables, et le Lakehouse Spark. Le Plan 48 lève donc pour Fabric la mention « hors
+périmètre » des conséquences ci-dessus, sous les décisions suivantes :
+
+- **D1 — Distribution.** Le connecteur est distribué sous le nom `skifer-fabric`, avec le module
+  `skifer_fabric` ; la disponibilité du nom PyPI reste à contrôler avant sa création.
+- **D2 — Jalon initial.** Le Warehouse T-SQL vient d'abord ; le moteur Lakehouse vient ensuite.
+- **D3 — Cible.** Une seule clé `fabric` couvre le T-SQL du Warehouse et du SQL analytics endpoint.
+- **D4 — Preuve.** Aucun connecteur 0.1 n'est publié avant un run réel concluant sur Warehouse.
+- **D5 — Connexion.** Une connexion DB-API est injectée ; le connecteur ne gère ni secret, ni jeton,
+  ni fermeture de cette connexion.
+- **D6 — Overwrite.** La publication passe par un CTAS de transit puis `DROP` et `sp_rename` dans une
+  transaction explicite, ou refuse si l'atomicité n'est pas confirmée.
+- **D7 — Transaction appelante.** Le connecteur déclare `supports_caller_transactions=True` et
+  `joins_caller_transaction=False`, et refuse toute mutation lorsqu'une transaction est ouverte.
+- **D8 — Materialized lake views.** Leur prise en charge est différée après la validation du moteur.
+
+Le Lakehouse Spark n'ajoute aucun dialecte : il emploie Spark SQL, déjà rendu octet pour octet par la
+cible `databricks`. La cible `fabric` reste exclusivement celle du T-SQL, conformément à D3.
+
+La sonde figée du Plan 48 montre que `sqlglot` rend vers Fabric sans jamais lever, mais produit six
+constructions fautives sur les 24 cas de parité. Le point 48.1 impose donc une garde sur la sortie rendue ;
+la sonde conservée en test empêche qu'une dégradation silencieuse soit réintroduite.

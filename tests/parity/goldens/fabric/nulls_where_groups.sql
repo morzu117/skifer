@@ -1,0 +1,1 @@
+WITH [ord] AS (SELECT * FROM [orders] WHERE NOT [amount] IS NULL) SELECT [order_id] AS [order_id], [note] AS [note] FROM [ord] WHERE [order_id] > '2' AND (([note] IS NULL) OR (NOT [note] IS NULL AND [country] = 'FR'))
