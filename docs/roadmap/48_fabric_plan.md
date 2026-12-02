@@ -52,6 +52,9 @@ n'a été exécuté sur un Warehouse).
 | *(même cas)* | `INNER JOIN [cty] USING ([country])` | T-SQL n'a pas de `USING` |
 | `approx_distinct_small_cardinality` | `APPROX_DISTINCT([c])` | le nom T-SQL est `APPROX_COUNT_DISTINCT` |
 | `double_dispersion` | `VARIANCE([x])` | le nom T-SQL est `VAR` |
+| `aggregates_having` | `… GROUP BY [country_code] HAVING [nb_orders] > '1'` | T-SQL n'accepte pas un alias de SELECT dans HAVING |
+
+Relecture de 48.0 (2 décembre 2026) : septième construction trouvée en relecture du golden, absente de la sonde initiale ; 6 cas / 7 constructions au total.
 
 Ce qui se rend **correctement** sans rien faire : identifiants entre crochets partout,
 `LEFT SEMI JOIN` → `WHERE EXISTS(…)` et `LEFT ANTI JOIN` → `WHERE NOT EXISTS(…)` (mieux que

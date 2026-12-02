@@ -92,14 +92,17 @@ périmètre » des conséquences ci-dessus, sous les décisions suivantes :
 - **D5 — Connexion.** Une connexion DB-API est injectée ; le connecteur ne gère ni secret, ni jeton,
   ni fermeture de cette connexion.
 - **D6 — Overwrite.** La publication passe par un CTAS de transit puis `DROP` et `sp_rename` dans une
-  transaction explicite, ou refuse si l'atomicité n'est pas confirmée.
-- **D7 — Transaction appelante.** Le connecteur déclare `supports_caller_transactions=True` et
-  `joins_caller_transaction=False`, et refuse toute mutation lorsqu'une transaction est ouverte.
+  transaction explicite, sous réserve du run réel (hypothèse H2 du plan), ou refuse si l'atomicité
+  n'est pas confirmée.
+- **D7 — Transaction appelante.** `supports_caller_transactions=True` signifie que le kit éprouve le
+  comportement sous transaction de l'appelant ; `joins_caller_transaction=False` signifie que le
+  connecteur ne la rejoint pas et refuse avant toute mutation lorsqu'une transaction est ouverte.
 - **D8 — Materialized lake views.** Leur prise en charge est différée après la validation du moteur.
 
 Le Lakehouse Spark n'ajoute aucun dialecte : il emploie Spark SQL, déjà rendu octet pour octet par la
 cible `databricks`. La cible `fabric` reste exclusivement celle du T-SQL, conformément à D3.
 
-La sonde figée du Plan 48 montre que `sqlglot` rend vers Fabric sans jamais lever, mais produit six
-constructions fautives sur les 24 cas de parité. Le point 48.1 impose donc une garde sur la sortie rendue ;
-la sonde conservée en test empêche qu'une dégradation silencieuse soit réintroduite.
+La sonde figée du Plan 48 montre que `sqlglot` rend vers Fabric sans jamais lever, mais produit sept
+constructions fautives dans six des 24 cas de parité, dont une (alias de SELECT dans `HAVING`) trouvée
+à la relecture des goldens. Le point 48.1 impose donc une garde sur la sortie rendue ; la sonde conservée
+en test empêche qu'une dégradation silencieuse soit réintroduite.
