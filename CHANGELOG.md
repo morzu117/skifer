@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Plan 48.3: make the connector conformance kit prove declared read-only and partial-write capabilities, with an overridable fixture seeding hook.
 - **Plan 48.2 — Fabric capabilities now carry motivated T-SQL boundaries.** The
   Fabric column explicitly refuses non-portable raw Spark SQL, split, date parsing,
   first/last aggregates, and Spark backslash LIKE semantics; it records reviewed

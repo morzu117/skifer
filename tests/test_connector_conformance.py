@@ -22,6 +22,36 @@ class TestDuckDBConnectorConformance(ConnectorConformance):
         return DuckDBConnector()
 
 
+class ReadOnlyDuckDBConnector(DuckDBConnector):
+    capabilities = ConnectorCapabilities("duckdb", frozenset())
+
+    def write_table(self, fqn, select_sql, mode):
+        raise ValueError(f"Write mode {mode!r} is not supported by this read-only connector")
+
+
+class TestReadOnlyDuckDBConnectorConformance(ConnectorConformance):
+    def make_connector(self):
+        return ReadOnlyDuckDBConnector()
+
+    def seed_table(self, connector, name, select_sql):
+        target = _quote_relation(connector, name)
+        connector.execute_sql_with_metadata(
+            f"CREATE OR REPLACE TABLE {target} AS {select_sql}"
+        )
+
+
+class OverwriteOnlyDuckDBConnector(DuckDBConnector):
+    capabilities = ConnectorCapabilities("duckdb", {"overwrite"})
+
+
+class TestOverwriteOnlyDuckDBConnectorConformance(ConnectorConformance):
+    append_checks_types = True
+    joins_caller_transaction = True
+
+    def make_connector(self):
+        return OverwriteOnlyDuckDBConnector()
+
+
 def test_duckdb_reference_connector_preserves_non_select_result_rows():
     connector = DuckDBConnector()
     try:
@@ -308,6 +338,77 @@ def test_conformance_detects_append_that_does_not_publish_the_select():
 
 class PermissiveAppendConnector(IgnoredAppendConnector):
     pass
+
+
+class WritesDespiteReadOnlyDeclarationConnector(ReadOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        target = _quote_relation(self, fqn)
+        self.connection.execute(f"CREATE OR REPLACE TABLE {target} AS {select_sql}")
+
+
+class CreatesThenRefusesReadOnlyConnector(ReadOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        target = _quote_relation(self, fqn)
+        self.connection.execute(f"CREATE OR REPLACE TABLE {target} AS {select_sql}")
+        raise ValueError("write refused after creating the target")
+
+
+class MutatesThenRefusesReadOnlyConnector(ReadOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if self.table_exists(fqn):
+            self.connection.execute(
+                f"UPDATE {_quote_relation(self, fqn)} SET id = 999"
+            )
+        raise ValueError("write refused after changing the target")
+
+
+class WrongReadOnlyRefusalConnector(ReadOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        raise RuntimeError("wrong refusal type")
+
+
+class SilentAppendOverwriteOnlyConnector(OverwriteOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "append":
+            return None
+        return super().write_table(fqn, select_sql, mode)
+
+
+def _assert_read_only_refusal_detected(connector_type):
+    class Suite(TestReadOnlyDuckDBConnectorConformance):
+        def make_connector(self):
+            return connector_type()
+
+    with pytest.raises(AssertionError):
+        Suite().test_write_table_overwrites_then_reads_back()
+
+
+def test_conformance_detects_write_despite_read_only_declaration():
+    _assert_read_only_refusal_detected(WritesDespiteReadOnlyDeclarationConnector)
+
+
+def test_conformance_detects_read_only_refusal_after_target_creation():
+    _assert_read_only_refusal_detected(CreatesThenRefusesReadOnlyConnector)
+
+
+def test_conformance_detects_read_only_refusal_after_target_mutation():
+    _assert_read_only_refusal_detected(MutatesThenRefusesReadOnlyConnector)
+
+
+def test_conformance_detects_non_value_error_read_only_refusal():
+    _assert_read_only_refusal_detected(WrongReadOnlyRefusalConnector)
+
+
+def test_conformance_detects_accepted_undeclared_append():
+    _assert_detected(
+        "test_write_table_appends_to_an_existing_table",
+        SilentAppendOverwriteOnlyConnector,
+    )
+
+
+def test_conformance_requires_a_seed_hook_without_overwrite():
+    with pytest.raises(NotImplementedError, match="must override seed_table"):
+        _suite(ReadOnlyDuckDBConnector).test_catalog_reports_a_created_table_as_present()
 
 
 class MutatingRejectedAppendConnector(DuckDBConnector):

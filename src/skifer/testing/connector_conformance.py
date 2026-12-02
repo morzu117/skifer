@@ -37,12 +37,17 @@ class ConnectorConformance:
     """Base test suite for implementations of Skifer's connector contract.
 
     Subclasses provide a fresh connector from :meth:`make_connector`, pointing
-    at a disposable namespace, and declare whether append validates types and
-    publication joins a transaction opened by the caller.  The methods
-    deliberately use only explicit checks and ``try``/``except`` so any test
-    runner can collect or call them, including under optimized Python.
-    Platforms without caller-side multi-statement transactions declare that
-    limitation separately.
+    at a disposable namespace.  When ``overwrite`` is not declared, subclasses
+    also override :meth:`seed_table` to create catalog fixtures through an
+    auxiliary channel; the default hook deliberately refuses because it cannot
+    seed through the connector contract.  Connectors declaring any write mode
+    declare whether append validates types and publication joins a transaction
+    opened by the caller.  Those behavior flags are optional for a read-only
+    connector, but any value it does declare must still be boolean and
+    consistent.  The methods deliberately use only explicit checks and
+    ``try``/``except`` so any test runner can collect or call them, including
+    under optimized Python.  Platforms without caller-side multi-statement
+    transactions declare that limitation separately.
     """
 
     append_checks_types: bool
@@ -52,6 +57,16 @@ class ConnectorConformance:
     def make_connector(self):
         """Return a fresh connector whose catalog may be changed by one check."""
         raise NotImplementedError
+
+    def seed_table(self, connector, name: str, select_sql: str) -> None:
+        """Create a table fixture without testing a write mode's behavior."""
+        if "overwrite" not in connector.capabilities.writes:
+            raise NotImplementedError(
+                f"{type(self).__name__} must override seed_table() because its "
+                "connector does not declare overwrite; seed fixtures through an "
+                "auxiliary channel"
+            )
+        connector.write_table(name, select_sql, "overwrite")
 
     @contextmanager
     def _connector(self) -> Iterator[Any]:
@@ -121,10 +136,10 @@ class ConnectorConformance:
         return f"skifer_conformance_{role}_{suffix}"
 
     def _make_two_column_table(self, connector, name: str) -> None:
-        connector.write_table(
+        self.seed_table(
+            connector,
             name,
             "SELECT 1 AS id, 'first' AS label",
-            "overwrite",
         )
 
     def _two_column_rows(self, connector, name: str) -> list[dict[str, Any]]:
@@ -133,7 +148,68 @@ class ConnectorConformance:
             f"SELECT id, label FROM {connector.resolve_fqn(name)} ORDER BY id",
         )
 
+    def _assert_undeclared_write_refused(self, connector, mode: str) -> None:
+        _check(
+            mode not in connector.capabilities.writes,
+            f"Expected {mode!r} not to be declared",
+        )
+
+        absent = self._relation_name(f"refused_{mode}_absent")
+        self._assert_raises(
+            ValueError,
+            connector.write_table,
+            absent,
+            "SELECT 2 AS id, 'changed' AS label",
+            mode,
+        )
+        _check(connector.table_exists(absent) is False)
+
+        existing = self._relation_name(f"refused_{mode}_existing")
+        self._make_two_column_table(connector, existing)
+        before = self._two_column_rows(connector, existing)
+        self._assert_raises(
+            ValueError,
+            connector.write_table,
+            existing,
+            "SELECT 2 AS id, 'changed' AS label",
+            mode,
+        )
+        _check(connector.table_exists(existing) is True)
+        _check_equal(self._two_column_rows(connector, existing), before)
+
+        target = self._relation_name(f"refused_{mode}_multi_target")
+        side_effect = self._relation_name(f"refused_{mode}_side_effect")
+        self._assert_raises(
+            ValueError,
+            connector.write_table,
+            target,
+            "SELECT 3 AS id, 'changed' AS label; "
+            f"CREATE TABLE {connector.resolve_fqn(side_effect)} AS SELECT 4 AS id",
+            mode,
+        )
+        _check(connector.table_exists(target) is False)
+        _check(connector.table_exists(side_effect) is False)
+
     def test_declares_behavior_flags(self):
+        with self._connector() as connector:
+            writes = connector.capabilities.writes
+        if not writes:
+            missing = object()
+            for name in (
+                "append_checks_types",
+                "joins_caller_transaction",
+                "supports_caller_transactions",
+            ):
+                value = getattr(self, name, missing)
+                _check(value is missing or isinstance(value, bool))
+            joins = getattr(self, "joins_caller_transaction", None)
+            supports = getattr(self, "supports_caller_transactions", None)
+            _check(
+                supports is not False or joins is not True,
+                "joins_caller_transaction cannot be true when caller transactions "
+                "are unsupported",
+            )
+            return
         _check(isinstance(self.append_checks_types, bool))
         _check(isinstance(self.joins_caller_transaction, bool))
         _check(isinstance(self.supports_caller_transactions, bool))
@@ -210,8 +286,20 @@ class ConnectorConformance:
                 [column.name.lower() for column in columns], ["id", "label"]
             )
 
+    def test_view_replaces_then_reads_back(self):
+        with self._connector() as connector:
+            view = self._relation_name("replace_view")
+            connector.create_or_replace_view(view, "SELECT 1 AS id")
+            select = f"SELECT id FROM {connector.resolve_fqn(view)}"
+            _check_equal(self._read_rows(connector, select), [{"id": 1}])
+            connector.create_or_replace_view(view, "SELECT 2 AS id")
+            _check_equal(self._read_rows(connector, select), [{"id": 2}])
+
     def test_write_table_overwrites_then_reads_back(self):
         with self._connector() as connector:
+            if "overwrite" not in connector.capabilities.writes:
+                self._assert_undeclared_write_refused(connector, "overwrite")
+                return
             target = self._relation_name("overwrite")
             self._make_two_column_table(connector, target)
             connector.write_table(
@@ -224,6 +312,8 @@ class ConnectorConformance:
 
     def test_write_table_overwrites_with_an_empty_result(self):
         with self._connector() as connector:
+            if "overwrite" not in connector.capabilities.writes:
+                return
             target = self._relation_name("empty_overwrite")
             connector.write_table(
                 target,
@@ -248,6 +338,9 @@ class ConnectorConformance:
 
     def test_write_table_appends_to_an_existing_table(self):
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                self._assert_undeclared_write_refused(connector, "append")
+                return
             target = self._relation_name("append")
             self._make_two_column_table(connector, target)
             connector.write_table(
@@ -266,6 +359,8 @@ class ConnectorConformance:
 
     def test_append_refuses_an_absent_table(self):
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                return
             target = self._relation_name("absent_append")
             self._assert_raises(
                 ValueError,
@@ -277,6 +372,8 @@ class ConnectorConformance:
 
     def test_append_refuses_a_view(self):
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                return
             view = self._relation_name("append_view")
             connector.create_or_replace_view(view, "SELECT 1 AS id")
             select = f"SELECT id FROM {connector.resolve_fqn(view)}"
@@ -293,6 +390,8 @@ class ConnectorConformance:
 
     def test_append_refuses_additional_columns(self):
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                return
             target = self._relation_name("append_extra")
             self._make_two_column_table(connector, target)
             before = self._two_column_rows(connector, target)
@@ -307,6 +406,8 @@ class ConnectorConformance:
 
     def test_append_refuses_missing_columns(self):
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                return
             target = self._relation_name("append_missing")
             self._make_two_column_table(connector, target)
             before = self._two_column_rows(connector, target)
@@ -320,9 +421,11 @@ class ConnectorConformance:
             _check_equal(self._two_column_rows(connector, target), before)
 
     def test_append_type_check_matches_declaration(self):
-        if not self.append_checks_types:
-            return
         with self._connector() as connector:
+            if "append" not in connector.capabilities.writes:
+                return
+            if not self.append_checks_types:
+                return
             target = self._relation_name("append_type")
             self._make_two_column_table(connector, target)
             before = self._two_column_rows(connector, target)
@@ -380,33 +483,58 @@ class ConnectorConformance:
         with self._connector() as connector:
             target = self._relation_name("non_select_table")
             side_effect = self._relation_name("non_select_table_side_effect")
+            mode = "overwrite"
+            before = None
+            if "overwrite" not in connector.capabilities.writes:
+                if "append" in connector.capabilities.writes:
+                    mode = "append"
+                    self._make_two_column_table(connector, target)
+                    before = self._two_column_rows(connector, target)
             self._assert_raises(
                 ValueError,
                 connector.write_table,
                 target,
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} (id INTEGER)",
-                "overwrite",
+                mode,
             )
-            _check(connector.table_exists(target) is False)
+            if before is None:
+                _check(connector.table_exists(target) is False)
+            else:
+                _check_equal(self._two_column_rows(connector, target), before)
             _check(connector.table_exists(side_effect) is False)
 
     def test_table_refuses_multiple_statements(self):
         with self._connector() as connector:
             target = self._relation_name("multi_table")
             side_effect = self._relation_name("multi_table_side_effect")
+            mode = "overwrite"
+            before = None
+            if "overwrite" not in connector.capabilities.writes:
+                if "append" in connector.capabilities.writes:
+                    mode = "append"
+                    self._make_two_column_table(connector, target)
+                    before = self._two_column_rows(connector, target)
             self._assert_raises(
                 ValueError,
                 connector.write_table,
                 target,
                 "SELECT 1 AS id; "
                 f"CREATE TABLE {connector.resolve_fqn(side_effect)} AS SELECT 2 AS id",
-                "overwrite",
+                mode,
             )
-            _check(connector.table_exists(target) is False)
+            if before is None:
+                _check(connector.table_exists(target) is False)
+            else:
+                _check_equal(self._two_column_rows(connector, target), before)
             _check(connector.table_exists(side_effect) is False)
 
     def test_publication_obeys_caller_transaction_declaration(self):
         with self._connector() as connector:
+            writes = connector.capabilities.writes
+            if not writes:
+                self._assert_undeclared_write_refused(connector, "overwrite")
+                return
+            mode = "overwrite" if "overwrite" in writes else "append"
             if not self.supports_caller_transactions:
                 target = self._relation_name("atomic_transactionless_target")
                 missing = self._relation_name("atomic_transactionless_missing")
@@ -417,7 +545,7 @@ class ConnectorConformance:
                     connector.write_table,
                     target,
                     f"SELECT * FROM {connector.resolve_fqn(missing)}",
-                    "overwrite",
+                    mode,
                 )
                 _check(connector.table_exists(target) is True)
                 _check_equal(self._two_column_rows(connector, target), before)
@@ -427,29 +555,40 @@ class ConnectorConformance:
             target = self._relation_name("transaction_target")
             marker_fqn = connector.resolve_fqn(marker)
             self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
+            before = None
+            if mode == "append":
+                self._make_two_column_table(connector, target)
+                before = self._two_column_rows(connector, target)
             self._execute(connector, "BEGIN")
             try:
                 self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                 if self.joins_caller_transaction:
                     connector.write_table(
                         target,
-                        "SELECT 1 AS id",
-                        "overwrite",
+                        "SELECT 2 AS id, 'second' AS label"
+                        if mode == "append"
+                        else "SELECT 1 AS id",
+                        mode,
                     )
                 else:
                     self._assert_raises(
                         ValueError,
                         connector.write_table,
                         target,
-                        "SELECT 1 AS id",
-                        "overwrite",
+                        "SELECT 2 AS id, 'second' AS label"
+                        if mode == "append"
+                        else "SELECT 1 AS id",
+                        mode,
                     )
                 self._execute(connector, "ROLLBACK")
                 _check(connector.table_exists(marker) is True)
                 _check_equal(
                     self._read_rows(connector, f"SELECT id FROM {marker_fqn}"), []
                 )
-                _check(connector.table_exists(target) is False)
+                if before is None:
+                    _check(connector.table_exists(target) is False)
+                else:
+                    _check_equal(self._two_column_rows(connector, target), before)
             finally:
                 try:
                     self._execute(connector, "ROLLBACK")
