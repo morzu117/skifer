@@ -354,4 +354,8 @@ huit séances** ; les lots A et B peuvent être finis avant que l'accès n'arriv
 | Point | État |
 |---|---|
 | D1 – D8 | Arbitrées le 2 décembre 2026 (recommandations retenues). |
-| 48.0 – 48.18 | Non commencé — en attente du déclenchement par Julien. |
+| 48.0 | **Implémenté** (`3c6dcb4`, `3b5fc09`) — sonde figée : 20 goldens, 4 refus. La relecture a trouvé une 7ᵉ construction fautive (alias de SELECT dans `HAVING`), refusée. |
+| 48.1 | **Implémenté** (`8b3507c`, `a233fa1`, `f93e051`) — cible `fabric`, garde fermée sur l'arbre entier (classes de nœuds, types, arités, racine requête), refus des motifs `LIKE` et des départs `SUBSTRING` qui changent de sens. Rendu `databricks`/`duckdb`/`snowflake` inchangé (72/72). « LIMIT → TOP » sans objet : `QueryResolver` n'émet pas de LIMIT. |
+| 48.2 | **Implémenté** (`fb0151f`, `b8c02fe`) — 7 `Refused`, conditions motivées, 0 `Supported`. Écart : `op:to_date` est `Refused` (tout format rend `STR_TO_TIME`). Trou nommé : aucune clé ne couvre `HAVING` sur alias. |
+| 48.3 | **Implémenté** (`0574f6c`, `1805d8f`) — kit lecture seule / mode partiel ; verdicts des connecteurs existants inchangés. |
+| 48.4 – 48.18 | Non commencé. Lot B : dépôt `skifer-fabric` à créer, nom PyPI à vérifier (D1). |
