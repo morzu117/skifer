@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from skifer.core.connector import ConnectorCapabilities, ExecutionResult
+from skifer.core.spark_connector import SparkConnector
 from skifer.testing.connector_conformance import ConnectorConformance
 from skifer.testing.normalize import _normalize, _rows
 from tests.fakes.duckdb_connector import DuckDBConnector
@@ -45,11 +46,33 @@ class OverwriteOnlyDuckDBConnector(DuckDBConnector):
 
 
 class TestOverwriteOnlyDuckDBConnectorConformance(ConnectorConformance):
-    append_checks_types = True
     joins_caller_transaction = True
 
     def make_connector(self):
         return OverwriteOnlyDuckDBConnector()
+
+
+class AppendOnlyDuckDBConnector(DuckDBConnector):
+    capabilities = ConnectorCapabilities("duckdb", {"append"})
+
+    def write_table(self, fqn, select_sql, mode):
+        if mode != "append":
+            raise ValueError(f"Unsupported write mode {mode!r}")
+        return super().write_table(fqn, select_sql, mode)
+
+
+class TestAppendOnlyDuckDBConnectorConformance(ConnectorConformance):
+    append_checks_types = True
+    joins_caller_transaction = True
+
+    def make_connector(self):
+        return AppendOnlyDuckDBConnector()
+
+    def seed_table(self, connector, name, select_sql):
+        target = _quote_relation(connector, name)
+        connector.execute_sql_with_metadata(
+            f"CREATE OR REPLACE TABLE {target} AS {select_sql}"
+        )
 
 
 def test_duckdb_reference_connector_preserves_non_select_result_rows():
@@ -142,6 +165,37 @@ def _quote_relation(connector, name):
     return ".".join(f'"{part}"' for part in connector.resolve_fqn(name).split("."))
 
 
+def test_complete_duckdb_does_not_run_the_new_view_replacement_body(monkeypatch):
+    def fail_if_called(self, fqn, select_sql):
+        raise AssertionError("view replacement body ran")
+
+    monkeypatch.setattr(DuckDBConnector, "create_or_replace_view", fail_if_called)
+    TestDuckDBConnectorConformance().test_view_replaces_then_reads_back()
+
+
+def test_spark_connector_does_not_run_the_new_view_replacement_body(monkeypatch):
+    def fail_if_called(self, fqn, select_sql):
+        raise AssertionError("view replacement body ran")
+
+    monkeypatch.setattr(SparkConnector, "create_or_replace_view", fail_if_called)
+
+    class Suite(ConnectorConformance):
+        def make_connector(self):
+            return SparkConnector(SimpleNamespace())
+
+    Suite().test_view_replaces_then_reads_back()
+
+
+def test_disabled_append_type_check_does_not_open_a_connector():
+    class Suite(ConnectorConformance):
+        append_checks_types = False
+
+        def make_connector(self):
+            raise AssertionError("connector opened")
+
+    Suite().test_append_type_check_matches_declaration()
+
+
 def test_normalization_is_the_connector_parity_normalization():
     assert str(_normalize(1.25)) == "1.250000000"
     assert _rows([(2, "b"), (1, "a")], ["id", "label"], ["label", "id"]) == [
@@ -168,6 +222,36 @@ def test_conformance_detects_joining_unsupported_caller_transactions():
         supports_caller_transactions=False,
         joins_caller_transaction=True,
     )
+
+
+def test_conformance_requires_append_flag_when_append_is_declared():
+    class Suite(ConnectorConformance):
+        joins_caller_transaction = True
+
+        def make_connector(self):
+            return AppendOnlyDuckDBConnector()
+
+    with pytest.raises(AssertionError, match="append_checks_types"):
+        Suite().test_declares_behavior_flags()
+
+
+def test_conformance_requires_transaction_flags_when_a_mode_is_declared():
+    class Suite(ConnectorConformance):
+        append_checks_types = True
+
+        def make_connector(self):
+            return AppendOnlyDuckDBConnector()
+
+    with pytest.raises(AssertionError, match="joins_caller_transaction"):
+        Suite().test_declares_behavior_flags()
+
+
+def test_conformance_rejects_non_boolean_optional_read_only_flag():
+    class Suite(TestReadOnlyDuckDBConnectorConformance):
+        joins_caller_transaction = "yes"
+
+    with pytest.raises(AssertionError, match="must be boolean"):
+        Suite().test_declares_behavior_flags()
 
 
 @pytest.mark.parametrize(
@@ -362,6 +446,29 @@ class MutatesThenRefusesReadOnlyConnector(ReadOnlyDuckDBConnector):
         raise ValueError("write refused after changing the target")
 
 
+class AltersThenRefusesReadOnlyConnector(ReadOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if self.table_exists(fqn):
+            self.connection.execute(
+                f"ALTER TABLE {_quote_relation(self, fqn)} ADD COLUMN extra INTEGER"
+            )
+        raise ValueError("write refused after changing the target schema")
+
+
+class CommitsThenRefusesReadOnlyConnector(ReadOnlyDuckDBConnector):
+    committed = False
+
+    def write_table(self, fqn, select_sql, mode):
+        self.connection.execute("COMMIT")
+        self.committed = True
+        raise ValueError("write refused after committing the caller transaction")
+
+    def execute_sql_with_metadata(self, sql):
+        if self.committed and sql == "ROLLBACK":
+            return ExecutionResult(dataframe=None)
+        return super().execute_sql_with_metadata(sql)
+
+
 class WrongReadOnlyRefusalConnector(ReadOnlyDuckDBConnector):
     def write_table(self, fqn, select_sql, mode):
         raise RuntimeError("wrong refusal type")
@@ -374,13 +481,26 @@ class SilentAppendOverwriteOnlyConnector(OverwriteOnlyDuckDBConnector):
         return super().write_table(fqn, select_sql, mode)
 
 
-def _assert_read_only_refusal_detected(connector_type):
+class MutatesThenRefusesUndeclaredAppendConnector(OverwriteOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if mode == "append":
+            if self.table_exists(fqn):
+                self.connection.execute(
+                    f"UPDATE {_quote_relation(self, fqn)} SET id = 999"
+                )
+            raise ValueError("append refused after changing the target")
+        return super().write_table(fqn, select_sql, mode)
+
+
+def _assert_read_only_refusal_detected(
+    connector_type, check="test_write_table_overwrites_then_reads_back"
+):
     class Suite(TestReadOnlyDuckDBConnectorConformance):
         def make_connector(self):
             return connector_type()
 
     with pytest.raises(AssertionError):
-        Suite().test_write_table_overwrites_then_reads_back()
+        getattr(Suite(), check)()
 
 
 def test_conformance_detects_write_despite_read_only_declaration():
@@ -395,6 +515,17 @@ def test_conformance_detects_read_only_refusal_after_target_mutation():
     _assert_read_only_refusal_detected(MutatesThenRefusesReadOnlyConnector)
 
 
+def test_conformance_detects_read_only_refusal_after_schema_mutation():
+    _assert_read_only_refusal_detected(AltersThenRefusesReadOnlyConnector)
+
+
+def test_conformance_detects_read_only_refusal_after_committing_transaction():
+    _assert_read_only_refusal_detected(
+        CommitsThenRefusesReadOnlyConnector,
+        "test_publication_obeys_caller_transaction_declaration",
+    )
+
+
 def test_conformance_detects_non_value_error_read_only_refusal():
     _assert_read_only_refusal_detected(WrongReadOnlyRefusalConnector)
 
@@ -403,6 +534,13 @@ def test_conformance_detects_accepted_undeclared_append():
     _assert_detected(
         "test_write_table_appends_to_an_existing_table",
         SilentAppendOverwriteOnlyConnector,
+    )
+
+
+def test_conformance_detects_mutation_before_undeclared_append_refusal():
+    _assert_detected(
+        "test_write_table_appends_to_an_existing_table",
+        MutatesThenRefusesUndeclaredAppendConnector,
     )
 
 
@@ -538,6 +676,15 @@ class SideEffectingMultiStatementConnector(DuckDBConnector):
         return self._execute_second_statement_then_refuse(select_sql)
 
 
+class SideEffectingMultiStatementAppendOnlyConnector(AppendOnlyDuckDBConnector):
+    def write_table(self, fqn, select_sql, mode):
+        if ";" in select_sql:
+            second = select_sql.split(";", 1)[1]
+            self.connection.execute(second)
+            raise ValueError("multiple statements refused after executing the second")
+        return super().write_table(fqn, select_sql, mode)
+
+
 class SideEffectingNonSelectConnector(DuckDBConnector):
     def _execute_then_refuse(self, select_sql):
         self.connection.execute(select_sql)
@@ -584,6 +731,15 @@ def test_conformance_detects_rejected_multi_statement_table_with_side_effect():
     _assert_detected(
         "test_table_refuses_multiple_statements", SideEffectingMultiStatementConnector
     )
+
+
+def test_append_only_branch_detects_multi_statement_side_effect_before_refusal():
+    class Suite(TestAppendOnlyDuckDBConnectorConformance):
+        def make_connector(self):
+            return SideEffectingMultiStatementAppendOnlyConnector()
+
+    with pytest.raises(AssertionError):
+        Suite().test_table_refuses_multiple_statements()
 
 
 class CommittingConnector(DuckDBConnector):

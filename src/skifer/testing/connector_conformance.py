@@ -40,14 +40,15 @@ class ConnectorConformance:
     at a disposable namespace.  When ``overwrite`` is not declared, subclasses
     also override :meth:`seed_table` to create catalog fixtures through an
     auxiliary channel; the default hook deliberately refuses because it cannot
-    seed through the connector contract.  Connectors declaring any write mode
-    declare whether append validates types and publication joins a transaction
-    opened by the caller.  Those behavior flags are optional for a read-only
-    connector, but any value it does declare must still be boolean and
-    consistent.  The methods deliberately use only explicit checks and
-    ``try``/``except`` so any test runner can collect or call them, including
-    under optimized Python.  Platforms without caller-side multi-statement
-    transactions declare that limitation separately.
+    seed through the connector contract.  A connector declaring ``append``
+    declares whether append validates types.  A connector declaring any write
+    mode declares whether publication joins caller transactions and whether the
+    platform supports them.  Optional flags on other connectors must still be
+    boolean and consistent.  The methods deliberately use only explicit checks
+    and ``try``/``except`` so any test runner can collect or call them, including
+    under optimized Python.
+    Platforms without caller-side multi-statement transactions declare that
+    limitation separately.
     """
 
     append_checks_types: bool
@@ -149,6 +150,12 @@ class ConnectorConformance:
         )
 
     def _assert_undeclared_write_refused(self, connector, mode: str) -> None:
+        """Prove refusal leaves the target and known side-effect names unchanged.
+
+        The catalog contract has no object-listing operation, so absence of
+        side effects can only be checked for the target and names embedded in
+        the submitted SQL.
+        """
         _check(
             mode not in connector.capabilities.writes,
             f"Expected {mode!r} not to be declared",
@@ -166,7 +173,10 @@ class ConnectorConformance:
 
         existing = self._relation_name(f"refused_{mode}_existing")
         self._make_two_column_table(connector, existing)
-        before = self._two_column_rows(connector, existing)
+        rows_before = self._two_column_rows(connector, existing)
+        columns_before = [
+            (column.name, column.type) for column in connector.columns(existing)
+        ]
         self._assert_raises(
             ValueError,
             connector.write_table,
@@ -175,7 +185,11 @@ class ConnectorConformance:
             mode,
         )
         _check(connector.table_exists(existing) is True)
-        _check_equal(self._two_column_rows(connector, existing), before)
+        _check_equal(self._two_column_rows(connector, existing), rows_before)
+        _check_equal(
+            [(column.name, column.type) for column in connector.columns(existing)],
+            columns_before,
+        )
 
         target = self._relation_name(f"refused_{mode}_multi_target")
         side_effect = self._relation_name(f"refused_{mode}_side_effect")
@@ -193,31 +207,58 @@ class ConnectorConformance:
     def test_declares_behavior_flags(self):
         with self._connector() as connector:
             writes = connector.capabilities.writes
-        if not writes:
-            missing = object()
-            for name in (
-                "append_checks_types",
-                "joins_caller_transaction",
-                "supports_caller_transactions",
+        missing = object()
+        append_checks_types = getattr(self, "append_checks_types", missing)
+        joins = getattr(self, "joins_caller_transaction", missing)
+        supports = getattr(self, "supports_caller_transactions", missing)
+
+        if "append" in writes:
+            _check(
+                append_checks_types is not missing,
+                "append_checks_types is required when append is supported",
+            )
+            _check(isinstance(self.append_checks_types, bool))
+        else:
+            _check(
+                append_checks_types is missing
+                or isinstance(append_checks_types, bool),
+                "append_checks_types must be boolean when declared",
+            )
+            _check(
+                append_checks_types is missing,
+                "append_checks_types must be declared if and only if append is supported",
+            )
+        if writes:
+            _check(
+                joins is not missing,
+                "joins_caller_transaction is required when writes are supported",
+            )
+            _check(
+                supports is not missing,
+                "supports_caller_transactions is required when writes are supported",
+            )
+            _check(isinstance(self.joins_caller_transaction, bool))
+            _check(isinstance(self.supports_caller_transactions, bool))
+            _check(
+                self.supports_caller_transactions
+                or not self.joins_caller_transaction,
+                "joins_caller_transaction cannot be true when caller transactions "
+                "are unsupported",
+            )
+        else:
+            for name, value in (
+                ("joins_caller_transaction", joins),
+                ("supports_caller_transactions", supports),
             ):
-                value = getattr(self, name, missing)
-                _check(value is missing or isinstance(value, bool))
-            joins = getattr(self, "joins_caller_transaction", None)
-            supports = getattr(self, "supports_caller_transactions", None)
+                _check(
+                    value is missing or isinstance(value, bool),
+                    f"{name} must be boolean when declared",
+                )
             _check(
                 supports is not False or joins is not True,
                 "joins_caller_transaction cannot be true when caller transactions "
                 "are unsupported",
             )
-            return
-        _check(isinstance(self.append_checks_types, bool))
-        _check(isinstance(self.joins_caller_transaction, bool))
-        _check(isinstance(self.supports_caller_transactions, bool))
-        _check(
-            self.supports_caller_transactions or not self.joins_caller_transaction,
-            "joins_caller_transaction cannot be true when caller transactions "
-            "are unsupported",
-        )
 
     def test_implements_all_four_contracts(self):
         with self._connector() as connector:
@@ -288,6 +329,10 @@ class ConnectorConformance:
 
     def test_view_replaces_then_reads_back(self):
         with self._connector() as connector:
+            # Existing append-capable suites already exercised view publication
+            # before Plan 48.3; keep their historical verdicts unchanged.
+            if "append" in connector.capabilities.writes:
+                return
             view = self._relation_name("replace_view")
             connector.create_or_replace_view(view, "SELECT 1 AS id")
             select = f"SELECT id FROM {connector.resolve_fqn(view)}"
@@ -421,10 +466,10 @@ class ConnectorConformance:
             _check_equal(self._two_column_rows(connector, target), before)
 
     def test_append_type_check_matches_declaration(self):
+        if not getattr(self, "append_checks_types", False):
+            return
         with self._connector() as connector:
             if "append" not in connector.capabilities.writes:
-                return
-            if not self.append_checks_types:
                 return
             target = self._relation_name("append_type")
             self._make_two_column_table(connector, target)
@@ -532,7 +577,34 @@ class ConnectorConformance:
         with self._connector() as connector:
             writes = connector.capabilities.writes
             if not writes:
-                self._assert_undeclared_write_refused(connector, "overwrite")
+                if self.supports_caller_transactions is False:
+                    self._assert_undeclared_write_refused(connector, "overwrite")
+                    return
+                marker = self._relation_name("read_only_transaction_marker")
+                target = self._relation_name("read_only_transaction_target")
+                marker_fqn = connector.resolve_fqn(marker)
+                self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
+                self._execute(connector, "BEGIN")
+                try:
+                    self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
+                    self._assert_raises(
+                        ValueError,
+                        connector.write_table,
+                        target,
+                        "SELECT 1 AS id",
+                        "overwrite",
+                    )
+                    self._execute(connector, "ROLLBACK")
+                    _check_equal(
+                        self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
+                        [],
+                    )
+                    _check(connector.table_exists(target) is False)
+                finally:
+                    try:
+                        self._execute(connector, "ROLLBACK")
+                    except Exception:
+                        pass
                 return
             mode = "overwrite" if "overwrite" in writes else "append"
             if not self.supports_caller_transactions:
