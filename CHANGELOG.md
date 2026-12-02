@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Plan 48.1 — Fabric is a guarded T-SQL render target.** The new `fabric`
+  target applies a closed post-render function allowlist, name-only AST
+  corrections for `VAR` and `APPROX_COUNT_DISTINCT`, and named refusals for
+  unsupported functions, array indexing, `USING`, `FIRST`/`LAST`, and SELECT
+  aliases in `HAVING`. Its provisional capability-matrix column is entirely
+  conditional pending Warehouse parity in 48.2; no Fabric capability is
+  `Supported`.
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the
   development dependency supports the tested `>=1.5.6,<3` range.

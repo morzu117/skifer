@@ -136,6 +136,12 @@ def test_snowflake_has_no_executed_parity_even_with_a_connector():
             assert status.reason == "parity not executed against a Snowflake account"
 
 
+def test_fabric_starts_uniformly_conditional_without_supported_capabilities():
+    expected = Conditional("parity not executed against a Fabric Warehouse")
+    assert MATRIX["fabric"]
+    assert all(status == expected for status in MATRIX["fabric"].values())
+
+
 # --- Plan 47.5: value-conditioned keys --------------------------------------------------
 
 #: Declared by hand, like the matrix itself: these keys come from a filter *value*,

@@ -27,13 +27,15 @@ REFUSED_CASES = {
 REFUSED_CASES.update(
     {
         "split_literal": re.compile(
-            r"\b(?:regexp_split\s*\(|split\b)", re.IGNORECASE
+            r"(?:\bREGEXP_SPLIT\b|\bSPLIT\b|['\"]?op:split['\"]?)"
         ),
-        "date_formats": re.compile(r"\b(?:to_date|str_to_time)\s*\(", re.IGNORECASE),
+        "date_formats": re.compile(
+            r"(?:\bTO_DATE\b|\bSTR_TO_TIME\b|['\"]?op:to_date['\"]?)"
+        ),
         "functional_dependency_first_last": re.compile(
-            r"\b(?:first|last|using)\s*\(", re.IGNORECASE
+            r"(?:\bFIRST\b|\bLAST\b|\bUSING\b|['\"]?agg:(?:first|last)['\"]?)"
         ),
-        "aggregates_having": re.compile(r"\bhaving\b", re.IGNORECASE),
+        "aggregates_having": re.compile(r"\bHAVING\b"),
     }
 )
 RENDERED_CASE_IDS = {
@@ -64,13 +66,6 @@ FORBIDDEN_FABRIC_SQL = re.compile(
     r"|\sUSING\s|\bUSING\s*\(",
     re.IGNORECASE,
 )
-FABRIC_RENDER_XFAIL = pytest.mark.xfail(
-    strict=True,
-    raises=(SqlCompilationError, AssertionError),
-    reason="Plan 48.1 adds the fabric target and its render guard",
-)
-
-
 def _having_select_aliases(statement: exp.Expression) -> set[str]:
     references = set()
     for select in statement.find_all(exp.Select):
@@ -91,7 +86,6 @@ def _having_select_aliases(statement: exp.Expression) -> set[str]:
     return references
 
 
-@FABRIC_RENDER_XFAIL
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
 def test_fabric_render_probe(case):
     parsed = parse_to_ir(parse_schema(case.yaml))
@@ -110,7 +104,6 @@ def test_fabric_render_probe(case):
     assert rendered == golden
 
 
-@FABRIC_RENDER_XFAIL
 @pytest.mark.parametrize("case", RENDERED_CASES, ids=lambda case: case.id)
 def test_rendered_fabric_sql_has_no_known_faulty_construct(case):
     rendered = compile_select(
@@ -161,14 +154,18 @@ def test_forbidden_fabric_sql_pattern(sql, is_forbidden):
 @pytest.mark.parametrize(
     ("case_id", "message", "matches"),
     [
-        ("split_literal", "split", True),
+        ("split_literal", "SPLIT", True),
         ("split_literal", "REGEXP_SPLIT([sku], '-')", True),
+        ("split_literal", "'op:split': unavailable", True),
         ("split_literal", "plastic", False),
         ("date_formats", "TO_DATE([d], 'yyyy-MM-dd')", True),
         ("date_formats", "STR_TO_TIME([d], '%Y-%m-%d')", True),
+        ("date_formats", "'op:to_date': unavailable", True),
         ("functional_dependency_first_last", "FIRST([c])", True),
         ("functional_dependency_first_last", "LAST([c])", True),
         ("functional_dependency_first_last", "USING ([country])", True),
+        ("functional_dependency_first_last", "'agg:first': unavailable", True),
+        ("functional_dependency_first_last", "'agg:last': unavailable", True),
         ("functional_dependency_first_last", "last statement", False),
         ("aggregates_having", "HAVING [nb_orders] > '1'", True),
         ("aggregates_having", "behaving normally", False),

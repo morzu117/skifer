@@ -2,6 +2,7 @@
 
 DuckDB support is explicitly promoted by executed parity (46.3); Snowflake
 parity remains pending (46.6).
+Fabric starts uniformly conditional until its Warehouse parity point is executed (48.2).
 """
 
 from dataclasses import dataclass, field
@@ -70,6 +71,7 @@ _matrix: dict[str, dict[str, Status]] = {
     "databricks": {key: Supported() for key in _KEYS},
     "duckdb": {key: Conditional("parity not executed for this key (Plan 46.3)") for key in _KEYS},
     "snowflake": {key: Conditional("parity not executed against a Snowflake account") for key in _KEYS},
+    "fabric": {key: Conditional("parity not executed against a Fabric Warehouse") for key in _KEYS},
 }
 for _key in _DUCKDB_PROVEN:
     _matrix["duckdb"][_key] = Supported()

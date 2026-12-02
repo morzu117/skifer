@@ -148,3 +148,9 @@ def test_rows_contract_has_bounded_native_row_signature():
 def test_capabilities_accept_explicit_contract_version():
     capabilities = ConnectorCapabilities("snowflake", {"append"}, contract_version=2)
     assert capabilities.contract_version == 2
+
+
+def test_capabilities_accept_fabric_dialect():
+    capabilities = ConnectorCapabilities("fabric", {"append"})
+    assert capabilities.dialect == "fabric"
+    assert capabilities.writes == frozenset({"append"})
