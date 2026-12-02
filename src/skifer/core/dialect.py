@@ -142,6 +142,16 @@ def _fabric_is_unsigned_integer_param(param, exp) -> bool:
     )
 
 
+def _fabric_is_integer_literal(node, exp, *, minimum: int) -> bool:
+    return (
+        isinstance(node, exp.Literal)
+        and not node.is_string
+        and str(node.this).isascii()
+        and str(node.this).isdigit()
+        and int(node.this) >= minimum
+    )
+
+
 def _guard_fabric_cast_type(data_type, exp, *, rendered: bool) -> None:
     name = data_type.this.name
     # Fabric's parser models LEN(x) as Length(Cast(x, TEXT)); that cast is not
@@ -160,13 +170,19 @@ def _guard_fabric_cast_type(data_type, exp, *, rendered: bool) -> None:
     params = list(data_type.expressions)
     if not rendered:
         if name == "DECIMAL":
-            valid = len(params) in (0, 1, 2) and all(
+            valid = len(params) in (1, 2) and all(
                 _fabric_is_unsigned_integer_param(item, exp) for item in params
             )
-            if valid and params:
+            if valid:
                 precision = int(params[0].this.this)
                 scale = int(params[1].this.this) if len(params) == 2 else 0
                 valid = 1 <= precision <= 38 and 0 <= scale <= precision
+        elif name == "BINARY":
+            valid = len(params) == 1 and _fabric_is_unsigned_integer_param(
+                params[0], exp
+            )
+            if valid:
+                valid = 1 <= int(params[0].this.this) <= 8000
         else:
             valid = not params
         if not valid:
@@ -186,13 +202,17 @@ def _guard_fabric_cast_type(data_type, exp, *, rendered: bool) -> None:
         else:
             valid = False
     elif name == "DECIMAL":
-        valid = len(params) in (0, 1, 2) and all(
+        valid = len(params) in (1, 2) and all(
             _fabric_is_unsigned_integer_param(item, exp) for item in params
         )
-        if valid and params:
+        if valid:
             precision = int(params[0].this.this)
             scale = int(params[1].this.this) if len(params) == 2 else 0
             valid = 1 <= precision <= 38 and 0 <= scale <= precision
+    elif name == "BINARY":
+        valid = len(params) == 1 and _fabric_is_unsigned_integer_param(params[0], exp)
+        if valid:
+            valid = 1 <= int(params[0].this.this) <= 8000
     elif name == "DATETIME2":
         valid = len(params) == 1 and _fabric_is_unsigned_integer_param(params[0], exp)
         if valid:
@@ -232,6 +252,39 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
             _fabric_refuse("NATURAL JOIN")
         if join.args.get("using"):
             _fabric_refuse("USING")
+        if rendered:
+            if join.args.get("kind") not in {None, "INNER", "CROSS", "OUTER"}:
+                _fabric_refuse("JOIN kind")
+            if join.args.get("side") not in {None, "LEFT", "RIGHT", "FULL"}:
+                _fabric_refuse("JOIN side")
+    for set_operation in statement.find_all(exp.Union, exp.Intersect, exp.Except):
+        if isinstance(set_operation, exp.Union) and set_operation.args.get("by_name"):
+            _fabric_refuse("UNION BY NAME")
+        if (
+            isinstance(set_operation, (exp.Intersect, exp.Except))
+            and set_operation.args.get("distinct") is False
+        ):
+            _fabric_refuse(f"{type(set_operation).__name__.upper()} ALL")
+    if statement.find(exp.Escape) is not None:
+        _fabric_refuse("LIKE ESCAPE")
+    for like in statement.find_all(exp.Like):
+        pattern = like.expression
+        if (
+            not isinstance(pattern, exp.Literal)
+            or not pattern.is_string
+            or any(character in str(pattern.this) for character in "[]\\")
+        ):
+            _fabric_refuse("LIKE pattern")
+    for substring in statement.find_all(exp.Substring):
+        start = substring.args.get("start")
+        length = substring.args.get("length")
+        if start is not None and not _fabric_is_integer_literal(start, exp, minimum=1):
+            _fabric_refuse("SUBSTRING start")
+        if length is not None and not _fabric_is_integer_literal(length, exp, minimum=0):
+            _fabric_refuse("SUBSTRING length")
+    for distinct in statement.find_all(exp.Distinct):
+        if isinstance(distinct.parent, exp.AggFunc) and len(distinct.expressions) != 1:
+            _fabric_refuse("aggregate DISTINCT arity")
     if statement.find(exp.Lambda) is not None:
         _fabric_refuse("lambda")
     for function in statement.find_all(exp.Func):
@@ -260,6 +313,15 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
         _fabric_refuse("INTERVAL")
     if statement.find(exp.ILike) is not None:
         _fabric_refuse("ILIKE")
+    for variable in statement.find_all(exp.Var):
+        parameter = variable.parent
+        data_type = parameter.parent if isinstance(parameter, exp.DataTypeParam) else None
+        if not (
+            isinstance(data_type, exp.DataType)
+            and data_type.this.name == "VARCHAR"
+            and variable.this == "MAX"
+        ):
+            _fabric_refuse("Var")
     for star in statement.find_all(exp.Star):
         if any(star.args.get(key) for key in ("except_", "replace", "rename", "ilike")):
             _fabric_refuse("star EXCEPT/REPLACE")
@@ -355,7 +417,9 @@ def render(sql: str, target: str) -> str:
     if target == "fabric":
         try:
             return _render_fabric(source, sqlglot, exp, ErrorLevel)
-        except SqlglotError:
+        except DialectError:
+            raise
+        except Exception:
             pass
         raise DialectError("SQL cannot be rendered for 'fabric'.") from None
     try:

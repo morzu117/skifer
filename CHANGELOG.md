@@ -179,10 +179,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both the parsed source tree and the rendered tree: query roots, node classes,
   scalar cast types and function arities must all be explicitly admitted. Name-only
   AST corrections render `VAR` and `APPROX_COUNT_DISTINCT`; DDL/DML, unsupported
-  functions and types, non-T-SQL constructs, projected predicates, and SELECT aliases
-  in `HAVING` are refused by name. Its provisional capability-matrix column is
-  entirely conditional pending Warehouse parity in 48.2; no Fabric capability is
-  `Supported`.
+  functions and types, non-T-SQL constructs, projected predicates, SELECT aliases
+  in `HAVING`, LIKE patterns whose bracket or backslash semantics differ in T-SQL,
+  and SUBSTRING calls without a literal one-based start and non-negative length are
+  refused by name. Its provisional capability-matrix column is entirely conditional
+  pending Warehouse parity in 48.2; no Fabric capability is `Supported`.
 - **Plan 47.17 — Spark and Databricks implement the shared connector contract.**
   `SparkConnector` adapts an existing `SparkBackend` to the four narrow connector
   protocols, including bounded row dictionaries, literal FQN resolution, analyzed

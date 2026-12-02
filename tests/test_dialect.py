@@ -225,6 +225,97 @@ def test_fabric_two_statements_are_refused():
         render("SELECT 1; SELECT 2", "fabric")
 
 
+def _compile_fabric_yaml(schema):
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.schema_loader import parse_schema
+    from skifer.core.sql_compiler import compile_select
+
+    return compile_select(parse_to_ir(parse_schema(schema)), dialect="fabric")
+
+
+def test_fabric_yaml_refuses_like_pattern_with_tsql_character_class():
+    from skifer.core.sql_compiler import SqlCompilationError
+
+    with pytest.raises(SqlCompilationError, match="LIKE pattern") as raised:
+        _compile_fabric_yaml("""
+            tables: [{name: products, alias: p, filter: ["sku:contains:[x]"]}]
+            select_final: [[sku, sku]]
+        """)
+    assert "[x]" not in str(raised.value)
+
+
+def test_fabric_yaml_accepts_literal_starts_with_pattern():
+    assert _compile_fabric_yaml("""
+        tables: [{name: products, alias: p, filter: ["sku:starts_with:AB"]}]
+        select_final: [[sku, sku]]
+    """) == (
+        "WITH [p] AS (SELECT * FROM [products] WHERE [sku] LIKE 'AB%') "
+        "SELECT [sku] AS [sku] FROM [p]"
+    )
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "sku LIKE other_pattern",
+        "sku LIKE '%[x]%'",
+        "sku NOT LIKE '%x]%'",
+        r"sku LIKE '%x\%'",
+    ],
+)
+def test_fabric_refuses_nonliteral_or_semantically_different_like_patterns(predicate):
+    with pytest.raises(DialectError, match="LIKE pattern") as raised:
+        render(f"SELECT sku FROM products WHERE {predicate}", "fabric")
+    assert predicate not in str(raised.value)
+
+
+def test_fabric_refuses_explicit_like_escape():
+    with pytest.raises(DialectError, match="LIKE ESCAPE"):
+        render("SELECT sku FROM products WHERE sku LIKE 'AB!%' ESCAPE '!'", "fabric")
+
+
+def test_fabric_yaml_refuses_zero_substring_start():
+    from skifer.core.sql_compiler import SqlCompilationError
+
+    with pytest.raises(SqlCompilationError, match="SUBSTRING start"):
+        _compile_fabric_yaml("""
+            tables: [{name: products, alias: p}]
+            select_final: [[sku, s, ["substring:0,2"]]]
+        """)
+
+
+def test_fabric_yaml_accepts_one_based_literal_substrings():
+    assert _compile_fabric_yaml("""
+        tables: [{name: products, alias: p}]
+        select_final:
+          - [sku, prefix, ["substring:1,2"]]
+          - [sku, middle, ["substring:4,3"]]
+    """) == (
+        "WITH [p] AS (SELECT * FROM [products]) SELECT "
+        "SUBSTRING([sku], 1, 2) AS [prefix], "
+        "SUBSTRING([sku], 4, 3) AS [middle] FROM [p]"
+    )
+
+
+def test_fabric_substring_accepts_zero_literal_length():
+    assert render("SELECT SUBSTRING(a, 1, 0) FROM t", "fabric") == (
+        "SELECT SUBSTRING([a], 1, 0) FROM [t]"
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql", "parameter"),
+    [
+        ("SELECT SUBSTRING(a, start_at, 2) FROM t", "start"),
+        ("SELECT SUBSTRING(a, 1, size) FROM t", "length"),
+        ("SELECT SUBSTRING(a, 1, -1) FROM t", "length"),
+    ],
+)
+def test_fabric_substring_requires_bounded_integer_literals(sql, parameter):
+    with pytest.raises(DialectError, match=f"SUBSTRING {parameter}"):
+        render(sql, "fabric")
+
+
 def test_fabric_rendered_output_must_also_be_exactly_one_statement(monkeypatch):
     original_parse = sqlglot.parse
 
@@ -292,6 +383,32 @@ def test_fabric_query_roots_are_accepted(sql, expected):
 
 
 @pytest.mark.parametrize(
+    ("sql", "construction"),
+    [
+        (
+            "SELECT a FROM t EXCEPT ALL SELECT a FROM u",
+            "EXCEPT ALL",
+        ),
+        (
+            "SELECT a FROM t INTERSECT ALL SELECT a FROM u",
+            "INTERSECT ALL",
+        ),
+        (
+            "SELECT a FROM t UNION BY NAME SELECT a FROM u",
+            "UNION BY NAME",
+        ),
+        (
+            "SELECT a FROM t UNION ALL BY NAME SELECT a FROM u",
+            "UNION BY NAME",
+        ),
+    ],
+)
+def test_fabric_refuses_unsupported_set_operation_variants(sql, construction):
+    with pytest.raises(DialectError, match=construction):
+        render(sql, "fabric")
+
+
+@pytest.mark.parametrize(
     ("sql", "function_name"),
     [
         ("SELECT REGEXP_SPLIT(`sku`, '-') FROM `t`", "REGEXP_SPLIT"),
@@ -319,6 +436,26 @@ def test_fabric_closed_guard_refuses_natural_join():
         render("SELECT a FROM t NATURAL JOIN u", "fabric")
 
 
+@pytest.mark.parametrize(
+    ("argument", "value", "message"),
+    [("kind", "SEMI", "JOIN kind"), ("side", "MIDDLE", "JOIN side")],
+)
+def test_fabric_join_arguments_are_closed_on_rendered_tree(
+    monkeypatch, argument, value, message
+):
+    original_parse = sqlglot.parse
+
+    def parse_with_unsupported_join_argument(sql, *args, **kwargs):
+        statements = original_parse(sql, *args, **kwargs)
+        if kwargs.get("read") == "fabric":
+            statements[0].find(sqlglot.exp.Join).set(argument, value)
+        return statements
+
+    monkeypatch.setattr(sqlglot, "parse", parse_with_unsupported_join_argument)
+    with pytest.raises(DialectError, match=message):
+        render("SELECT * FROM a JOIN b ON a.id = b.id", "fabric")
+
+
 @pytest.mark.parametrize("type_sql", ["ARRAY<INT>", "MAP<STRING,INT>", "STRUCT<x:INT>"])
 def test_fabric_closed_guard_refuses_nested_cast_types(type_sql):
     with pytest.raises(DialectError, match=r"data type (ARRAY|MAP|STRUCT)"):
@@ -340,7 +477,7 @@ def test_fabric_closed_guard_refuses_nested_cast_types(type_sql):
         ("BOOLEAN", "BIT"),
         ("DATE", "DATE"),
         ("TIMESTAMP", "DATETIME2"),
-        ("BINARY", "BINARY"),
+        ("BINARY(10)", "BINARY"),
     ],
 )
 def test_fabric_closed_guard_accepts_compiler_scalar_cast_types(
@@ -357,6 +494,38 @@ def test_fabric_closed_guard_refuses_invalid_decimal_bounds_without_value():
         render("SELECT CAST(a AS DECIMAL(99, 2)) FROM private_table", "fabric")
     assert "99" not in str(raised.value)
     assert "private_table" not in str(raised.value)
+
+
+@pytest.mark.parametrize("type_sql", ["DECIMAL", "BINARY"])
+def test_fabric_closed_guard_refuses_unbounded_types(type_sql):
+    with pytest.raises(DialectError, match=rf"{type_sql} cast parameters"):
+        render(f"SELECT CAST(a AS {type_sql}) FROM private_table", "fabric")
+
+
+def test_fabric_closed_guard_preserves_bounded_decimal_and_binary_parameters():
+    assert render(
+        "SELECT CAST(a AS DECIMAL(10,2)), CAST(b AS BINARY(16)) FROM t", "fabric"
+    ) == (
+        "SELECT TRY_CAST([a] AS DECIMAL(10, 2)), "
+        "TRY_CAST([b] AS BINARY(16)) FROM [t]"
+    )
+
+
+def test_fabric_var_is_only_allowed_in_varchar_max_type_parameter():
+    with pytest.raises(DialectError, match="Var") as raised:
+        render("SELECT $private_parameter", "fabric")
+    assert "private_parameter" not in str(raised.value)
+    assert render("SELECT CAST(a AS STRING) FROM t", "fabric") == (
+        "SELECT TRY_CAST([a] AS VARCHAR(MAX)) FROM [t]"
+    )
+
+
+def test_fabric_aggregate_distinct_accepts_exactly_one_expression():
+    with pytest.raises(DialectError, match="aggregate DISTINCT arity"):
+        render("SELECT COUNT(DISTINCT a, b) FROM t", "fabric")
+    assert render("SELECT COUNT(DISTINCT a) FROM t", "fabric") == (
+        "SELECT COUNT_BIG(DISTINCT [a]) FROM [t]"
+    )
 
 
 def test_fabric_closed_guard_refuses_interval():
@@ -476,6 +645,29 @@ def test_fabric_parse_error_has_no_sqlglot_exception_chain():
     assert raised.value.__context__ is None
     assert raised.value.__suppress_context__ is True
     assert "private_value" not in str(raised.value)
+
+
+@pytest.mark.parametrize("failure", [RecursionError, ValueError])
+def test_fabric_unexpected_render_errors_are_sanitized(monkeypatch, failure):
+    def fail_without_exposing_sql(*args, **kwargs):
+        raise failure("private rendered SQL")
+
+    monkeypatch.setattr(sqlglot, "parse", fail_without_exposing_sql)
+    with pytest.raises(DialectError, match=r"^SQL cannot be rendered for 'fabric'\.$") as raised:
+        render("SELECT private_source FROM private_table", "fabric")
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert raised.value.__suppress_context__ is True
+    assert "private" not in str(raised.value)
+
+
+def test_fabric_huge_type_parameter_error_is_sanitized():
+    private_parameter = "9" * 5000
+    with pytest.raises(DialectError, match=r"^SQL cannot be rendered for 'fabric'\.$") as raised:
+        render(f"SELECT CAST(a AS DECIMAL({private_parameter}, 2)) FROM t", "fabric")
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
+    assert private_parameter not in str(raised.value)
 
 
 def test_fabric_closed_guard_error_does_not_copy_literal():
