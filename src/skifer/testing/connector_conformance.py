@@ -49,11 +49,15 @@ class ConnectorConformance:
     under optimized Python.
     Platforms without caller-side multi-statement transactions declare that
     limitation separately.
+    Platforms with different caller transaction syntax
+    override :attr:`caller_begin_sql` and :attr:`caller_rollback_sql`.
     """
 
     append_checks_types: bool
     joins_caller_transaction: bool
     supports_caller_transactions: bool = True
+    caller_begin_sql: str = "BEGIN"
+    caller_rollback_sql: str = "ROLLBACK"
 
     def make_connector(self):
         """Return a fresh connector whose catalog may be changed by one check."""
@@ -584,7 +588,7 @@ class ConnectorConformance:
                 target = self._relation_name("read_only_transaction_target")
                 marker_fqn = connector.resolve_fqn(marker)
                 self._execute(connector, f"CREATE TABLE {marker_fqn} (id INTEGER)")
-                self._execute(connector, "BEGIN")
+                self._execute(connector, self.caller_begin_sql)
                 try:
                     self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                     self._assert_raises(
@@ -594,7 +598,7 @@ class ConnectorConformance:
                         "SELECT 1 AS id",
                         "overwrite",
                     )
-                    self._execute(connector, "ROLLBACK")
+                    self._execute(connector, self.caller_rollback_sql)
                     _check_equal(
                         self._read_rows(connector, f"SELECT id FROM {marker_fqn}"),
                         [],
@@ -602,7 +606,7 @@ class ConnectorConformance:
                     _check(connector.table_exists(target) is False)
                 finally:
                     try:
-                        self._execute(connector, "ROLLBACK")
+                        self._execute(connector, self.caller_rollback_sql)
                     except Exception:
                         pass
                 return
@@ -631,7 +635,7 @@ class ConnectorConformance:
             if mode == "append":
                 self._make_two_column_table(connector, target)
                 before = self._two_column_rows(connector, target)
-            self._execute(connector, "BEGIN")
+            self._execute(connector, self.caller_begin_sql)
             try:
                 self._execute(connector, f"INSERT INTO {marker_fqn} VALUES (1)")
                 if self.joins_caller_transaction:
@@ -652,7 +656,7 @@ class ConnectorConformance:
                         else "SELECT 1 AS id",
                         mode,
                     )
-                self._execute(connector, "ROLLBACK")
+                self._execute(connector, self.caller_rollback_sql)
                 _check(connector.table_exists(marker) is True)
                 _check_equal(
                     self._read_rows(connector, f"SELECT id FROM {marker_fqn}"), []
@@ -663,7 +667,7 @@ class ConnectorConformance:
                     _check_equal(self._two_column_rows(connector, target), before)
             finally:
                 try:
-                    self._execute(connector, "ROLLBACK")
+                    self._execute(connector, self.caller_rollback_sql)
                 except Exception:
                     pass
 

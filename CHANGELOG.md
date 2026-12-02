@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now preserve known target schemas and caller transactions, append-only
   connectors exercise every write branch, and capability-dependent behavior
   flags and view checks preserve existing connector verdicts.
+  Connectors may override caller transaction statements for platform-specific SQL.
 - **Plan 48.2 — Fabric capabilities now carry motivated T-SQL boundaries.** The
   Fabric column explicitly refuses non-portable raw Spark SQL, split, date parsing,
   first/last aggregates, and Spark backslash LIKE semantics; it records reviewed

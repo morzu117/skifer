@@ -812,6 +812,37 @@ def test_conformance_detects_non_atomic_transactionless_publication():
     )
 
 
+def test_conformance_uses_overridable_caller_transaction_statements():
+    executed = []
+
+    class RecordingConnector(DuckDBConnector):
+        def execute_sql_with_metadata(self, sql):
+            executed.append(sql)
+            translations = {
+                "BEGIN TRANSACTION": "BEGIN",
+                "ROLLBACK TRANSACTION": "ROLLBACK",
+            }
+            return super().execute_sql_with_metadata(translations.get(sql, sql))
+
+    class Suite(ConnectorConformance):
+        append_checks_types = True
+        joins_caller_transaction = True
+        caller_begin_sql = "BEGIN TRANSACTION"
+        caller_rollback_sql = "ROLLBACK TRANSACTION"
+
+        def make_connector(self):
+            return RecordingConnector()
+
+    Suite().test_publication_obeys_caller_transaction_declaration()
+
+    assert ConnectorConformance.caller_begin_sql == "BEGIN"
+    assert ConnectorConformance.caller_rollback_sql == "ROLLBACK"
+    assert "BEGIN TRANSACTION" in executed
+    assert "ROLLBACK TRANSACTION" in executed
+    assert "BEGIN" not in executed
+    assert "ROLLBACK" not in executed
+
+
 class ConformanceSentinel(BaseException):
     pass
 
