@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Plan 48.2 — Fabric capabilities now carry motivated T-SQL boundaries.** The
+  Fabric column explicitly refuses non-portable raw Spark SQL, split, date parsing,
+  first/last aggregates, and Spark backslash LIKE semantics; it records reviewed
+  conditions for casts, text and numeric semantics, approximate distinct counts,
+  LIKE patterns, substrings, and every join shape, while promoting no capability to
+  `Supported` before execution on a Fabric Warehouse.
+
 ### Changed
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the

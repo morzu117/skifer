@@ -136,10 +136,122 @@ def test_snowflake_has_no_executed_parity_even_with_a_connector():
             assert status.reason == "parity not executed against a Snowflake account"
 
 
-def test_fabric_starts_uniformly_conditional_without_supported_capabilities():
+def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilities():
     expected = Conditional("parity not executed against a Fabric Warehouse")
+    base = expected
+    refused = {
+        "filter:sql": Refused(
+            "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
+        ),
+        "op:expr": Refused(
+            "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
+        ),
+        "op:split": Refused(
+            "T-SQL has no indexable SPLIT scalar function; STRING_SPLIT is a table-valued function"
+        ),
+        "op:to_date": Refused(
+            "sqlglot renders every Skifer to_date format through STR_TO_TIME, which the Fabric guard refuses"
+        ),
+        "agg:first": Refused(
+            "T-SQL has no FIRST/LAST aggregate, and the result would be non-deterministic without ORDER BY"
+        ),
+        "agg:last": Refused(
+            "T-SQL has no FIRST/LAST aggregate, and the result would be non-deterministic without ORDER BY"
+        ),
+        "literal:like_backslash": Refused(
+            "'\\' is a LIKE escape on Spark and a literal character on the target"
+        ),
+    }
+    conditional = {
+        "op:cast": Conditional(
+            "TRY_CAST returns NULL where Spark ANSI raises; sqlglot maps type names, and the Fabric guard "
+            "refuses DECIMAL or BINARY without parameters"
+        ),
+        "op:length": Conditional("T-SQL LEN ignores trailing spaces"),
+        "op:round": Conditional(
+            "T-SQL ROUND on FLOAT follows approximate binary floating-point semantics"
+        ),
+        "agg:avg": Conditional("T-SQL AVG over an integer expression returns an integer"),
+        "literal:decimal_text": Conditional(
+            "T-SQL type precedence implicitly converts decimal-looking text according to the compared column type"
+        ),
+        "op:substring": Conditional(
+            "the Fabric guard requires a literal SUBSTRING start greater than or equal to 1"
+        ),
+        "filter:like": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:not_like": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:contains": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:not_contains": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:starts_with": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:ends_with": Conditional(
+            "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+            "character classes are not portable from Spark"
+        ),
+        "filter:equals": Conditional(
+            "T-SQL ignores trailing spaces when comparing strings for equality"
+        ),
+        "filter:not_equals": Conditional(
+            "T-SQL ignores trailing spaces when comparing strings for equality"
+        ),
+        "filter:in": Conditional(
+            "T-SQL ignores trailing spaces when comparing strings for equality"
+        ),
+        "filter:not_in": Conditional(
+            "T-SQL ignores trailing spaces when comparing strings for equality"
+        ),
+        "agg:approx_count_distinct": Conditional(
+            "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
+        ),
+        "join:inner": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+        ),
+        "join:left": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+        ),
+        "join:right": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+        ),
+        "join:full": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+        ),
+        "join:left_semi": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE EXISTS"
+        ),
+        "join:left_anti": Conditional(
+            "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE NOT EXISTS"
+        ),
+        "join:cross": Conditional(
+            "sqlglot renders a keyless cross join as CROSS JOIN, without executed Warehouse parity"
+        ),
+    }
+
     assert MATRIX["fabric"]
-    assert all(status == expected for status in MATRIX["fabric"].values())
+    assert not any(isinstance(status, Supported) for status in MATRIX["fabric"].values())
+    assert {
+        key: status for key, status in MATRIX["fabric"].items() if status != base
+    } == refused | conditional
+    assert {
+        key for key, status in MATRIX["fabric"].items() if isinstance(status, Refused)
+    } == set(refused)
+    assert {
+        key for key, status in MATRIX["fabric"].items()
+        if isinstance(status, Conditional) and status != base
+    } == set(conditional)
 
 
 # --- Plan 47.5: value-conditioned keys --------------------------------------------------

@@ -3,6 +3,8 @@
 DuckDB support is explicitly promoted by executed parity (46.3); Snowflake
 parity remains pending (46.6).
 Fabric starts uniformly conditional until its Warehouse parity point is executed (48.2).
+Plan 48.2 records motivated Fabric refusals and conditional boundaries, but
+no capability is supported before executed Warehouse parity.
 """
 
 from dataclasses import dataclass, field
@@ -137,6 +139,73 @@ _matrix["duckdb"]["agg:last"] = Conditional(
 _matrix["duckdb"]["agg:approx_count_distinct"] = Conditional(
     'approximate algorithms differ by engine; parity proven exact on the canonical dataset '
     '(at most 2 distinct values per group on the canonical dataset)'
+)
+
+# Plan 48.2 — reviewed T-SQL boundaries, still without executed Warehouse parity.
+for _key in ("filter:sql", "op:expr"):
+    _matrix["fabric"][_key] = Refused(
+        "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
+    )
+_matrix["fabric"]["op:split"] = Refused(
+    "T-SQL has no indexable SPLIT scalar function; STRING_SPLIT is a table-valued function"
+)
+_matrix["fabric"]["op:to_date"] = Refused(
+    "sqlglot renders every Skifer to_date format through STR_TO_TIME, which the Fabric guard refuses"
+)
+for _key in ("agg:first", "agg:last"):
+    _matrix["fabric"][_key] = Refused(
+        "T-SQL has no FIRST/LAST aggregate, and the result would be non-deterministic without ORDER BY"
+    )
+_matrix["fabric"]["literal:like_backslash"] = Refused(
+    "'\\' is a LIKE escape on Spark and a literal character on the target"
+)
+
+_matrix["fabric"]["op:cast"] = Conditional(
+    "TRY_CAST returns NULL where Spark ANSI raises; sqlglot maps type names, and the Fabric guard "
+    "refuses DECIMAL or BINARY without parameters"
+)
+_matrix["fabric"]["op:length"] = Conditional(
+    "T-SQL LEN ignores trailing spaces"
+)
+_matrix["fabric"]["op:round"] = Conditional(
+    "T-SQL ROUND on FLOAT follows approximate binary floating-point semantics"
+)
+_matrix["fabric"]["agg:avg"] = Conditional(
+    "T-SQL AVG over an integer expression returns an integer"
+)
+_matrix["fabric"]["literal:decimal_text"] = Conditional(
+    "T-SQL type precedence implicitly converts decimal-looking text according to the compared column type"
+)
+_matrix["fabric"]["op:substring"] = Conditional(
+    "the Fabric guard requires a literal SUBSTRING start greater than or equal to 1"
+)
+for _key in (
+    "filter:like", "filter:not_like", "filter:contains", "filter:not_contains",
+    "filter:starts_with", "filter:ends_with",
+):
+    _matrix["fabric"][_key] = Conditional(
+        "the Fabric guard refuses patterns containing '[', ']', or '\\' because T-SQL LIKE "
+        "character classes are not portable from Spark"
+    )
+for _key in ("filter:equals", "filter:not_equals", "filter:in", "filter:not_in"):
+    _matrix["fabric"][_key] = Conditional(
+        "T-SQL ignores trailing spaces when comparing strings for equality"
+    )
+_matrix["fabric"]["agg:approx_count_distinct"] = Conditional(
+    "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
+)
+for _key in ("join:inner", "join:left", "join:right", "join:full"):
+    _matrix["fabric"][_key] = Conditional(
+        "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+    )
+_matrix["fabric"]["join:left_semi"] = Conditional(
+    "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE EXISTS"
+)
+_matrix["fabric"]["join:left_anti"] = Conditional(
+    "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE NOT EXISTS"
+)
+_matrix["fabric"]["join:cross"] = Conditional(
+    "sqlglot renders a keyless cross join as CROSS JOIN, without executed Warehouse parity"
 )
 MATRIX = MappingProxyType({
     target: MappingProxyType(entries) for target, entries in _matrix.items()
