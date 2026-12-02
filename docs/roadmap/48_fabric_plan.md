@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Statut** | Proposé le 2 décembre 2026. **Aucune décision n'est arbitrée, aucun code n'est écrit.** Les décisions D1 – D8 (§3) sont à trancher par Julien avant le premier brief. |
+| **Statut** | Proposé le 2 décembre 2026. Décisions D1 – D8 arbitrées le même jour (recommandations retenues, §3). Aucun code n'est écrit ; le lancement de l'implémentation reste à déclencher par Julien. |
 | **Branche du plan** | `feat/plan48-fabric` (depuis `main` @ `2f8f0a6`, release 4.2.0) |
 | **Dépôts touchés** | `skifer` (cœur : dialecte, matrice, kit, puis moteur), `skifer-fabric` (**à créer**) |
 | **Suite de** | [Plan 46](46_multi_platform_plan.md) (qui listait Fabric hors périmètre), [Plan 47](47_wheel_boundaries_plan.md) (contrat v1, kit, frontières des wheels), [ADR 0001](../adr/0001-sql-first-multi-platform.md) |
@@ -96,11 +96,14 @@ parce que pilotés par données : `core/capability_matrix.py` (colonne à ajoute
 `tests/test_dialect.py` et `tests/test_capability_matrix.py` (paramétrés sur
 `["duckdb", "snowflake"]`).
 
-## 3. Décisions à arbitrer
+## 3. Décisions (arbitrées le 2 décembre 2026)
 
-| # | Décision | Recommandation |
+Julien a retenu les huit recommandations ci-dessous le 2 décembre 2026, dont le nom
+**`skifer-fabric`** (D1). Elles sont arrêtées : un brief ne les rouvre pas.
+
+| # | Décision | Retenu |
 |---|---|---|
-| **D1** | Nom de la distribution : `skifer-fabric` ou `skifer-fabrics` | **`skifer-fabric`** (module `skifer_fabric`). Le produit s'appelle « Fabric » ; les voisins sont `skifer-duckdb`, `skifer-snowflake`, `skifer-databricks`. Un nom PyPI ne se renomme pas. Disponibilité du nom **non vérifiée** (pas de requête externe lancée). |
+| **D1** | Nom de la distribution | **`skifer-fabric`** (module `skifer_fabric`). Le produit s'appelle « Fabric » ; les voisins sont `skifer-duckdb`, `skifer-snowflake`, `skifer-databricks`. Un nom PyPI ne se renomme pas. Disponibilité du nom **non vérifiée** (pas de requête externe lancée) : à contrôler avant 48.4. |
 | **D2** | Périmètre du premier jalon | **Warehouse T-SQL d'abord** (lots A, B, C), moteur Lakehouse ensuite (lot D). Le premier ne touche pas le moteur et se teste hors ligne ; le second porte la valeur « règles Python » mais exige l'accès dès sa première heure. |
 | **D3** | Clé de cible dans le cœur | **Une seule clé, `fabric`**, pour le T-SQL de Fabric (Warehouse et SQL endpoint). Le Lakehouse Spark n'est pas un dialecte nouveau : c'est du Spark SQL, déjà rendu octet pour octet par la cible `databricks`. Ne pas renommer `databricks` dans ce plan. |
 | **D4** | Run réel avant publication | **Oui, bloquant.** `skifer-snowflake` a été publié sans jamais toucher un compte (Plan 46.6) ; ici l'accès est en cours d'obtention et le §2.1 montre que le rendu non exécuté ne vaut rien. Pas de 0.1 sur PyPI avant 48.9 vert. |
@@ -347,4 +350,5 @@ huit séances** ; les lots A et B peuvent être finis avant que l'accès n'arriv
 
 | Point | État |
 |---|---|
-| 48.0 – 48.18 | Non commencé — en attente de l'arbitrage de D1 – D8. |
+| D1 – D8 | Arbitrées le 2 décembre 2026 (recommandations retenues). |
+| 48.0 – 48.18 | Non commencé — en attente du déclenchement par Julien. |
