@@ -358,4 +358,9 @@ huit séances** ; les lots A et B peuvent être finis avant que l'accès n'arriv
 | 48.1 | **Implémenté** (`8b3507c`, `a233fa1`, `f93e051`) — cible `fabric`, garde fermée sur l'arbre entier (classes de nœuds, types, arités, racine requête), refus des motifs `LIKE` et des départs `SUBSTRING` qui changent de sens. Rendu `databricks`/`duckdb`/`snowflake` inchangé (72/72). « LIMIT → TOP » sans objet : `QueryResolver` n'émet pas de LIMIT. |
 | 48.2 | **Implémenté** (`fb0151f`, `b8c02fe`) — 7 `Refused`, conditions motivées, 0 `Supported`. Écart : `op:to_date` est `Refused` (tout format rend `STR_TO_TIME`). Trou nommé : aucune clé ne couvre `HAVING` sur alias. |
 | 48.3 | **Implémenté** (`0574f6c`, `1805d8f`) — kit lecture seule / mode partiel ; verdicts des connecteurs existants inchangés. |
-| 48.4 – 48.18 | Non commencé. Lot B : dépôt `skifer-fabric` à créer, nom PyPI à vérifier (D1). |
+| 48.4 | **Implémenté hors ligne** dans le dépôt local `~/Projects/skifer-fabric`, branche `feat/plan48-b-connector` (`ff9e8b5`, `0197bd8`) — squelette, packaging, CI et garde D4. Dépôt non poussé ; paquet non publié. |
+| 48.5 | **Implémenté hors ligne** dans le même dépôt local (`3124dbf`, `2169074`) — exécution du SQL appelant, curseur natif et lecture bornée. Non poussé ; rien n'a été exécuté contre Fabric. |
+| 48.6 | **Implémenté hors ligne** dans le même dépôt local (`45285e1`, `7cca468`) — résolution des noms et catalogue exact. Non poussé ; comportement serveur non prouvé. |
+| 48.7 | **Implémenté hors ligne** dans le même dépôt local (`b67b944`, `6b618d2`, `9909b5d`) — vues, tables de transit, transactions D6/D7 et diagnostics d'issue incertaine. Non poussé ; H1–H4 et H11 restent ouvertes. |
+| 48.8 | **Implémenté hors ligne** dans le même dépôt local (`48e461b`, `5791754`) — kit partagé, variantes fautives, goldens et suite réelle écrite mais non exécutée. Non poussé ; aucune capacité promue. |
+| 48.17 | **Partiel** sur `feat/plan48-a-core-tsql` — page d'intégration, tables d'installation, documentation du cœur et exemple 27 hors ligne ajoutés. Reste à finaliser après 48.9 : preuves réelles, statuts de capacité et installation du paquet publié. |

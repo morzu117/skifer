@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Plan 48.17 (partiel) — cible Microsoft Fabric documentée hors ligne.** Une nouvelle
+  page d'intégration décrit les trois surfaces Fabric, la cible T-SQL fermée, sa garde et
+  sa matrice sans aucun `Supported`, ainsi que le connecteur local `skifer-fabric`, sa
+  publication par transit et les hypothèses H1–H11 encore ouvertes. L'exemple 27 compile
+  du T-SQL entre crochets, affiche les conditions motivées et exerce deux refus nommés sans
+  pilote ni connexion. Rien n'a été exécuté contre un Warehouse et le connecteur reste non
+  publié jusqu'au run réel 48.9.
 - Plan 48.3: make the connector conformance kit prove declared read-only and
   partial-write capabilities, with an overridable fixture seeding hook; refusals
   now preserve known target schemas and caller transactions, append-only

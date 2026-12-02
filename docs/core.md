@@ -745,10 +745,15 @@ aucune normalisation automatique n’est appliquée. `current_date` et
 est rendu comme la colonne `"localtimestamp"`. Ces rendus sont épinglés par des tests
 locaux ; ils n’ont pas été exécutés sur un compte Snowflake.
 
-Le langage compile une fois en SQL Spark, puis rend ce SQL pour l'une des trois
-cibles fermées : `databricks`, `duckdb`, `snowflake`. Installer
-`pip install 'skifer[dialects]'` pour les rendus DuckDB et Snowflake ; `sqlglot`
+Le langage compile une fois en SQL Spark, puis rend ce SQL pour l'une des quatre
+cibles fermées : `databricks`, `duckdb`, `snowflake`, `fabric`. Installer
+`pip install 'skifer[dialects]'` pour les rendus DuckDB, Snowflake et Fabric ; `sqlglot`
 est chargé uniquement lors de ces rendus. Databricks conserve le SQL octet pour octet.
+
+La cible `fabric` rend un sous-ensemble fermé de T-SQL et ne porte encore aucune capacité
+`Supported` : le Warehouse réel n'a pas été exécuté. La garde de l'arbre, les limites de la
+matrice et le connecteur non publié sont détaillés dans
+[l'intégration Microsoft Fabric](integrations/fabric.md).
 
 Trois `Protocol` étroits et vérifiables à l'exécution vivent dans `core.connector` :
 
@@ -805,6 +810,8 @@ dépréciation. Ces contrats ne fournissent pas encore les connecteurs de runtim
 Voir l'[ADR 0001 — architecture SQL-first](adr/0001-sql-first-multi-platform.md).
 L'exemple `examples/26_portable_sql/` compile pour Databricks et DuckDB, affiche les capacités
 et exécute le SQL DuckDB sur un Parquet local sans Spark.
+L'exemple `examples/27_fabric_tsql/` compile du T-SQL Fabric hors ligne, affiche les conditions
+non prouvées et montre deux refus nommés sans pilote ni connecteur.
 
 ### Parité exécutée (Plan 46.3)
 
