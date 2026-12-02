@@ -45,5 +45,6 @@ La cible, le connecteur non publié et leurs limites sont documentés dans
 
 ## Next
 
-[26 — Portable SQL](../26_portable_sql/) exécute le SQL rendu contre DuckDB ; cet exemple Fabric
-reste volontairement hors ligne.
+La page [Microsoft Fabric — cible T-SQL et connecteur hors ligne](../../docs/integrations/fabric.md)
+détaille la garde, la matrice, le connecteur non publié et les hypothèses que le run réel devra
+lever.

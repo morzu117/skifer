@@ -18,7 +18,7 @@ remains `skifer` in every case.
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
 | Snowflake | `pip install skifer-snowflake` | The external Snowflake connector and the language core |
-| Microsoft Fabric Warehouse | `pip install skifer-fabric` | The external Fabric connector and the language core; **non publié — Plan 48.9 requis** |
+| Microsoft Fabric Warehouse | `pip install skifer-fabric` | The external Fabric connector and the language core; **not yet published (Plan 48 D4: real Warehouse run 48.9 first)** |
 
 The bare `skifer-engine` distribution deliberately has no `pyspark` or `delta-spark`
 dependency. Its `[spark]` extra is for a classic local Spark runtime. Conversely,

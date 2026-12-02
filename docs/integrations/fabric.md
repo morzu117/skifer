@@ -48,11 +48,14 @@ prouvé contre Fabric (H10).
 
 ## Garde fermée du rendu `fabric`
 
-Le cœur compile d'abord le YAML en SQL Spark, le parse, applique seulement deux corrections de
-nom (`VARIANCE` → `VAR`, `APPROX_COUNT_DISTINCT`), rend le T-SQL avec tous les identifiants entre
-crochets, puis parse de nouveau le résultat. La même garde inspecte l'arbre source et l'arbre
-rendu. La liste de classes de nœuds, de fonctions, d'arités et de types admis est fermée : une
-construction T-SQL valide mais non revue est refusée, pas transmise silencieusement.
+Le cœur compile d'abord le YAML en SQL Spark, le parse, puis Skifer applique exactement deux
+corrections de nom dans l'arbre : `VARIANCE` → `VAR` et
+`APPROX_DISTINCT` → `APPROX_COUNT_DISTINCT`. Les autres traductions de nom observées — notamment
+`COUNT` → `COUNT_BIG`, `CEIL` → `CEILING`, `LENGTH` → `LEN` et `CAST` → `TRY_CAST` — viennent du
+générateur T-SQL `fabric` de sqlglot lui-même, pas de corrections Skifer. Le résultat cite tous
+les identifiants entre crochets, puis est parsé de nouveau. La même garde inspecte l'arbre source
+et l'arbre rendu. La liste de classes de nœuds, de fonctions, d'arités et de types admis est
+fermée : une construction T-SQL valide mais non revue est refusée, pas transmise silencieusement.
 
 Les refus nommés comprennent notamment :
 
@@ -64,7 +67,10 @@ Les refus nommés comprennent notamment :
   longueur n'est pas un entier littéral positif ou nul ;
 - `DECIMAL` ou `BINARY` sans paramètres valides, les types imbriqués et tout type hors de la
   liste fermée ;
-- les nœuds d'addition, soustraction, multiplication et division, absents de la surface admise ;
+- les opérateurs `+`, `-`, `*` et `/`, absents de la surface admise — par exemple
+  `amount * 2` dans le champ `sql:` d'un membre sémantique est refusé ; en particulier, `/` ne
+  peut pas être admis sans preuve ou réécriture car la division de deux entiers reste entière en
+  T-SQL et ne préserve donc pas nécessairement le sens Spark ;
 - un prédicat utilisé comme valeur projetée, une indexation de tableau, `INTERVAL`, `ILIKE`, une
   lambda, `GROUP BY ALL`, `UNION BY NAME`, `INTERSECT ALL`, `EXCEPT ALL` et les variantes
   `* EXCEPT/REPLACE`.
@@ -86,6 +92,7 @@ La matrice du cœur est l'unique source des statuts : **52 `Conditional`, 7 `Ref
 | `op:to_date` | sqlglot rend tous les formats Skifer par `STR_TO_TIME`, que la garde refuse. |
 | `agg:first`, `agg:last` | T-SQL n'a pas ces agrégats et le résultat serait non déterministe sans `ORDER BY`. |
 | `literal:like_backslash` | `\` est un échappement `LIKE` sur Spark et un caractère littéral sur la cible. |
+| jointures à clés de même nom (refus de rendu, hors statut de matrice) | Le compilateur produit `USING`, que la garde Fabric refuse toujours. |
 
 Principales conditions conservées par la compilation :
 
@@ -97,7 +104,10 @@ Principales conditions conservées par la compilation :
 | `agg:avg` | `T-SQL AVG over an integer expression returns an integer` |
 | `agg:sum` | `T-SQL SUM over an INT expression returns INT and raises on overflow; Spark returns BIGINT` |
 | `literal:decimal_text` | `T-SQL type precedence implicitly converts decimal-looking text according to the compared column type` |
-| jointures à clés de même nom | Elles produisent `USING` et la garde les refuse ; des clés de noms différents produisent `ON`, `WHERE EXISTS` ou `WHERE NOT EXISTS` selon le type. |
+| `join:inner`, `join:left`, `join:right`, `join:full`, `join:left_semi`, `join:left_anti` | Ces statuts `Conditional` couvrent seulement des clés de noms différents, rendues par `ON`, `WHERE EXISTS` ou `WHERE NOT EXISTS` selon le type ; des clés de même nom sont un refus de rendu `USING`, pas une condition. |
+
+`join:cross` est le seul autre statut `join:*` : il couvre une jointure sans clé et reste
+`Conditional` faute de parité exécutée sur Warehouse.
 
 Les comparaisons de chaînes, `COUNT(DISTINCT ...)`, les motifs `LIKE`,
 `APPROX_COUNT_DISTINCT`, `SUBSTRING` et plusieurs formes sans divergence connue restent aussi
@@ -112,14 +122,19 @@ exactement en Python après les lectures paramétrées d'`INFORMATION_SCHEMA`. A
 créé implicitement. La collation et la résolution inter-base d'un Warehouse réel restent non
 prouvées.
 
-La publication est limitée à la base configurée. La première partie du FQN doit égaler
-`database`, puis `SELECT DB_NAME()` doit rendre exactement ce même nom avant toute mutation : les
-DDL et `sp_rename` travaillent dans la base courante. La connexion doit avoir
-`connection.autocommit is True` ; un attribut absent, faux ou seulement truthy est refusé.
+Le connecteur limite la publication à la base configurée : la première partie du FQN doit égaler
+`database`, puis il exige que `SELECT DB_NAME()` rende exactement ce même nom avant toute
+mutation. Cette protection repose encore sur deux hypothèses serveur non prouvées : `DB_NAME()`
+identifie fiablement la base courante (H13), et les DDL à deux parties ainsi que `sp_rename`
+s'exécutent bien dans cette base (H14). La connexion doit avoir
+`connection.autocommit is True` ; un attribut absent, faux ou seulement truthy est refusé. Que ce
+mode laisse les transactions explicites du connecteur se comporter comme prévu reste non prouvé
+(H15).
 
-Une vue utilise une instruction `CREATE OR ALTER VIEW`. Pour une table, le connecteur valide une
-unique requête en lecture seule sans réécrire le SQL de l'appelant, puis crée une table de transit
-du même schéma par CTAS :
+Pour une vue, le connecteur émet `CREATE OR ALTER VIEW` ; l'acceptation de cette instruction par
+un Warehouse reste non prouvée (H12). Pour une table, le connecteur valide une unique requête en
+lecture seule sans réécrire le SQL de l'appelant, puis émet un CTAS vers une table de transit du
+même schéma :
 
 - `overwrite` renomme directement le transit si la cible est absente ; sinon, entre
   `BEGIN TRANSACTION` et `COMMIT TRANSACTION`, il supprime la table cible puis appelle
@@ -134,7 +149,7 @@ mutation, ne rejoint ni ne commit une transaction de l'appelant, et contrôle de
 profondeur autour de ses transactions. Les tests hors ligne exercent les séquences, les rollbacks
 et le nettoyage ; ils ne prouvent aucun comportement du serveur.
 
-## Hypothèses ouvertes H1–H11
+## Hypothèses ouvertes H1–H15
 
 | # | Hypothèse encore non prouvée | Point |
 | --- | --- | --- |
@@ -142,13 +157,20 @@ et le nettoyage ; ils ne prouvent aucun comportement du serveur.
 | H2 | `DROP TABLE` + `sp_rename` est atomique pour un lecteur concurrent. | 48.9 |
 | H3 | `@@TRANCOUNT` suffit à garder les transactions à travers les pilotes. | 48.9 |
 | H4 | `TRY_CAST(... AS VARCHAR(MAX))` persiste par CTAS. | 48.9 |
-| H5 | Les divergences de sens relevées par le plan se manifestent comme attendu. | 48.9 |
+| H5 | Les divergences de sens relevées au [§2.1 du plan](../roadmap/48_fabric_plan.md#21-le-rendu-sqlglot-vers-fabric-ne-leve-jamais-et-se-trompe-en-silence) se manifestent comme attendu. | 48.9 |
 | H6 | `INFORMATION_SCHEMA` voit immédiatement un objet créé dans la session. | 48.9 |
 | H7 | Une vue du SQL analytics endpoint survit à la resynchronisation des métadonnées. | 48.10 |
 | H8 | `SHALLOW CLONE` existe sur le runtime Delta Fabric. | 48.11 |
 | H9 | Un FQN à trois parties se résout dans tout notebook. | 48.11 |
 | H10 | Deux curseurs actifs sur une connexion sont acceptés ou refusés de façon observable. | 48.9 |
 | H11 | Fabric accepte CTAS et `sp_rename` dans la transaction explicite utilisée par le connecteur. | 48.9 |
+| H12 | Un Warehouse accepte l'instruction `CREATE OR ALTER VIEW` émise par le connecteur. | 48.9 |
+| H13 | `DB_NAME()` identifie fiablement la base courante sur la connexion Warehouse. | 48.9 |
+| H14 | Les DDL à deux parties et `sp_rename` s'exécutent dans la base courante vérifiée. | 48.9 |
+| H15 | `autocommit=True` n'altère pas les transactions explicites utilisées pour publier. | 48.9 |
+
+H12–H15 sont ajoutées ici après la documentation hors ligne du connecteur : son README, qui
+s'arrête actuellement à H11, devra reprendre ces numéros lors de sa prochaine mise à jour.
 
 La suite réelle est écrite mais n'a pas été exécutée. Tant que 48.9 n'est pas vert, le
 repli D6 est de refuser `overwrite`, jamais de publier non atomiquement.
