@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Plan 48.17 (partial) — document the offline Microsoft Fabric target.** The new
+  integration page distinguishes the three Fabric surfaces, the closed T-SQL render guard,
+  its matrix with no `Supported` capability, and the unpublished local `skifer-fabric`
+  connector. It also records transit-table publication and the open H1–H15 assumptions.
+  Example 27 compiles bracket-quoted T-SQL, reports motivated conditions, and exercises two
+  named refusals without a driver or connection. Nothing has run against a Warehouse, and
+  the connector stays unpublished until the real 48.9 run passes.
+- Plan 48.3: make the connector conformance kit prove declared read-only and
+  partial-write capabilities, with an overridable fixture seeding hook; refusals
+  now preserve known target schemas and caller transactions, append-only
+  connectors exercise every write branch, and capability-dependent behavior
+  flags and view checks preserve existing connector verdicts.
+  Connectors may override caller transaction statements for platform-specific SQL.
+  Refusals are inspected inside the caller transaction before rollback, and every
+  connector declaring overwrite must preserve a seeded target and its schema when
+  the source query fails.
+- **Plan 48.2 — Fabric capabilities now carry motivated T-SQL boundaries.** The
+  Fabric column explicitly refuses non-portable raw Spark SQL, split, date parsing,
+  first/last aggregates, and Spark backslash LIKE semantics; it records reviewed
+  conditions for casts, trailing-space comparisons and distinct counts, integer
+  aggregate overflow, text and numeric semantics, approximate distinct counts,
+  LIKE patterns, substrings, and every join shape. The 24-case probe now confronts
+  the capability report with compilation, and direct render-guard tests cover six
+  `to_date` forms and indexed splits. No capability is promoted to `Supported`
+  before execution on a Fabric Warehouse; HAVING over a measure alias remains an
+  explicitly tested guard-only refusal pending a rewrite-or-refuse decision.
+
 ### Changed
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the
@@ -174,6 +202,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their distribution".
 
 ### Added
+- **Plan 48.1 — Fabric is a guarded T-SQL render target.** The new `fabric`
+  target quotes every identifier with T-SQL brackets and applies closed guards to
+  both the parsed source tree and the rendered tree: query roots, node classes,
+  scalar cast types and function arities must all be explicitly admitted. Name-only
+  AST corrections render `VAR` and `APPROX_COUNT_DISTINCT`; DDL/DML, unsupported
+  functions and types, non-T-SQL constructs, projected predicates, SELECT aliases
+  in `HAVING`, LIKE patterns whose bracket or backslash semantics differ in T-SQL,
+  and SUBSTRING calls without a literal one-based start and non-negative length are
+  refused by name. Its provisional capability-matrix column is entirely conditional
+  pending Warehouse parity in 48.2; no Fabric capability is `Supported`.
 - **Plan 47.17 — Spark and Databricks implement the shared connector contract.**
   `SparkConnector` adapts an existing `SparkBackend` to the four narrow connector
   protocols, including bounded row dictionaries, literal FQN resolution, analyzed

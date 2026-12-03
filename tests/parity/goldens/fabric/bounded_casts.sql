@@ -1,0 +1,1 @@
+WITH [ord] AS (SELECT [order_id] AS [order_id], TRY_CAST([order_id] AS VARCHAR(MAX)) AS [numeric_text], [amount] AS [amount] FROM [orders]) SELECT TRY_CAST([numeric_text] AS FLOAT) AS [number], TRY_CAST([order_id] AS VARCHAR(MAX)) AS [text], TRY_CAST([amount] AS FLOAT) AS [double_amount] FROM [ord]

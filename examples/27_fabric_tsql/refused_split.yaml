@@ -1,0 +1,5 @@
+tables:
+  - name: Sales.Orders
+    alias: ord
+select_final:
+  - [sku, sku_prefix, ["split:-,0"]]

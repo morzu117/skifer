@@ -1,0 +1,1 @@
+WITH [ord] AS (SELECT * FROM [orders]) SELECT [country], STDEV([unit_price]) AS [stdev], VAR([unit_price]) AS [variance] FROM (SELECT * FROM [ord]) AS [_skifer_src] GROUP BY [country]

@@ -1,0 +1,7 @@
+tables:
+  - name: Sales.Orders
+    alias: ord
+    filter:
+      - "country:contains:[x]"
+select_final:
+  - [order_id, order_id]

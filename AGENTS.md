@@ -8,7 +8,7 @@ Declarative YAML schemas ("what") are strictly decoupled from Python business ru
 src/skifer/
   core/         # 12 Spark-free language modules + SkiferEngine/runtime modules split by wheel
     connector.py       # Narrow execution/catalog/publication protocols + ExecutionResult (Plan 46.2)
-    dialect.py         # Lazy SQL rendering: databricks / duckdb / snowflake (Plan 46.2)
+    dialect.py         # Lazy SQL rendering: databricks / duckdb / snowflake / fabric (Plans 46.2, 48.1)
     capability_matrix.py # Explicit supported / conditional / refused operations per target (Plan 46.2)
     pipeline.py        # Stateless connector compile/report/execute/publish orchestration (Plan 47)
     spark_connector.py # Connector-contract adapter over SparkBackend (Plan 47; engine wheel)
@@ -643,7 +643,7 @@ import the engine. CLI surfaces: `skifer api serve|openapi`, incident management
 | [Metric candidates: answer outside the semantic layer, then certify (Plan 44)](docs/roadmap/44_metric_candidates_plan.md) | merged via PR #55 (plan), then #33, #35, #36, #39, #41, #43, #44, #45, #46, #47, #53 (S00–S10) — `b4b3fe0` | **Implemented** (S00–S10). R1 lifted live; D7 decided on 29 October 2026 (hybrid e5-small when a model is configured, BM25 otherwise). Example `examples/25_metric_candidates/`, page `docs/metric_candidates.md`. |
 | [Skifer multi-platform: SQL-first core, connectors, split (Plan 46)](docs/roadmap/46_multi_platform_plan.md) | `feat/plan46-multi-platform` (plan), `feat/plan46-46.0-foundations` | **Implemented (46.0–46.7).** Deviations: 46.6 was delivered without a real Snowflake integration run; the remainder of the wheel split continues in Plan 47. |
 | [Wheel boundaries, shared connector contract, compiler hardening (Plan 47)](docs/roadmap/47_wheel_boundaries_plan.md) | PRs [#60](https://github.com/morzu117/skifer/pull/60), [#61](https://github.com/morzu117/skifer/pull/61), [#62](https://github.com/morzu117/skifer/pull/62), then `feat/plan47-d-docs` | **Implemented (47.0–47.21).** Compiler hardening, shared connector contract/orchestration/conformance kit v1, role/platform wheel boundaries, then synchronized documentation. Connectors: `skifer-duckdb` PR #1 and `skifer-snowflake` PR #1. |
-| [Skifer on Microsoft Fabric: T-SQL target, `skifer-fabric` connector, engine on Lakehouse (Plan 48)](docs/roadmap/48_fabric_plan.md) | `feat/plan48-fabric` (plan) | **Validated on 2 December 2026 (D1–D8 arbitrated, name `skifer-fabric`) — no code, implementation to be triggered.** 19 points in five lots: `fabric` target and render guard in the core, Warehouse connector on a fake cursor, live run blocking publication (M1, 41–69 h), then `skifer-engine` on a Lakehouse (M2, + 15–38 h). Lots C and D need Fabric access. |
+| [Skifer on Microsoft Fabric: T-SQL target, `skifer-fabric` connector, engine on Lakehouse (Plan 48)](docs/roadmap/48_fabric_plan.md) | `feat/plan48-a-core-tsql` (lot A), `feat/plan48-b-connector` (local lot B) | **Lot A implemented; lot B implemented offline in the local `skifer-fabric` repository, not pushed and not published.** Lots C and D remain blocked on Fabric access; no real Warehouse has been executed and D4 blocks publication until 48.9. |
 
 ## Key files
 | File | Purpose |

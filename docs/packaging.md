@@ -18,6 +18,7 @@ remains `skifer` in every case.
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
 | Snowflake | `pip install skifer-snowflake` | The external Snowflake connector and the language core |
+| Microsoft Fabric Warehouse | `pip install skifer-fabric` | The external Fabric connector and the language core; **not yet published (Plan 48 D4: real Warehouse run 48.9 first)** |
 
 The bare `skifer-engine` distribution deliberately has no `pyspark` or `delta-spark`
 dependency. Its `[spark]` extra is for a classic local Spark runtime. Conversely,
@@ -44,8 +45,8 @@ v1 are `overwrite` and `append`.
 | `CatalogContract` | `table_exists`, `columns`, and `resolve_fqn` accept literal, unquoted names of one to three non-empty parts. Quoting delimiters are refused; missing columns raise `LookupError`. |
 | `PublicationContract` | `create_or_replace_view` and `write_table` accept one SELECT and publish atomically. Append requires exactly the target's column names; type checking is declared separately by the implementation. |
 
-`ExecutionResult.dataframe` is intentionally native: a DuckDB relation, Snowflake
-cursor or Spark DataFrame does not get wrapped into a lowest-common-denominator
+`ExecutionResult.dataframe` is intentionally native: a DuckDB relation, Snowflake or Fabric
+cursor, or Spark DataFrame does not get wrapped into a lowest-common-denominator
 DataFrame. Bounded conversion happens only through `RowsContract`.
 
 The stateless helpers in `skifer.core.pipeline` are the shared orchestration layer:

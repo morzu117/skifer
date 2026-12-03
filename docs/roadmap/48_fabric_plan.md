@@ -52,6 +52,9 @@ n'a été exécuté sur un Warehouse).
 | *(même cas)* | `INNER JOIN [cty] USING ([country])` | T-SQL n'a pas de `USING` |
 | `approx_distinct_small_cardinality` | `APPROX_DISTINCT([c])` | le nom T-SQL est `APPROX_COUNT_DISTINCT` |
 | `double_dispersion` | `VARIANCE([x])` | le nom T-SQL est `VAR` |
+| `aggregates_having` | `… GROUP BY [country_code] HAVING [nb_orders] > '1'` | T-SQL n'accepte pas un alias de SELECT dans HAVING |
+
+Relecture de 48.0 (2 décembre 2026) : septième construction trouvée en relecture du golden, absente de la sonde initiale ; 6 cas / 7 constructions au total.
 
 Ce qui se rend **correctement** sans rien faire : identifiants entre crochets partout,
 `LEFT SEMI JOIN` → `WHERE EXISTS(…)` et `LEFT ANTI JOIN` → `WHERE NOT EXISTS(…)` (mieux que
@@ -270,6 +273,15 @@ SQL dans Fabric, Eventstream.
 | H7 | Une vue créée sur le SQL endpoint survit à la resynchronisation des métadonnées | 48.10 |
 | H8 | `SHALLOW CLONE` existe sur le runtime Delta de Fabric | 48.11 |
 | H9 | Un nom en trois parties `lakehouse.schema.table` se résout dans tout notebook | 48.11 |
+| H10 | Deux curseurs actifs sur une connexion sont acceptés ou refusés de façon observable | 48.9 |
+| H11 | Fabric accepte CTAS et `sp_rename` dans la transaction explicite utilisée par le connecteur | 48.9 |
+| H12 | Un Warehouse accepte l'instruction `CREATE OR ALTER VIEW` émise par le connecteur | 48.9 |
+| H13 | `DB_NAME()` identifie fiablement la base courante sur la connexion Warehouse | 48.9 |
+| H14 | Les DDL à deux parties et `sp_rename` s'exécutent dans la base courante vérifiée | 48.9 |
+| H15 | `autocommit=True` n'altère pas les transactions explicites utilisées pour publier | 48.9 |
+
+H12–H15 ont été numérotées lors de la relecture documentaire de 48.17. Le README du dépôt
+`skifer-fabric` local, non poussé, s'arrête encore à H11 et devra reprendre ces numéros.
 
 ## 10. Ce qu'il faut obtenir côté accès
 
@@ -351,4 +363,22 @@ huit séances** ; les lots A et B peuvent être finis avant que l'accès n'arriv
 | Point | État |
 |---|---|
 | D1 – D8 | Arbitrées le 2 décembre 2026 (recommandations retenues). |
-| 48.0 – 48.18 | Non commencé — en attente du déclenchement par Julien. |
+| 48.0 | **Implémenté** (`3c6dcb4`, `3b5fc09`) — sonde figée : 20 goldens, 4 refus. La relecture a trouvé une 7ᵉ construction fautive (alias de SELECT dans `HAVING`), refusée. |
+| 48.1 | **Implémenté** (`8b3507c`, `a233fa1`, `f93e051`) — cible `fabric`, garde fermée sur l'arbre entier (classes de nœuds, types, arités, racine requête), refus des motifs `LIKE` et des départs `SUBSTRING` qui changent de sens. Rendu `databricks`/`duckdb`/`snowflake` inchangé (72/72). « LIMIT → TOP » sans objet : `QueryResolver` n'émet pas de LIMIT. |
+| 48.2 | **Implémenté** (`fb0151f`, `b8c02fe`) — 7 `Refused`, conditions motivées, 0 `Supported`. Écart : `op:to_date` est `Refused` (tout format rend `STR_TO_TIME`). Trou nommé : aucune clé ne couvre `HAVING` sur alias. |
+| 48.3 | **Implémenté** (`0574f6c`, `1805d8f`) — kit lecture seule / mode partiel ; verdicts des connecteurs existants inchangés. |
+| 48.4 | **Implémenté hors ligne** dans le dépôt `skifer-fabric` local, non poussé, branche `feat/plan48-b-connector` (`ff9e8b5`, `0197bd8`) — squelette, packaging, CI et garde D4 ; paquet non publié. |
+| 48.5 | **Implémenté hors ligne** dans le même dépôt (`3124dbf`, `2169074`) — exécution du SQL appelant, curseur natif et lecture bornée ; rien n'a été exécuté contre Fabric. |
+| 48.6 | **Implémenté hors ligne** dans le même dépôt (`45285e1`, `7cca468`) — résolution des noms et catalogue exact ; comportement serveur non prouvé. |
+| 48.7 | **Implémenté hors ligne** dans le même dépôt (`b67b944`, `6b618d2`, `9909b5d`) — vues, tables de transit, transactions D6/D7 et diagnostics d'issue incertaine ; H1–H4 et H11–H15 restent ouvertes. |
+| 48.8 | **Implémenté hors ligne** dans le même dépôt (`48e461b`, `5791754`) — kit partagé, variantes fautives, goldens et suite réelle écrite mais non exécutée ; aucune capacité promue. |
+| 48.9 | **Non commencé — accès Fabric requis.** Run réel Warehouse de conformité et de parité. |
+| 48.10 | **Non commencé — accès Fabric requis.** SQL analytics endpoint du Lakehouse. |
+| 48.11 | **Non commencé — accès Fabric requis.** Sonde Lakehouse avant tout code du lot D. |
+| 48.12 | **Non commencé — accès Fabric requis.** Détection de plateforme et factory. |
+| 48.13 | **Non commencé — accès Fabric requis.** Backend Lakehouse. |
+| 48.14 | **Non commencé — accès Fabric requis.** Publication Delta et sandbox. |
+| 48.15 | **Non commencé — accès Fabric requis.** Materialized Lake Views, point optionnel. |
+| 48.16 | **Non commencé — accès Fabric requis.** Parité moteur et documentation du lot D. |
+| 48.17 | **Partiel** sur `feat/plan48-a-core-tsql` — page d'intégration, tables d'installation, documentation du cœur et exemple 27 hors ligne ajoutés. Reste à finaliser après 48.9 : preuves réelles, statuts de capacité et installation du paquet publié. |
+| 48.18 | **Non commencé.** Préparation de release ; la version sera décidée par l'utilisateur. |

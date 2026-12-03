@@ -203,6 +203,31 @@ def test_refused_capability_raises(key, yaml_text):
         compile_select(parsed, dialect="duckdb")
 
 
+FABRIC_REFUSED_CASES = [
+    *REFUSED_CASES,
+    ("op:split", _yaml(select_final=[["sku", "prefix", ["split:-,0"]]])),
+    ("op:to_date", _yaml(select_final=[
+        ["order_date_text", "parsed_date", ["to_date:yyyy-MM-dd"]],
+    ])),
+    ("agg:first", _yaml(aggregate={
+        "group_by": ["country"], "measures": [["country_name", "name", "first"]],
+    })),
+    ("agg:last", _yaml(aggregate={
+        "group_by": ["country"], "measures": [["country_name", "name", "last"]],
+    })),
+]
+
+
+@pytest.mark.parametrize(
+    "key,yaml_text", FABRIC_REFUSED_CASES, ids=[key for key, _ in FABRIC_REFUSED_CASES]
+)
+def test_fabric_refused_capability_raises_with_its_key(key, yaml_text):
+    parsed = parse_to_ir(parse_schema(yaml_text))
+    assert key in used_capabilities(parsed)
+    with pytest.raises(SqlCompilationError, match=key):
+        compile_select(parsed, dialect="fabric")
+
+
 def test_duckdb_matrix_is_backed_by_executed_parity():
     """No Spark session: derive coverage from the same cases the execution test runs."""
     exercised, conditioned = set(), set()

@@ -1,0 +1,14 @@
+tables:
+  - name: Sales.Orders
+    alias: ord
+    filter:
+      - "status:equals:COMPLETE"
+      - "customer_id:is_not_null"
+add_columns:
+  - [country, country_code, [upper]]
+  - [amount, rounded_amount, ["round:2"]]
+aggregate:
+  group_by: [country_code]
+  measures:
+    - [rounded_amount, total_amount, sum]
+    - [order_id, nb_orders, count]
