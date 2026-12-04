@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Statut** | Proposé le 4 décembre 2026. **Décisions D1 – D7 non arbitrées** (§5) : aucun brief ne part avant. Aucun code n'est écrit. |
+| **Statut** | Proposé le 4 décembre 2026. Décisions D1 – D7 arbitrées le même jour (recommandations retenues, §5). Aucun code n'est écrit ; le lancement de l'implémentation reste à déclencher par Julien. |
 | **Branche du plan** | `docs/plan49-platform-agnostic` (depuis `main` @ `1678fc8`) |
 | **Dépôts touchés** | `skifer` (cœur, couche gouvernée, wheel `skifer-databricks`), `skifer-duckdb` (49.11) |
 | **Suite de** | [Plan 46](46_multi_platform_plan.md), [Plan 47](47_wheel_boundaries_plan.md), [Plan 48](48_fabric_plan.md), [ADR 0001](../adr/0001-sql-first-multi-platform.md) |
 | **Dépend de** | Un SQL warehouse Databricks réel pour 49.6. Rien d'autre : Snowflake et Fabric gardent leurs propres points (46.6, 48.9). |
-| **Élaboration** | Binôme Claude + Codex (`gpt-6.2-astra`, effort high, lecture seule), trois tours : deux propositions indépendantes, une contre-revue croisée, une convergence. Aucun désaccord résiduel ; les choix laissés à Julien sont au §5. |
+| **Élaboration** | Binôme Claude + Codex (`gpt-6.2-astra`, effort high, lecture seule), trois tours : deux propositions indépendantes, une contre-revue croisée, une convergence, sans désaccord résiduel. |
 
 ## 1. Contexte
 
@@ -153,14 +153,17 @@ transports pour un même dialecte ; Fabric a plusieurs surfaces.
 Un seul `src/` pour les quatre wheels : l'appartenance au wheel et les contrats d'import sont
 les frontières qui comptent.
 
-## 5. Décisions à trancher par Julien
+## 5. Décisions (arbitrées le 4 décembre 2026)
 
-Recommandations du binôme ; **aucune n'est arbitrée**. Un brief ne part pas sur un point « ⚖ »
-avant sa décision.
+Julien a retenu les sept recommandations du binôme le 4 décembre 2026. Elles sont arrêtées :
+un brief ne les rouvre pas, et s'arrête s'il rencontre une question de conception qu'elles ne
+couvrent pas. Les points marqués « ⚖ » sont ceux qui appliquent une de ces décisions. Deux
+décisions du Plan 47 sont rouvertes par là même : **sa D5**, de façon ciblée (D6 ci-dessous),
+et **sa D7** (D1 ci-dessous).
 
-| # | Question | Recommandation | Alternative écartée et conséquence | Concerne |
+| # | Question | Décision retenue | Alternative écartée et conséquence | Concerne |
 |---|---|---|---|---|
-| **D1** | Que veut dire « Databricks au même rang », et comment le connecteur warehouse est-il distribué ? | Voir §5.1. | Voir §5.1. | 49.6 |
+| **D1** | Que veut dire « Databricks au même rang », et comment le connecteur warehouse est-il distribué ? | Même contrat, même kit, warehouse réel, installation sans moteur. **Base de `skifer-databricks` inversée** : option (b) du §5.1. | Options (a) et (c) du §5.1. | 49.6 |
 | **D2** | Que signifie `sink.type: delta` ? | Une **garantie physique**, vérifiée pour le mode et la destination. Migration documentée : retirer `sink` pour demander une table native. | En faire un synonyme de « table » garde la compatibilité apparente mais écrit dans un autre format que celui demandé. | 49.2 |
 | **D3** | Que fait-on d'une capacité `conditional` ? | La compilation et les usages v1 restent permis. Le nouveau parcours **strict** exige une acceptation nominative par appel, qui ne modifie jamais la matrice. | Imposer le strict partout rompt les campagnes de qualification ; exécuter en silence donne à une divergence connue le statut d'une opération portable. | 49.5 |
 | **D4** | Deux connecteurs pour le dialecte `databricks` ? | **Oui**, avec addendum à l'ADR 0001 : session Spark et warehouse sont deux transports aux garanties différentes. Parité à trois voies épinglée entre eux. | Un seul connecteur (`SparkConnector`) : Board, MCP et l'API restent tributaires d'une session Spark. | 49.6 |
@@ -170,12 +173,13 @@ avant sa décision.
 
 ### 5.1 D1 — distribution du connecteur warehouse
 
-Trois options. **Le binôme recommande (b)**, à condition que Julien rouvre la D7 du Plan 47.
+Trois options étaient ouvertes. **L'option (b) est retenue** ; la D7 du Plan 47 est rouverte
+en conséquence.
 
 | Option | `pip install skifer-databricks` apporte | Coût |
 |---|---|---|
 | **(a)** Extra `skifer-databricks[sql]` | Services UC + SDK ; le connecteur est un extra | Aucun changement de base ; mais le connecteur dépend transitivement de `skifer` et du SDK — Databricks reste « plus lourd » que Snowflake. |
-| **(b)** Base inversée — **recommandée** | **Le connecteur seul** (`skifer-core[dialects]` + pilote DB-API en dépendance de base) ; services dans `[services]` (`skifer` + SDK) ; `[serving]` reprend explicitement les dépendances de services qu'il recevait de la base ; `skifer[databricks]` → `skifer-databricks[services]` | Rouvre la D7 du Plan 47. À faire **avant** la prochaine release pour ne rompre qu'une fois : les frontières du Plan 47 ne sont pas encore publiées, et la 4.2.0 publiée plaçait déjà MLflow et Connect en base. Note de migration pour les utilisateurs directs. |
+| **(b)** Base inversée — **retenue** | **Le connecteur seul** (`skifer-core[dialects]` + pilote DB-API en dépendance de base) ; services dans `[services]` (`skifer` + SDK) ; `[serving]` reprend explicitement les dépendances de services qu'il recevait de la base ; `skifer[databricks]` → `skifer-databricks[services]` | Rouvre la D7 du Plan 47. À faire **avant** la prochaine release pour ne rompre qu'une fois : les frontières du Plan 47 ne sont pas encore publiées, et la 4.2.0 publiée plaçait déjà MLflow et Connect en base. Note de migration pour les utilisateurs directs. |
 | **(c)** Wheel distinct | Inchangé ; un cinquième wheel porte le connecteur | Un nom PyPI de plus, définitif. |
 
 L'option (b) **dépasse un changement de métadonnées** : `semantic/metric_views.py` importe le
@@ -198,6 +202,17 @@ S'y ajoutent :
   sont trois preuves distinctes.
 - **Aucun secret** dans le dépôt, les logs, les goldens ni les messages d'erreur.
 - **Le premier acte d'un brief est de rejouer le constat qu'il corrige** (§16).
+- **Les listes de tests et les extraits de ce plan sont un minimum, pas un inventaire.** La
+  référence exhaustive d'un comportement à préserver est le code et les tests existants,
+  désignés par leur chemin ; aucun exemple du plan ne la remplace.
+- **Le brief prime sur le plan quand il est plus précis**, tests compris. Un point non fait est
+  un écart à déclarer, jamais une conformité au plan ; le compte rendu porte une table
+  « point du brief → fait / écart ».
+- **Un point qui touche plus d'une dizaine de fichiers dans plusieurs paquets se coupe en deux
+  briefs** à une frontière naturelle (49.4, 49.7 et 49.8 sont les candidats), chacun avec son
+  commit et son compte rendu.
+- **Un jalon n'est atteint que par son parcours de bout en bout**, joué depuis les wheels
+  installés — pas par la somme de points verts un à un.
 
 ## 7. Lot 0 — Correctifs du produit actuel (publiables seuls)
 
@@ -601,12 +616,15 @@ M1.
 | Atomicité DuckDB visible d'une seconde connexion, après crash et réouverture, sous promotion concurrente | **Inconnu** — la conformité v1 n'en prouve aucune | 49.11 |
 | Résolution des extras par `pip` ; anciens certificats à FQN homonymes ; SQL Databricks identique à l'octet | Critères de recette, non exécutés | 49.3, 49.4 |
 
-`gbrain` étant absent de l'environnement d'élaboration, aucune page `lesson:` n'a pu être lue
-et la page `skifer:plan:platform-agnostic` n'a pas été écrite : ce document en tient lieu.
+Page mémoire de la phase : `skifer/plan/plan49-platform-agnostic`. Leçons transverses
+appliquées au §6 : `lesson/plan/un-exemple-abrege-devient-la-reference-sil-nest-pas-qualifie`,
+`lesson/orchestration/le-brief-dit-quil-prime-et-exige-sa-table`,
+`lesson/orchestration/un-refactor-transverse-vaut-deux-briefs`,
+`lesson/test/vert-par-slice-nest-pas-atteignable`, `lesson/mesure/mesurer-avec-lartefact-livre`.
 
 ## 17. Suivi
 
 | Point | État |
 |---|---|
-| Décisions D1 – D7 | En attente d'arbitrage |
-| 49.0 – 49.12 | Non commencés |
+| Décisions D1 – D7 | Arbitrées le 4 décembre 2026 : recommandations retenues, dont D1 option (b) |
+| 49.0 – 49.12 | Non commencés — lancement à déclencher par Julien ; M0 (49.0 – 49.2) en premier |
