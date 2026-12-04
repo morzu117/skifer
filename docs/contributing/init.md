@@ -204,7 +204,8 @@ Canonical memory:
 
 Local retrieval:
 
-- Prefer the `gbrain` CLI for semantic lookups when available.
+- Prefer `aid mem search` (decisions, lessons) and `codegraph explore` (code) for lookups
+  when available.
 - Keep runtime indices such as `.brain-runtime/` and `.pip-cache/` out of git.
 - Retrieval results are advisory and must not override repository files or
   explicit human decisions.
