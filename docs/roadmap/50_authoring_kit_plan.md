@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Statut** | Proposé le 4 décembre 2026. Trois décisions de cadrage prises par Julien le même jour (§3). **Décisions D1 – D7 non arbitrées** (§6). Aucun code n'est écrit. |
+| **Statut** | Proposé le 4 décembre 2026. Cadrage (§3) et décisions **D1, D2, D3, D7 arbitrés** par Julien le même jour ; **D4, D5, D6 en attente** (§6). Aucun code n'est écrit ; le lancement de l'implémentation reste à déclencher par Julien. |
 | **Branche du plan** | `docs/plan50-usage-kit` (empilée sur `docs/plan49-platform-agnostic`) |
 | **Dépôts touchés** | `skifer` |
 | **Suite de** | [Plan 49](49_platform_agnostic_plan.md) (liaison, précontrôle, checks portables), [ADR 0001](../adr/0001-sql-first-multi-platform.md) |
@@ -208,7 +208,8 @@ environments:
 
 - **Un seul concept visible : l'environnement.** La plateforme n'est ni dans le notebook, ni
   dans le YAML métier : `environments.<nom>.binding` désigne la liaison (connecteur, registre
-  de certification, runtime Spark optionnel). Un job fournit `SKIFER_ENV` ; un appel Python
+  de certification, runtime Spark optionnel). `SKIFER_ENV` vient de l'environnement du
+  processus ou d'un `.env` **non commité** à la racine du projet (§6.1) ; un appel Python
   peut passer `env=` ; le `force_env=` historique garde la priorité pour son appelant. Sans
   choix explicite, la détection par `priority_check` reste. Deux surfaces nécessaires en même
   temps reçoivent deux noms d'environnement (`dev_spark`, `dev_warehouse`).
@@ -233,20 +234,42 @@ environments:
 - **`setup_notebook(*extra_paths, log_level=…) -> str` ne change pas** : même export, même
   retour, mêmes effets. Les notebooks historiques continuent de fonctionner.
 
-## 6. Décisions à trancher par Julien
+## 6. Décisions
 
-Recommandations du binôme, unanimes ; **aucune n'est arbitrée**. Un brief ne part pas sur un
-point « ⚖ » avant sa décision.
+Le 4 décembre 2026, Julien a arbitré **D1, D2, D3 et D7** : la recommandation du binôme est
+retenue pour chacune, avec la précision de D1 ci-dessous. Elles sont arrêtées ; un brief ne
+les rouvre pas. **D4, D5 et D6 restent à trancher** : les points 50.2, 50.3, 50.6 et 50.9 ne
+partent pas avant.
 
-| # | Question | Recommandation | Alternative écartée et conséquence | Concerne |
+| # | Question | Recommandation — ou décision retenue | Alternative écartée et conséquence | Concerne |
 |---|---|---|---|---|
-| **D1** | Comment un projet désigne-t-il sa plateforme ? | **Une liaison par environnement** de `config.yaml`, choisie par `SKIFER_ENV` ; rien dans le notebook ni dans le YAML métier. | Un profil opérateur séparé des environnements : utile seulement si l'exploitation doit combiner librement les deux axes ; un concept de plus pour l'auteur. | 50.8 |
-| **D2** | Durée de la dérogation `allow_raw_sql: true` | La garder comme dérogation de migration, explicite et bruyante (un avertissement par run concerné) ; décider du retrait après inventaire des usages. | Annoncer une échéance de retrait dès la livraison. | 50.7 |
-| **D3** | Une règle Python impossible à vérifier | **La refuser** en strict, avec motif et piste de réécriture ; fixer **après mesure** ce que l'analyseur doit savoir résoudre dès la v1 (fonctions auxiliaires, imports, fermetures). | En faire un avertissement puis annoncer un run « conforme » : fail-open. Ou élargir le sous-ensemble pris en charge avant le basculement si la mesure révèle trop de refus légitimes. | 50.4 |
+| **D1** ✔ | Comment un projet désigne-t-il sa plateforme ? | **Arbitré.** Une liaison par environnement de `config.yaml`, choisie par `SKIFER_ENV` ; rien dans le notebook ni dans le YAML métier. Précision de Julien : **`SKIFER_ENV` n'est jamais commité**, et c'est par lui qu'on dit la plateforme (§6.1). | Un profil opérateur séparé des environnements : utile seulement si l'exploitation doit combiner librement les deux axes ; un concept de plus pour l'auteur. | 50.8 |
+| **D2** ✔ | Durée de la dérogation `allow_raw_sql: true` | **Arbitré.** La garder comme dérogation de migration, explicite et bruyante (un avertissement par run concerné) ; décider du retrait après inventaire des usages. | Annoncer une échéance de retrait dès la livraison. | 50.7 |
+| **D3** ✔ | Une règle Python impossible à vérifier | **Arbitré.** La refuser en strict, avec motif et piste de réécriture ; fixer **après mesure** ce que l'analyseur doit savoir résoudre dès la v1 (fonctions auxiliaires, imports, fermetures), et l'élargir avant le basculement si la mesure révèle trop de refus légitimes. | En faire un avertissement puis annoncer un run « conforme » : fail-open. | 50.4 |
 | **D4** | `schedule:` des materialized views et `filter_expr` du loader | Formes structurées : `{every: 6, unit: hours}` ou `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`, hash de définition identique pour les rendus équivalents ; filtre du loader dans la grammaire des filtres, **au même stade** (avant l'explosion). | Accepter en strict les anciennes chaînes de schedule dont toute la syntaxe est reconnue ; déplacer le filtre du loader après l'explosion, au risque de changer le résultat. | 50.2 |
 | **D5** | Étendue du check déclaratif en v1 | `violations` en ET, compte et borne inclusive, qualifié sur Spark ; le OU est reporté. | Livrer `violation_groups` dès la v1 si un cas métier exige un compte unique sur des groupes qui se chevauchent. | 50.3 |
 | **D6** | Périmètre du kit | Guide livré dans le wheel `skifer`, `skifer guide`, `skifer init`, un même bloc court dans `AGENTS.md` et `CLAUDE.md`, schéma JSON branché à l'éditeur, `skifer lint`. Pas de skill propre à un client, pas de `skifer doctor`. | Faire dépendre la réussite d'une skill d'un seul client. | 50.6, 50.9 |
-| **D7** | Recette d'usage | Seuils fixés **avant** la mesure A : zéro violation critique livrée comme succès, au moins 16 réussites autonomes sur 18 pour **chaque** agent, deux essais humains sur les tâches 1 et 3. | Une campagne plus petite, effectifs et critère révisés publiés avant la mesure. Le coût en appels d'agents n'est pas chiffré. | 50.0, 50.11 |
+| **D7** ✔ | Recette d'usage | **Arbitré.** Seuils fixés **avant** la mesure A : zéro violation critique livrée comme succès, au moins 16 réussites autonomes sur 18 pour **chaque** agent, deux essais humains sur les tâches 1 et 3. | Une campagne plus petite, effectifs et critère révisés publiés avant la mesure. Le coût en appels d'agents n'est pas chiffré. | 50.0, 50.11 |
+
+### 6.1 D1 — où vit `SKIFER_ENV`
+
+Ce qui est commité et ce qui ne l'est pas :
+
+| | Contenu | Commité |
+|---|---|---|
+| `config.yaml` | Les environnements, leur catalogue et leur `binding` ; aucun secret | Oui |
+| `.env` à la racine du projet, ou l'environnement du processus (paramètre de job) | `SKIFER_ENV=<nom d'environnement>`, et les identifiants de connexion | **Jamais** |
+| `.env.template` | Les noms des variables attendues, sans valeur | Oui |
+
+C'est donc le poste, le job ou le workspace qui dit sur quelle plateforme le projet tourne :
+le même dépôt, cloné sur Databricks et sur Fabric, ne diffère que par son `.env`. Nommer les
+environnements d'après leur surface (`dev_databricks`, `dev_fabric`) rend ce choix lisible.
+Le moteur lit déjà un `.env` (`core/core.py`, `load_dotenv`) et `.env` est déjà ignoré par
+git ; `open_project()` reprend ce mécanisme sans exiger le moteur Spark.
+
+*Lecture de Claude, à corriger si elle est fausse :* « dire la plateforme » signifie choisir
+l'environnement qui porte la liaison, pas une seconde variable `SKIFER_PLATFORM`. Une seconde
+variable réintroduirait deux axes.
 
 ## 7. Règles communes à tous les briefs
 
@@ -416,12 +439,13 @@ sorties de notebook et le Markdown, et distingue le SQL sémantique admis du SQL
 Chaque diagnostic porte code, sévérité, fichier, chemin YAML ou cellule et ligne, et remède ;
 le SQL d'auteur et la dépendance de portabilité ont des codes distincts. Sorties : `0`
 contrôles satisfaits, `1` écarts, `2` invocation ou configuration inexploitable. Les
-vérifications qui exigent une destination sont signalées comme telles. `validate` reste l'outil
+vérifications qui exigent une destination sont signalées comme telles. Un `.env` suivi par
+git, ou un `SKIFER_ENV` posé dans un fichier commité, est un écart. `validate` reste l'outil
 des fichiers isolés ; le verdict propre à une cible appartient à `capabilities` (49.5).
 
 **Tests.** `test_lint_from_nested_scripts_layout`, `test_sql_magic_has_cell_location`,
 `test_lint_never_imports_project`, `test_legacy_project_gets_strict_inventory`,
-`test_semantic_sql_ignored_only_in_semantic_document`.
+`test_semantic_sql_ignored_only_in_semantic_document`, `test_tracked_dotenv_is_reported`.
 
 **Terminé quand** la CI et l'auteur obtiennent les mêmes écarts sans Spark, sans connexion,
 sans LLM — sur un projet encore exécuté en mode historique.
@@ -458,6 +482,9 @@ diagnostic, la commande d'inventaire (`skifer lint`) et les migrations.
 `tests/test_packaging.py`.
 
 **Spécification.** Le contrat du §5.2. `with open_project(root=None, env=None) as project`.
+L'environnement se résout dans cet ordre : argument `env=`, variable `SKIFER_ENV` du
+processus, `SKIFER_ENV` du `.env` de la racine, puis la détection historique. Le `.env` est lu
+sans le moteur Spark ; aucune valeur d'un fichier commité ne peut tenir lieu de `SKIFER_ENV`.
 `run_from_yaml(path, target_layer, target_table_name=None, params=None, *,
 accepted_conditions=())` rend `run_id` et `target_fqn` effectifs ; l'ancienne méthode du moteur
 garde son retour. `preview(layer, table, limit=20)` rend des dictionnaires, borne validée avant
@@ -469,6 +496,7 @@ session ne libère que ce qu'elle possède.
 **Tests.** `test_identical_notebook_spark_duckdb`,
 `test_preview_reads_sandbox_target_with_limit`, `test_preview_refuses_missing_rows_contract`,
 `test_sql_binding_refuses_rule_before_import`, `test_explicit_env_triggers_no_probe`,
+`test_skifer_env_read_from_uncommitted_dotenv`, `test_process_env_wins_over_dotenv`,
 `test_close_preserves_borrowed_connection`, `test_setup_notebook_legacy_signature`.
 
 **Terminé quand** deux installations sur wheels exécutent le même notebook et le même YAML,
@@ -486,7 +514,9 @@ sur Fabric restent attachées à 49.6 et au Plan 48.
 **Spécification.** `skifer guide` imprime le guide du wheel installé, avec sa version, depuis
 un répertoire vide, hors connexion. `skifer init [DIR]` pose le guide, la configuration, un
 pipeline strict, son notebook, les données ou la préparation reproductible de la table source,
-la commande de lint, et **un même bloc court** entre marqueurs dans `AGENTS.md` et `CLAUDE.md` :
+la commande de lint, un `.env.template` (noms de variables, dont `SKIFER_ENV`, sans valeur),
+l'entrée `.env` du `.gitignore`, et **un même bloc court** entre marqueurs dans `AGENTS.md` et
+`CLAUDE.md` :
 commande de départ, ordre « YAML → règle Spark si nécessaire → refus si la portabilité est
 demandée », commandes de vérification. Le JSON Schema est associé aux seuls fichiers de
 pipeline. `init --update` préserve les instructions humaines, l'arborescence et les
@@ -495,6 +525,7 @@ le chemin du conflit **avant toute écriture**. Les ressources non Python sont v
 wheel construit : le contrôle d'appartenance ne regarde aujourd'hui que les `.py`.
 
 **Tests.** `test_guide_from_empty_directory_installed_wheel`, `test_init_is_idempotent`,
+`test_init_never_writes_a_dotenv_and_ignores_it`,
 `test_update_preserves_human_text`, `test_conflict_writes_nothing`.
 
 **Terminé quand** `guide`, `init` et `lint` fonctionnent hors ligne avec le wheel `skifer`
@@ -637,6 +668,7 @@ Page mémoire de la phase : `skifer/plan/plan50-authoring-kit`. Leçons transver
 
 | Point | État |
 |---|---|
-| Décisions D1 – D7 | En attente d'arbitrage |
+| Décisions D1, D2, D3, D7 | Arbitrées le 4 décembre 2026 (recommandations retenues ; D1 précisée au §6.1) |
+| Décisions D4, D5, D6 | En attente d'arbitrage — bloquent 50.2, 50.3, 50.6, 50.9 |
 | Amendement de 49.7 | Proposé au §9, non appliqué au Plan 49 |
-| 50.0 – 50.11 | Non commencés |
+| 50.0 – 50.11 | Non commencés — lancement à déclencher par Julien ; J1 (50.0, 50.1) n'attend plus aucune décision |
