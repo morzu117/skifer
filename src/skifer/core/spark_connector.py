@@ -110,6 +110,28 @@ class SparkConnector:
             f"CREATE OR REPLACE VIEW {self._quoted_fqn(fqn)} AS {select_sql}"
         )
 
+    def guarantees_table_format(
+        self, fqn: str, mode: WriteMode, table_format: str
+    ) -> bool:
+        if table_format != "delta":
+            return False
+        if mode == "overwrite":
+            return True
+        if mode != "append":
+            return False
+        try:
+            if not self.table_exists(fqn):
+                return False
+            table = self.backend.spark.catalog.getTable(self.resolve_fqn(fqn))
+            if "VIEW" in table.tableType.upper():
+                return False
+            detail = self.backend.sql(
+                f"DESCRIBE DETAIL {self._quoted_fqn(fqn)}"
+            ).select("format").first()
+            return detail is not None and detail["format"].casefold() == "delta"
+        except Exception:
+            return False
+
     def write_table(self, fqn: str, select_sql: str, mode: WriteMode) -> None:
         if mode not in self.capabilities.writes:
             raise ValueError(

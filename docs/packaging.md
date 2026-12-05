@@ -57,6 +57,13 @@ pipelines, non-Delta sinks, `sink.schema`/`sink.table` target overrides, and
 materializations other than `table`; those require `SkiferEngine`. The FQN passed
 to `publish()` is the authoritative publication target.
 
+An explicit `sink: {type: delta}` is a physical format requirement during connector
+publication: the connector must guarantee that the requested mode and destination write
+or extend a Delta table, otherwise publication is refused before compilation or writing.
+This is an optional connector capability outside the v1 protocols. To migrate YAML that
+used `sink: {type: delta}` merely to mean “a table”, remove the `sink` block; `publish()`
+will then write the connector's native table format and the supplied FQN remains sovereign.
+
 ### Publication transactions
 
 A connector chooses exactly one declaration, and documents it:

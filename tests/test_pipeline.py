@@ -89,6 +89,32 @@ class MemoryConnector:
     def write_table(self, fqn, select_sql, mode):
         self.calls.append(("write_table", fqn, select_sql, mode))
 
+    def guarantees_table_format(self, fqn, mode, table_format):
+        return table_format == "delta"
+
+
+class NativeTableConnector:
+    def __init__(self):
+        self._memory = MemoryConnector()
+        self.capabilities = self._memory.capabilities
+        self.calls = self._memory.calls
+
+    def resolve_fqn(self, name):
+        return self._memory.resolve_fqn(name)
+
+    def write_table(self, fqn, select_sql, mode):
+        return self._memory.write_table(fqn, select_sql, mode)
+
+
+class NonGuaranteeingConnector(MemoryConnector):
+    def guarantees_table_format(self, fqn, mode, table_format):
+        return False
+
+
+class FailingGuaranteeConnector(MemoryConnector):
+    def guarantees_table_format(self, fqn, mode, table_format):
+        raise RuntimeError("format inspection failed")
+
 
 def _parsed(yaml=PIPELINE_YAML):
     return parse_to_ir(parse_schema(yaml))
@@ -148,6 +174,32 @@ def test_publish_compiles_then_writes_the_requested_target():
     assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
     assert 'FROM "main"."orders"' in connector.calls[1][2]
     assert connector.calls[1][3] == "overwrite"
+
+
+def test_native_table_without_sink_still_publishes():
+    connector = NativeTableConnector()
+
+    publish(_parsed(), connector, "analytics.orders", "overwrite")
+
+    assert connector.calls[0] == ("resolve_fqn", "orders")
+    assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
+
+
+@pytest.mark.parametrize(
+    "connector",
+    [
+        NativeTableConnector(),
+        NonGuaranteeingConnector(),
+        FailingGuaranteeConnector(),
+    ],
+    ids=["capability-absent", "not-guaranteed", "inspection-error"],
+)
+def test_explicit_delta_refused_by_native_table_connector(connector):
+    with pytest.raises(PublicationRefused) as caught:
+        publish(_parsed(DELTA_SINK_YAML), connector, "analytics.orders", "overwrite")
+
+    assert str(caught.value) == "Sink format 'delta' is not guaranteed for this write"
+    assert connector.calls == []
 
 
 @pytest.mark.parametrize(

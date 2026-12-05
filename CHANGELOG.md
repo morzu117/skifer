@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
+  write for the requested mode and destination; remove `sink` to publish a native table.
 - **Plan 49.1 re-dev 1** — legacy revalidation records nothing unless the
   supplied definition and staging identity match the append-only run identity.
 - **Plan 49.1** — certified publication refuses to promote a run whose validation
