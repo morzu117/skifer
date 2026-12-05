@@ -364,6 +364,10 @@ format à inspecter. Pour chaque refus : motif exact et zéro appel d'exécution
 conditionnel, refusé ou à vérifier sur sa destination — et qu'une acceptation donnée pour un
 appel ne change jamais la matrice.
 
+**Renvoi (Plan 50, 5 décembre 2026).** `preflight` appelle la politique d'auteur centralisée par
+le point 50.2 et lui ajoute le verdict de capacité, les conditions acceptées par appel et les
+vérifications qui exigent une destination ; il ne la duplique pas.
+
 ### 49.6 ⚖ D1, D4 — Connecteur Databricks SQL warehouse, sans Spark (L, 8 à 14 h) · après 49.3, 49.4
 
 **Fichiers.** `src/skifer/databricks/__init__.py` (vide ou paresseux) et
@@ -423,6 +427,23 @@ runtime ; fabrique invalide ; tentative de sélection de module par la requête.
 
 **Terminé quand** une requête traverse réellement l'API sans `skifer-engine` installé et qu'une
 session fermée ne peut plus exécuter.
+
+**Amendement du 5 décembre 2026 ([Plan 50](50_authoring_kit_plan.md), §9) — une liaison de
+démarrage partagée par l'API, l'exécution et les notebooks.** La construction de la liaison est
+appelable depuis Python hors processus HTTP, à partir de la configuration de démarrage approuvée
+par l'opérateur. Le fournisseur sélectionné (`SKIFER_PROVIDER`, clé du bloc `providers:` de
+`config.yaml`) désigne la fabrique et ses options ; une sélection explicite est validée avant
+toute sonde de catalogue ou initialisation de Spark. Une requête, son `config_path`, les
+paramètres du pipeline et le YAML métier ne peuvent pas désigner une fabrique ; la configuration
+Spark historique reste prise en charge. La liaison fournit à ses consommateurs le connecteur, le
+registre, le runtime Spark éventuel, la résolution de destination et l'accès aux contrats
+d'exécution et de lecture bornée ; elle distingue ressources possédées et empruntées, et une
+liaison fermée ou remplacée refuse toute nouvelle opération. `open_project()`,
+`run_from_yaml()` et `preview()` en sont la façade d'auteur, livrée en 50.8. **Tests ajoutés à
+la recette :** un appel hors HTTP sans `skifer-engine`, une sélection explicite sans sonde, un
+refus de fabrique choisie par requête, la conservation d'une connexion empruntée après
+fermeture. **Ordre :** 49.7 passe en priorité dès que 49.4 et 49.5 sont prêts ; 49.6 avance en
+parallèle.
 
 ### 49.8 — Brancher `candidates` et `knowledge` opération par opération (L, 6 à 10 h) · après 49.7
 
@@ -628,3 +649,4 @@ appliquées au §6 : `lesson/plan/un-exemple-abrege-devient-la-reference-sil-nes
 |---|---|
 | Décisions D1 – D7 | Arbitrées le 4 décembre 2026 : recommandations retenues, dont D1 option (b) |
 | 49.0 – 49.12 | Non commencés — lancement à déclencher par Julien ; M0 (49.0 – 49.2) en premier |
+| Amendement de 49.7 et renvoi de 49.5 | Ajoutés le 5 décembre 2026 depuis le [Plan 50](50_authoring_kit_plan.md), arbitré |

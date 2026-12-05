@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Statut** | Proposé le 4 décembre 2026. Cadrage (§3) et décisions **D1, D2, D3, D7 arbitrés** par Julien les 4 et 5 décembre ; **D4, D5, D6 en attente** (§6). Aucun code n'est écrit ; le lancement de l'implémentation reste à déclencher par Julien. |
+| **Statut** | Proposé le 4 décembre 2026. Cadrage (§3) et **décisions D1 – D7 arbitrés** par Julien les 4 et 5 décembre (§6) : le plan est clos. Aucun code n'est écrit ; l'implémentation est reprise par les agents de la chaîne (§13). |
 | **Branche du plan** | `docs/plan50-usage-kit` (empilée sur `docs/plan49-platform-agnostic`) |
 | **Dépôts touchés** | `skifer` |
 | **Suite de** | [Plan 49](49_platform_agnostic_plan.md) (liaison, précontrôle, checks portables), [ADR 0001](../adr/0001-sql-first-multi-platform.md) |
@@ -255,19 +255,20 @@ SKIFER_PROVIDER=fabric
 
 ## 6. Décisions
 
-Julien a arbitré **D2, D3 et D7** le 4 décembre 2026 — recommandation du binôme retenue — et
-**D1** le 5 décembre, en la corrigeant : la variable non commitée nomme le **fournisseur**, et
-s'appelle `SKIFER_PROVIDER`. Ces quatre décisions sont arrêtées ; un brief ne les rouvre pas.
-**D4, D5 et D6 restent à trancher** : les points 50.2, 50.3, 50.6 et 50.9 ne partent pas avant.
+Les sept décisions sont arrêtées ; un brief ne les rouvre pas, et s'arrête s'il rencontre une
+question de conception qu'elles ne couvrent pas. Julien a arbitré **D2, D3 et D7** le
+4 décembre 2026 — recommandation du binôme retenue —, puis le 5 décembre **D1**, en la
+corrigeant (la variable non commitée nomme le **fournisseur** et s'appelle `SKIFER_PROVIDER`),
+et **D4, D5, D6**, recommandations retenues.
 
 | # | Question | Recommandation — ou décision retenue | Alternative écartée et conséquence | Concerne |
 |---|---|---|---|---|
 | **D1** ✔ | Comment un projet désigne-t-il sa plateforme ? | **Arbitré le 5 décembre 2026.** Une variable **`SKIFER_PROVIDER`**, jamais commitée, nomme le fournisseur (`fabric`, `databricks`, `snowflake`…) ; `config.yaml` déclare un bloc `providers:` avec, pour chacun, sa liaison et ses environnements (§6.1). Rien dans le notebook ni dans le YAML métier. | Nommer la variable `SKIFER_ENV` : `env` désigne déjà l'étape `dev` / `qa` / `prod` (`force_env`, `{{ env }}`), le même mot aurait eu deux sens. Faire porter la plateforme par le nom d'environnement (`dev_fabric`) : première lecture de Claude, écartée par Julien. | 50.8 |
 | **D2** ✔ | Durée de la dérogation `allow_raw_sql: true` | **Arbitré.** La garder comme dérogation de migration, explicite et bruyante (un avertissement par run concerné) ; décider du retrait après inventaire des usages. | Annoncer une échéance de retrait dès la livraison. | 50.7 |
 | **D3** ✔ | Une règle Python impossible à vérifier | **Arbitré.** La refuser en strict, avec motif et piste de réécriture ; fixer **après mesure** ce que l'analyseur doit savoir résoudre dès la v1 (fonctions auxiliaires, imports, fermetures), et l'élargir avant le basculement si la mesure révèle trop de refus légitimes. | En faire un avertissement puis annoncer un run « conforme » : fail-open. | 50.4 |
-| **D4** | `schedule:` des materialized views et `filter_expr` du loader | Formes structurées : `{every: 6, unit: hours}` ou `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`, hash de définition identique pour les rendus équivalents ; filtre du loader dans la grammaire des filtres, **au même stade** (avant l'explosion). | Accepter en strict les anciennes chaînes de schedule dont toute la syntaxe est reconnue ; déplacer le filtre du loader après l'explosion, au risque de changer le résultat. | 50.2 |
-| **D5** | Étendue du check déclaratif en v1 | `violations` en ET, compte et borne inclusive, qualifié sur Spark ; le OU est reporté. | Livrer `violation_groups` dès la v1 si un cas métier exige un compte unique sur des groupes qui se chevauchent. | 50.3 |
-| **D6** | Périmètre du kit | Guide livré dans le wheel `skifer`, `skifer guide`, `skifer init`, un même bloc court dans `AGENTS.md` et `CLAUDE.md`, schéma JSON branché à l'éditeur, `skifer lint`. Pas de skill propre à un client, pas de `skifer doctor`. | Faire dépendre la réussite d'une skill d'un seul client. | 50.6, 50.9 |
+| **D4** ✔ | `schedule:` des materialized views et `filter_expr` du loader | **Arbitré.** Formes structurées : `{every: 6, unit: hours}` ou `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`, hash de définition identique pour les rendus équivalents ; filtre du loader dans la grammaire des filtres, **au même stade** (avant l'explosion). | Accepter en strict les anciennes chaînes de schedule dont toute la syntaxe est reconnue ; déplacer le filtre du loader après l'explosion, au risque de changer le résultat. | 50.2 |
+| **D5** ✔ | Étendue du check déclaratif en v1 | **Arbitré.** `violations` en ET, compte et borne inclusive, qualifié sur Spark ; le OU est reporté. | Livrer `violation_groups` dès la v1 si un cas métier exige un compte unique sur des groupes qui se chevauchent. | 50.3 |
+| **D6** ✔ | Périmètre du kit | **Arbitré.** Guide livré dans le wheel `skifer`, `skifer guide`, `skifer init`, un même bloc court dans `AGENTS.md` et `CLAUDE.md`, schéma JSON branché à l'éditeur, `skifer lint`. Pas de skill propre à un client, pas de `skifer doctor`. | Faire dépendre la réussite d'une skill d'un seul client. | 50.6, 50.9 |
 | **D7** ✔ | Recette d'usage | **Arbitré.** Seuils fixés **avant** la mesure A : zéro violation critique livrée comme succès, au moins 16 réussites autonomes sur 18 pour **chaque** agent, deux essais humains sur les tâches 1 et 3. | Une campagne plus petite, effectifs et critère révisés publiés avant la mesure. Le coût en appels d'agents n'est pas chiffré. | 50.0, 50.11 |
 
 ### 6.1 D1 — où vit `SKIFER_PROVIDER`
@@ -621,8 +622,8 @@ Ordres de grandeur, hors relecture, décision et coût des campagnes d'agents (n
 | Observabilité portable | 49.9 réutilise la chaîne de rendu et de lecture scalaire de 50.3 ; son pilote reste `NullCheck` + `VolumeCheck`. Le check de violations reste refusé hors Spark jusqu'à sa propre qualification. |
 | Kit et clôture | 50.9 → 50.10 → 50.11 ; les pages de qualification se synchronisent en 49.12. |
 
-**Amendement proposé au point 49.7** — à appliquer au document du Plan 49 quand ce plan sera
-arbitré. Titre : « Une liaison de démarrage partagée par l'API, l'exécution et les notebooks ».
+**Amendement au point 49.7** — appliqué au document du Plan 49 le 5 décembre 2026, ce plan
+étant arbitré. Titre : « Une liaison de démarrage partagée par l'API, l'exécution et les notebooks ».
 
 > La construction de la liaison est appelable depuis Python hors processus HTTP, à partir de la
 > configuration de démarrage approuvée par l'opérateur. Le fournisseur sélectionné
@@ -684,11 +685,16 @@ Page mémoire de la phase : `skifer/plan/plan50-authoring-kit`. Leçons transver
 `lesson/mesure/mesurer-avec-lartefact-livre` (campagne sur wheels installés),
 `lesson/test/vert-par-slice-nest-pas-atteignable` (jalons fermés par un parcours de bout en bout).
 
-## 13. Suivi
+## 13. Suivi et reprise
 
 | Point | État |
 |---|---|
-| Décisions D1, D2, D3, D7 | Arbitrées les 4 et 5 décembre 2026 ; D1 = `SKIFER_PROVIDER` non commité + bloc `providers:` (§6.1) |
-| Décisions D4, D5, D6 | En attente d'arbitrage — bloquent 50.2, 50.3, 50.6, 50.9 |
-| Amendement de 49.7 | Proposé au §9, non appliqué au Plan 49 |
-| 50.0 – 50.11 | Non commencés — lancement à déclencher par Julien ; J1 (50.0, 50.1) n'attend plus aucune décision |
+| Décisions D1 – D7 | Arbitrées les 4 et 5 décembre 2026 ; D1 = `SKIFER_PROVIDER` non commité + bloc `providers:` (§6.1) |
+| Amendement de 49.7 | Appliqué au document du Plan 49 |
+| 50.0 – 50.11 | Non commencés |
+
+**Reprise par les agents de la chaîne.** Premier point : **50.1** (documentation et test, aucun
+comportement de bibliothèque modifié), puis 50.0 ; ensuite 50.2 – 50.7 et, sans dépendance
+croisée, les correctifs 49.0 – 49.2 du Plan 49. Pages mémoire : `skifer/plan/plan50-authoring-kit`
+et `skifer/plan/plan49-platform-agnostic`. Le premier acte de chaque brief est de rejouer le
+constat qu'il corrige (§12).
