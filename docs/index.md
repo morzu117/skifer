@@ -68,7 +68,7 @@ from pyspark.sql import functions as F
 @RuleRegistry.register_rule(name="flag_vip_orders")
 def flag_vip_orders(df):
     """Tags orders above 1000€ as VIP."""
-    return df.withColumn("is_vip", F.col("amount_ttc") > 1000)
+    return {"is_vip": F.col("amount_ttc") > 1000}
 ```
 
 **Step 2: Define a declarative schema (YAML or Python dict)**

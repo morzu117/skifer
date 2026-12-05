@@ -105,14 +105,12 @@ def test_quickstart_returns_run_id_and_four_expected_rows():
     completed = _run_readme_quickstart()
     assert completed.returncode == 0, "README quick start must run before checking its output"
     assert re.search(
-        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+        r"(?m)^Run ID: [0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
         completed.stdout,
         re.IGNORECASE,
-    ), f"README quick start printed no UUID run_id:\n{completed.stdout[-3000:]}"
-    for order_id in ("1001", "1002", "1003", "1005"):
-        assert order_id in completed.stdout
-    for order_id in ("1004", "1006"):
-        assert order_id not in completed.stdout
+    ), f"README quick start printed no labelled UUID run_id:\n{completed.stdout[-3000:]}"
+    order_ids = re.findall(r"(?m)^\|\s*(\d+)\s*\|", completed.stdout)
+    assert order_ids == ["1001", "1002", "1003", "1005"]
 
 
 def test_readme_rule_example_is_the_rule_example_05_runs():
