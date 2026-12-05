@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- **Plan 50.0 (part A) — authoring evaluation cases and grader.** Six deterministic
+  public/holdout authoring cases, pure frozen oracles, static no-SQL checks, isolated local
+  execution, and reference/adversarial fixtures provide measurement tooling without changing
+  the library.
 - **Plan 48.17 (partial) — document the offline Microsoft Fabric target.** The new
   integration page distinguishes the three Fabric surfaces, the closed T-SQL render guard,
   its matrix with no `Supported` capability, and the unpublished local `skifer-fabric`

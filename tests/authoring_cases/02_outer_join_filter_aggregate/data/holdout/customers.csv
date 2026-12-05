@@ -1,0 +1,11 @@
+customer_id,segment,country
+H01,core,FR
+H02,trial,DE
+H03,core,US
+H04,trial,FR
+H05,growth,JP
+H06,growth,GB
+H07,trial,ES
+H08,enterprise,IT
+H09,core,CA
+H10,trial,NL

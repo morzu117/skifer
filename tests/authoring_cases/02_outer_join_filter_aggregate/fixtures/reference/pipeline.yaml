@@ -1,0 +1,24 @@
+tables:
+  - name: input_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+  - name: input_customers
+    alias: cust
+    source:
+      type: csv
+      path: "{{ data_dir }}/customers.csv"
+      options: {header: "true", inferSchema: "true"}
+join:
+  - table_from: [ord, customer_id]
+    table_to: [cust, customer_id]
+    type: full
+where:
+  amount: {greater_than_equal: 100}
+aggregate:
+  group_by: [segment]
+  measures:
+    - [amount, total_amount, sum]
+    - [order_id, order_count, count]

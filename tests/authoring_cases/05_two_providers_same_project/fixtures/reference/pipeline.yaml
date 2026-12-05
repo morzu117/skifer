@@ -1,0 +1,13 @@
+tables:
+  - name: input_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+    filter:
+      net_amount: {greater_than_equal: 0}
+select_final:
+  - [order_id, order_id]
+  - ["literal:{{ provider }}", provider_code]
+  - [net_amount, net_amount]

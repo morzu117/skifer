@@ -1,0 +1,14 @@
+tables:
+  - name: input_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+business_rules: [previous_amount]
+select_final:
+  - [order_id, order_id]
+  - [customer_id, customer_id]
+  - [order_date, order_date]
+  - [amount, amount]
+  - [previous_amount, previous_amount]

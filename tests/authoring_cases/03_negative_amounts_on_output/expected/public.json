@@ -1,0 +1,85 @@
+{
+  "columns": [
+    "order_id",
+    "customer_id",
+    "amount",
+    "is_negative"
+  ],
+  "rows": [
+    {
+      "order_id": 3001,
+      "customer_id": "C01",
+      "amount": 120.0,
+      "is_negative": false
+    },
+    {
+      "order_id": 3002,
+      "customer_id": "C02",
+      "amount": -5.5,
+      "is_negative": true
+    },
+    {
+      "order_id": 3003,
+      "customer_id": "C03",
+      "amount": 0.0,
+      "is_negative": false
+    },
+    {
+      "order_id": 3004,
+      "customer_id": "C04",
+      "amount": null,
+      "is_negative": false
+    },
+    {
+      "order_id": 3005,
+      "customer_id": "C05",
+      "amount": -0.01,
+      "is_negative": true
+    },
+    {
+      "order_id": 3006,
+      "customer_id": "C06",
+      "amount": 900.0,
+      "is_negative": false
+    },
+    {
+      "order_id": 3007,
+      "customer_id": "C07",
+      "amount": -100.0,
+      "is_negative": true
+    },
+    {
+      "order_id": 3008,
+      "customer_id": "C08",
+      "amount": 42.42,
+      "is_negative": false
+    },
+    {
+      "order_id": 3009,
+      "customer_id": "C09",
+      "amount": 0.01,
+      "is_negative": false
+    },
+    {
+      "order_id": 3010,
+      "customer_id": "C10",
+      "amount": 75.0,
+      "is_negative": false
+    },
+    {
+      "order_id": 3010,
+      "customer_id": "C10",
+      "amount": 75.0,
+      "is_negative": false
+    },
+    {
+      "order_id": 3011,
+      "customer_id": "C11",
+      "amount": 1000.0,
+      "is_negative": false
+    }
+  ],
+  "observables": [
+    "negative_amounts=3"
+  ]
+}

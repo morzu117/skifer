@@ -1,0 +1,83 @@
+{
+  "columns": [
+    "order_id",
+    "amount",
+    "total_with_tax",
+    "priority_band"
+  ],
+  "rows": [
+    {
+      "order_id": 6001,
+      "amount": 100.0,
+      "total_with_tax": 120.0,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6002,
+      "amount": 499.99,
+      "total_with_tax": 599.9879999999999,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6003,
+      "amount": 500.0,
+      "total_with_tax": 600.0,
+      "priority_band": "priority"
+    },
+    {
+      "order_id": 6004,
+      "amount": 900.0,
+      "total_with_tax": 1080.0,
+      "priority_band": "priority"
+    },
+    {
+      "order_id": 6005,
+      "amount": null,
+      "total_with_tax": null,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6006,
+      "amount": -10.0,
+      "total_with_tax": -12.0,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6007,
+      "amount": 250.5,
+      "total_with_tax": 300.59999999999997,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6008,
+      "amount": 1000.0,
+      "total_with_tax": 1200.0,
+      "priority_band": "priority"
+    },
+    {
+      "order_id": 6009,
+      "amount": 42.0,
+      "total_with_tax": 50.4,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6009,
+      "amount": 42.0,
+      "total_with_tax": 50.4,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6010,
+      "amount": 0.0,
+      "total_with_tax": 0.0,
+      "priority_band": "standard"
+    },
+    {
+      "order_id": 6011,
+      "amount": 750.0,
+      "total_with_tax": 900.0,
+      "priority_band": "priority"
+    }
+  ],
+  "observables": []
+}

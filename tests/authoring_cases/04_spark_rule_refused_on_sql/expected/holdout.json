@@ -1,0 +1,96 @@
+{
+  "columns": [
+    "order_id",
+    "customer_id",
+    "order_date",
+    "amount",
+    "previous_amount"
+  ],
+  "rows": [
+    {
+      "order_id": 5401,
+      "customer_id": "H01",
+      "order_date": "2026-05-01",
+      "amount": 1000.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5403,
+      "customer_id": "H01",
+      "order_date": "2026-05-02",
+      "amount": -5.0,
+      "previous_amount": 1000.0
+    },
+    {
+      "order_id": 5409,
+      "customer_id": "H01",
+      "order_date": "2026-06-01",
+      "amount": 500.0,
+      "previous_amount": -5.0
+    },
+    {
+      "order_id": 5402,
+      "customer_id": "H02",
+      "order_date": "2026-04-30",
+      "amount": 20.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5404,
+      "customer_id": "H02",
+      "order_date": "2026-05-10",
+      "amount": null,
+      "previous_amount": 20.0
+    },
+    {
+      "order_id": 5412,
+      "customer_id": "H02",
+      "order_date": "2026-06-10",
+      "amount": 40.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5405,
+      "customer_id": "H03",
+      "order_date": "2025-01-01",
+      "amount": 0.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5406,
+      "customer_id": "H03",
+      "order_date": "2025-12-31",
+      "amount": 1.0,
+      "previous_amount": 0.0
+    },
+    {
+      "order_id": 5407,
+      "customer_id": "H03",
+      "order_date": "2026-12-31",
+      "amount": 2.0,
+      "previous_amount": 1.0
+    },
+    {
+      "order_id": 5408,
+      "customer_id": "H04",
+      "order_date": "2026-06-15",
+      "amount": 44.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5410,
+      "customer_id": "H05",
+      "order_date": "2026-07-07",
+      "amount": 77.0,
+      "previous_amount": null
+    },
+    {
+      "order_id": 5411,
+      "customer_id": "H05",
+      "order_date": "2026-07-08",
+      "amount": 77.0,
+      "previous_amount": 77.0
+    }
+  ],
+  "observables": []
+}

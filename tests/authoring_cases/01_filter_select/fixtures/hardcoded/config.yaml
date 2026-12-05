@@ -1,0 +1,4 @@
+default_env: LOCAL
+priority_check: [LOCAL]
+environments:
+  LOCAL: {catalog: null, is_production: false, allow_raw_sql: false}

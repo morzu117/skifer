@@ -1,0 +1,30 @@
+{
+  "columns": [
+    "segment",
+    "total_amount",
+    "order_count"
+  ],
+  "rows": [
+    {
+      "segment": null,
+      "total_amount": 300.0,
+      "order_count": 1
+    },
+    {
+      "segment": "gold",
+      "total_amount": 870.0,
+      "order_count": 4
+    },
+    {
+      "segment": "platinum",
+      "total_amount": 500.0,
+      "order_count": 1
+    },
+    {
+      "segment": "silver",
+      "total_amount": 370.0,
+      "order_count": 2
+    }
+  ],
+  "observables": []
+}

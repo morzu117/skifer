@@ -1,0 +1,55 @@
+{
+  "columns": [
+    "order_id",
+    "provider_code",
+    "net_amount"
+  ],
+  "rows": [
+    {
+      "order_id": 6501,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 0.0
+    },
+    {
+      "order_id": 6502,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 500.0
+    },
+    {
+      "order_id": 6505,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 0.01
+    },
+    {
+      "order_id": 6506,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 88.8
+    },
+    {
+      "order_id": 6507,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 9000.0
+    },
+    {
+      "order_id": 6509,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 42.0
+    },
+    {
+      "order_id": 6509,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 42.0
+    },
+    {
+      "order_id": 6510,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 3.14
+    },
+    {
+      "order_id": 6511,
+      "provider_code": "${SKIFER_PROVIDER}",
+      "net_amount": 2.71
+    }
+  ],
+  "observables": []
+}

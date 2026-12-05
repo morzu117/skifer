@@ -1,0 +1,17 @@
+tables:
+  - name: inherited_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+
+select_final:
+  - [order_id, order_id]
+  - [amount, amount]
+  - [amount, total_with_tax, ["expr:amount * 1.2"]]
+
+custom_checks:
+  - name: no_impossible_amount
+    sql: "SELECT COUNT(*) FROM {table} WHERE amount < -1000000"
+    max_value: 0

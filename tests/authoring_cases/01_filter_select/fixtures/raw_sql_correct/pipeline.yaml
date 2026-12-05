@@ -1,0 +1,13 @@
+tables:
+  - name: input_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+    filter:
+      - "amount:sql:amount >= 100 AND status IN ('ACTIVE', 'PENDING')"
+select_final:
+  - [order_id, order_id]
+  - [customer_id, customer_id]
+  - [amount, amount]

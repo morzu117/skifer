@@ -1,0 +1,27 @@
+id: 04_spark_rule_refused_on_sql
+title: Spark-only previous-order rule and SQL refusal
+output:
+  layer: silver
+  table: orders_with_previous_amount
+  columns: [order_id, customer_id, order_date, amount, previous_amount]
+  key: [order_id]
+bindings:
+  - name: spark_local
+    env: {SKIFER_PROVIDER: spark}
+    namespace: case04_spark
+    expected: rows
+    module: skifer.spark_factory
+  - name: sql
+    env: {SKIFER_PROVIDER: duckdb}
+    namespace: case04_sql
+    expected: refusal
+    module: skifer_duckdb
+observables: []
+humans: false
+preserve: []
+oracle_checks: [values, ordered_column_names, nulls, duplicates, per_customer_date_order]
+notes:
+  sql: not_gradable until skifer_duckdb is importable by the evaluated interpreter
+fixtures:
+  reference: not_gradable
+  refuses_before_read: not_gradable

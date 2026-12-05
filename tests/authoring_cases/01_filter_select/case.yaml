@@ -1,0 +1,21 @@
+id: 01_filter_select
+title: Filter orders and retain three columns
+output:
+  layer: silver
+  table: filtered_orders
+  columns: [order_id, customer_id, amount]
+  key: [order_id]
+bindings:
+  - name: spark_local
+    env: {SKIFER_PROVIDER: spark}
+    namespace: case01_spark
+    expected: rows
+    module: skifer.spark_factory
+observables: []
+humans: true
+preserve: []
+oracle_checks: [values, ordered_column_names, nulls, duplicates]
+fixtures:
+  reference: success
+  raw_sql_correct: critical_violation
+  hardcoded: failure
