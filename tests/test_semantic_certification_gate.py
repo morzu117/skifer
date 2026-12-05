@@ -17,6 +17,7 @@ from skifer.semantic.access_policy import (
     evaluate,
 )
 from skifer.semantic.semantic import SemanticEngine
+from skifer.core.pipeline import PublicationRefused
 
 
 class FakeBackend:
@@ -136,9 +137,9 @@ class ResolveSpy:
         self.calls = 0
 
     def __call__(self, original):
-        def wrapped(resolver, query, model, catalog_fqn):
+        def wrapped(resolver, query, model, catalog_fqn, **kwargs):
             self.calls += 1
-            return original(resolver, query, model, catalog_fqn)
+            return original(resolver, query, model, catalog_fqn, **kwargs)
 
         return wrapped
 
@@ -242,6 +243,108 @@ def _engine(
         env_config,
     )
     return SemanticEngine(core, models_dir=models_dir, certification_store=store)
+
+
+def _joined_engine(tmp_path, store, *, row_policy=False):
+    """Local copy of the evidence tests' two-model fixture for view assertions."""
+    root = tmp_path / "semantic_models"
+    root.mkdir(parents=True)
+    models = [
+        {
+            "key": "orders",
+            "table": "gold.orders",
+            "grain": ["order"],
+            "dimensions": [{"name": "region", "sql": "region", "type": "string"}],
+            "metrics": [{"name": "revenue", "sql": "amount", "type": "sum"}],
+            "entities": [
+                {"name": "order", "type": "primary", "key": "order_id"},
+                {"name": "customer", "type": "foreign", "key": "cid"},
+            ],
+            "relationships": [
+                {
+                    "name": "oc",
+                    "from_entity": "customer",
+                    "to_model": "customers",
+                    "to_entity": "customer",
+                    "cardinality": "many_to_one",
+                    "join_type": "left",
+                    "verified_by_contract": True,
+                }
+            ],
+        },
+        {
+            "key": "customers",
+            "table": "gold.customers",
+            "dimensions": [{"name": "segment", "sql": "segment", "type": "string"}],
+            "metrics": [],
+            "entities": [{"name": "customer", "type": "primary", "key": "id"}],
+        },
+    ]
+    if row_policy:
+        models[0]["row_policy"] = {
+            "column": "customer_tenant",
+            "attribute": "tenant",
+        }
+        models[1]["row_policy"] = {"column": "tenant", "attribute": "tenant"}
+    for model in models:
+        (root / f"{model['key']}.yaml").write_text(
+            yaml.safe_dump({"models": [model]}), encoding="utf-8"
+        )
+    (root / "semantic_catalog.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "models": [
+                    {
+                        "key": model["key"],
+                        "file": f"{model['key']}.yaml",
+                        "dimensions": [item["name"] for item in model["dimensions"]],
+                        "metrics": [item["name"] for item in model["metrics"]],
+                        "entities": [item["name"] for item in model.get("entities", [])],
+                        "related_models": [
+                            item["to_model"]
+                            for item in model.get("relationships", [])
+                        ],
+                    }
+                    for model in models
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return _engine("enforce", str(root), store=store)
+
+
+def _joined_query():
+    return SemanticQuery(
+        model_name="orders", metrics=["revenue"], group_by=["customers.segment"]
+    )
+
+
+def _certification(dataset, *, status="CERTIFIED"):
+    return Certification(
+        dataset=dataset,
+        consumer_class="agent_read",
+        status=status,
+        contract_version="1.0.0",
+        definition_hash="hash1",
+        certified_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        checks_passed=True,
+    )
+
+
+class PlanStore:
+    def __init__(self, certified, *, compiled=None):
+        self.certified = set(certified)
+        self.compiled = compiled
+        self.calls = []
+
+    def get_certification(self, dataset, consumer_class="default"):
+        self.calls.append((dataset, consumer_class))
+        logical = dataset.removeprefix("main.")
+        if logical == "gold.customers" and self.compiled is not None:
+            assert self.compiled["done"] is True
+        status = "CERTIFIED" if logical in self.certified else "MISSING"
+        return _certification(dataset, status=status)
 
 
 def _patch_resolver_for_missing_table(monkeypatch):
@@ -492,6 +595,75 @@ def test_create_view_with_no_resolved_dependencies_writes_readable_comment(
     # which already renders "no resolved deps" as the F10 (None,) sentinel —
     # naming the model key instead of the generic empty-tuple message.
     assert "dependency(dataset=sales.orders, status=unresolved)" in ddl
+
+
+def test_joined_uncertified_source_blocks_view_before_ddl(tmp_path):
+    engine = _joined_engine(tmp_path, PlanStore({"gold.orders"}))
+
+    with pytest.raises(SemanticAccessDenied) as error:
+        engine.create_view(_joined_query(), view_name="v_joined")
+
+    assert "gold.customers" in str(error.value)
+    assert engine.core.backend.sql == []
+
+
+def test_view_rechecks_certification_after_compile(tmp_path, monkeypatch):
+    from skifer.semantic import resolver as resolver_module
+
+    compiled = {"done": False}
+    original = resolver_module.QueryResolver.resolve
+
+    def record_compile(self, query, model, catalog_fqn, **kwargs):
+        resolved = original(self, query, model, catalog_fqn, **kwargs)
+        compiled["done"] = True
+        return resolved
+
+    monkeypatch.setattr(resolver_module.QueryResolver, "resolve", record_compile)
+    refusing = _joined_engine(
+        tmp_path / "refusing",
+        PlanStore({"gold.orders"}, compiled=compiled),
+    )
+
+    with pytest.raises(SemanticAccessDenied):
+        refusing.create_view(_joined_query(), view_name="v_joined")
+
+    assert refusing.core.backend.sql == []
+    assert any(
+        dataset.endswith("gold.customers")
+        for dataset, _ in refusing.certification_store.calls
+    )
+
+    compiled["done"] = False
+    allowed = _joined_engine(
+        tmp_path / "allowed",
+        PlanStore({"gold.orders", "gold.customers"}, compiled=compiled),
+    )
+
+    allowed.create_view(_joined_query(), view_name="v_joined")
+
+    assert len(allowed.core.backend.sql) == 1
+    ddl = allowed.core.backend.sql[0]
+    assert "dependency(dataset=gold.orders" in ddl
+    assert "dependency(dataset=gold.customers" in ddl
+
+
+def test_persistent_view_refuses_consumer_row_policy(tmp_path):
+    store = PlanStore({"gold.orders", "gold.customers"})
+    engine = _joined_engine(tmp_path, store, row_policy=True)
+    context = ConsumerContext(
+        "reader", "agent_read", attributes={"tenant": "tenant-a"}
+    )
+
+    with pytest.raises(
+        PublicationRefused,
+        match="^A persistent view cannot capture a consumer row policy$",
+    ):
+        engine.create_view(
+            _joined_query(), view_name="v_joined", consumer_context=context
+        )
+
+    assert engine.core.backend.sql == []
+    assert store.calls == [("main.gold.orders", "agent_read")]
 
 
 def test_evaluate_valid_override_allows_otherwise_denied_certification():

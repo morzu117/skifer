@@ -486,38 +486,15 @@ class SemanticEngine:
         clarification flow while sharing the single evidence execution path.
         It always performs the final dependency-aware certification recheck.
         """
-        # The preflight can only see the root model — the join path does not
-        # exist yet. The recheck runs against every dataset the compiled plan
-        # actually reads: a multi-model query otherwise obtains an ALLOW that
-        # was decided on the root table alone, and reads the joined datasets
-        # without any of them ever being certified.
-        with self._trace_span(
-            "skifer.semantic.policy", {"model_key": semantic_query.model_name}
-        ) as policy_span:
-            _mode, _context, deps, certifications, policy = (
-                self._enforce_certification_gate_with_evaluation(
-                    semantic_query.model_name,
-                    model,
-                    context,
-                    mode=mode,
-                    # In `off` mode the gate short-circuits before looking at
-                    # dependencies at all, so resolving them would be work the
-                    # mode exists to avoid.
-                    deps=(
-                        deps
-                        if mode == "off"
-                        else self._plan_dependencies(resolved, model)
-                    ),
-                    count_warning=False,
-                    override=override,
-                )
-            )
-            set_span_attribute(
-                policy_span,
-                "decision",
-                policy.decision.value,
-                required=self._tracing_required,
-            )
+        deps, certifications, policy = self._recheck_plan_certification(
+            semantic_query,
+            model,
+            resolved,
+            context=context,
+            mode=mode,
+            deps=deps,
+            override=override,
+        )
 
         compiled_at = compiled_at or self._utc_now()
         evidence_policy = evidence_policy or EvidencePolicy.redacted()
@@ -602,6 +579,52 @@ class SemanticEngine:
             evidence=completed_evidence,
             backend=backend,
         )
+
+    def _recheck_plan_certification(
+        self,
+        semantic_query,
+        model: dict,
+        resolved,
+        *,
+        context: ConsumerContext | None,
+        mode: str,
+        deps: tuple[SemanticDependency, ...],
+        override: CertificationOverride | None = None,
+    ) -> tuple[tuple[SemanticDependency, ...], tuple[Any, ...], Any]:
+        """Recheck certification against every dataset in the compiled plan."""
+        # The preflight can only see the root model — the join path does not
+        # exist yet. The recheck runs against every dataset the compiled plan
+        # actually reads: a multi-model query otherwise obtains an ALLOW that
+        # was decided on the root table alone, and reads the joined datasets
+        # without any of them ever being certified.
+        with self._trace_span(
+            "skifer.semantic.policy", {"model_key": semantic_query.model_name}
+        ) as policy_span:
+            _mode, _context, deps, certifications, policy = (
+                self._enforce_certification_gate_with_evaluation(
+                    semantic_query.model_name,
+                    model,
+                    context,
+                    mode=mode,
+                    # In `off` mode the gate short-circuits before looking at
+                    # dependencies at all, so resolving them would be work the
+                    # mode exists to avoid.
+                    deps=(
+                        deps
+                        if mode == "off"
+                        else self._plan_dependencies(resolved, model)
+                    ),
+                    count_warning=False,
+                    override=override,
+                )
+            )
+            set_span_attribute(
+                policy_span,
+                "decision",
+                policy.decision.value,
+                required=self._tracing_required,
+            )
+        return deps, certifications, policy
 
 
     # ------------------------------------------------------------------
@@ -795,14 +818,22 @@ class SemanticEngine:
         catalog_fqn = self.core.db
 
         resolver = QueryResolver(SemanticPlanner(self), dialect=self.dialect)
-        resolved = resolver.resolve(semantic_query, model, catalog_fqn)
-        mode, context, deps, certifications = self.enforce_certification_gate(
-            semantic_query.model_name,
+        resolved = resolver.resolve(
+            semantic_query, model, catalog_fqn, consumer_context=context
+        )
+        if resolved.policy_filters:
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused(
+                "A persistent view cannot capture a consumer row policy"
+            )
+        deps, certifications, _policy = self._recheck_plan_certification(
+            semantic_query,
             model,
-            context,
+            resolved,
+            context=context,
             mode=mode,
             deps=deps,
-            count_warning=False,
             override=override,
         )
 
