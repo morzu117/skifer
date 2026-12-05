@@ -5,12 +5,12 @@
 #
 #   name/namespace       pyproject.toml
 #   languages            pyproject.toml
-#   memory.source        .gbrain-source
+#   memory.source        namespace du projet (adaptateur aid)
 #   commands, gates      pyproject.toml + AGENTS.md (repris verbatim)
 #   capabilities, models, guardrails, phases    defaults.yml
 
 kernel:
-  version: "v0.5.3"        # dernier tag connu bon ; swairm reste le canari sur main
+  version: "0.9.3"         # aidboard installé (`aid --version`) ; pin pré-fusion v0.5.3 migré le 2026-12-04 ; swairm reste le canari sur main
 
 capabilities:
   # Plan 35, décision D4 (2026-09-13) : fournisseurs distincts pour le dev et
@@ -29,7 +29,7 @@ stack:
     Framework déclaratif Spark/Databricks (Bronze → Silver → Gold).
     YAML = le What ; règles Python du RuleRegistry = le How.
   tests: >
-    ~2200 tests sans Spark (~27 s) + 182 sur une session Delta locale
+    ~2200 tests sans Spark (~27 s) + 246 sur une session Delta locale
     réelle (fixture `spark`). LLM toujours mocké. examples/ est exécuté
     par la suite.
   workflow: >
