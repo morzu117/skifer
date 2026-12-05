@@ -19,6 +19,7 @@ from skifer.observability.incidents import (
 from skifer.observability.monitor import MonitorReport
 from skifer.observability.publication import PublicationCoordinator
 from skifer.observability.publication import start_publication_run, stage_dataframe
+from skifer.observability.publication import validate_staging
 from tests.fakes.fake_backend import FakeBackend, FakeDataFrame
 
 
@@ -156,6 +157,7 @@ def test_resume_opens_no_duplicate():
         store,
         FakeDataFrame([{"id": 1}]),
     )
+    validate_staging(_Monitor([]), store, run, {}, definition)
 
     result = PublicationCoordinator(backend, _Monitor([]), store).resume(run, definition)
 

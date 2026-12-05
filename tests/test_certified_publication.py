@@ -5,8 +5,11 @@ import sys
 import warnings
 
 import skifer.observability.certification_store as certification_store
+from skifer.core.ir import parse_to_ir
 from skifer.observability.certification import ContractDefinition
+from skifer.observability.certification import canonicalize_contract
 from skifer.observability.certification_store import RunEvent, SqliteCertificationStore, StoredCheckResult
+from skifer.observability.certification_store import ValidationRecord
 from skifer.observability.monitor import MonitorReport
 from skifer.observability.publication import PublicationCoordinator, PublicationResult
 from skifer.observability.publication import PublicationRun
@@ -14,6 +17,7 @@ from skifer.observability.publication import RunState
 from skifer.observability.publication import start_publication_run
 from skifer.observability.publication import stage_dataframe
 from skifer.observability.publication import promote_staging
+from skifer.observability.publication import validate_staging
 from skifer.observability.quarantine import quarantine_staging
 from skifer.observability.quarantine import row_violation_predicates, validate_reserved_columns
 from skifer.observability.checks import CheckResult, CheckStatus, ContractScope, NullCheck
@@ -135,6 +139,37 @@ def _fail_result(fqn):
     )
 
 
+def _complete_validation(store, run, definition, result_factory=_pass_result):
+    return validate_staging(
+        _Monitor(result_factory), store, run, {}, definition
+    )
+
+
+def _assert_promotion_refused_without_effect(store, backend, run):
+    assert run.target_fqn not in backend._written
+    assert run.staging_fqn not in backend._dropped
+    assert all(
+        event.state not in {"PROMOTING", "PROMOTED"}
+        for event in store.list_history(run.target_fqn)
+    )
+
+
+def _legacy_schema():
+    return {
+        "data_product": {"id": "sales.orders", "version": "1.0.0"},
+        "contract": {
+            "output": {
+                "id": {"logical_type": "integer", "required": True},
+            },
+        },
+        "tables": [{"name": "silver.orders", "alias": "orders"}],
+    }
+
+
+def _legacy_definition():
+    return canonicalize_contract(parse_to_ir(_legacy_schema()))
+
+
 def test_staging_run_is_safe_and_persisted():
     definition = _definition()
     store = SqliteCertificationStore(":memory:")
@@ -186,6 +221,7 @@ def test_promotion_is_idempotent_after_staged_write():
     definition = _definition()
     store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
     run = stage_dataframe(backend, start_publication_run("gold.orders", definition, store), definition, store, FakeDataFrame([{"id": 1}]))
+    _complete_validation(store, run, definition)
     assert promote_staging(backend, run, definition, store).state.value == "PROMOTED"
     assert promote_staging(backend, run, definition, store).state.value == "PROMOTED"
 
@@ -202,6 +238,7 @@ def test_promotion_resumes_run_recorded_as_promoting_after_crash():
         FakeDataFrame([{"id": 1}]),
     )
     backend._written.pop("gold.orders", None)
+    _complete_validation(store, run, definition)
     store.append_run_event(
         RunEvent(
             f"{run.run_id}:PROMOTING",
@@ -216,6 +253,7 @@ def test_promotion_resumes_run_recorded_as_promoting_after_crash():
             staging_fqn=run.staging_fqn,
         )
     )
+    backend.write_table(backend.read_staging(run.staging_fqn), run.target_fqn)
 
     resumed = coordinator.resume(run, definition)
 
@@ -241,6 +279,7 @@ def test_resume_indexes_metadata_reconstructed_from_contract():
         store,
         FakeDataFrame([{"customer_email": "person@example.com"}]),
     )
+    _complete_validation(store, run, definition)
 
     result = coordinator.resume(run, definition)
 
@@ -277,6 +316,7 @@ def test_resume_metadata_store_failure_is_non_blocking():
         store,
         FakeDataFrame([{"customer_email": "person@example.com"}]),
     )
+    _complete_validation(store, run, definition)
 
     with pytest.warns(RuntimeWarning, match="failed to index resumed publication"):
         result = coordinator.resume(run, definition)
@@ -307,6 +347,7 @@ def test_resume_metadata_failure_is_non_blocking_when_warnings_are_errors():
         store,
         FakeDataFrame([{"customer_email": "person@example.com"}]),
     )
+    _complete_validation(store, run, definition)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -325,6 +366,7 @@ def test_promotion_fast_path_drops_orphaned_staging_without_rewriting_target(mon
         store,
         FakeDataFrame([{"id": 1}]),
     )
+    _complete_validation(store, run, definition)
 
     assert promote_staging(backend, run, definition, store).state.value == "PROMOTED"
 
@@ -347,21 +389,292 @@ def test_promotion_fast_path_drops_orphaned_staging_without_rewriting_target(mon
     assert backend._dropped[dropped_before:] == [run.staging_fqn]
 
 
-def test_promotion_allows_staged_run_without_recorded_checks():
+def test_promotion_rejects_staged_run_without_recorded_checks():
     definition = _definition()
     store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
     run = stage_dataframe(backend, start_publication_run("gold.orders", definition, store), definition, store, FakeDataFrame([{"id": 1}]))
 
-    promoted = promote_staging(backend, run, definition, store)
+    with pytest.raises(
+        ValueError,
+        match=f"Validation incomplete for run '{run.run_id}': validation manifest is missing",
+    ):
+        promote_staging(backend, run, definition, store)
 
-    assert promoted.state.value == "PROMOTED"
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_refuses_crash_after_staged_before_monitor_without_effect():
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": None}]),
+    )
+
+    with pytest.raises(ValueError, match=f"Validation incomplete for run '{run.run_id}'"):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            run, definition
+        )
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_refuses_crash_midway_through_check_results_without_effect():
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    first = StoredCheckResult(
+        "check-1", run.run_id, "NullCheck", ContractScope.ROW,
+        "critical", CheckStatus.PASS, "0", "0", "ok",
+    )
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", run.staging_fqn,
+        definition.definition_hash, ["check-1", "check-2"],
+        datetime.now(timezone.utc),
+    ))
+    store.append_check_results([first])
+
+    with pytest.raises(
+        ValueError,
+        match=f"Validation incomplete for run '{run.run_id}': completion marker is missing",
+    ):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            run, definition
+        )
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_promotes_crash_after_validation_before_promoting():
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    _complete_validation(store, run, definition)
+
+    result = PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+        run, definition
+    )
+
+    assert result.state == "PROMOTED"
     assert backend._written["gold.orders"] == [{"id": 1}]
+
+
+def test_resume_revalidates_legacy_run_from_matching_schema_and_staging():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+
+    result = PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+        run, definition, schema_dict=schema_dict
+    )
+
+    assert result.state == "PROMOTED"
+    assert result.report is not None
+    assert store.get_check_results(run.run_id)
+    assert [record.kind for record in store.get_validation_records(run.run_id)] == [
+        "manifest", "complete",
+    ]
+
+
+def test_resume_quarantines_legacy_run_when_revalidation_fails_critically():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": None}]),
+    )
+
+    result = PublicationCoordinator(backend, _Monitor(_fail_result), store).resume(
+        run, definition, schema_dict=schema_dict
+    )
+
+    assert result.state == "QUARANTINED"
+    assert result.report is not None
+    assert "gold.orders" not in backend._written
+    assert store.get_check_results(run.run_id)[0].status is CheckStatus.FAIL
+    assert [record.kind for record in store.get_validation_records(run.run_id)] == [
+        "manifest", "complete",
+    ]
+
+
+def test_resume_refuses_legacy_run_when_supplied_schema_hash_differs():
+    definition = _legacy_definition()
+    mismatched_schema = _legacy_schema()
+    mismatched_schema["data_product"]["version"] = "2.0.0"
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+
+    with pytest.raises(ValueError, match="does not match the definition hash"):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            run, definition, schema_dict=mismatched_schema
+        )
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_refuses_legacy_run_when_staging_is_missing():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    backend._tables.pop(run.staging_fqn)
+
+    with pytest.raises(ValueError, match="staging is not readable"):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            run, definition, schema_dict=schema_dict
+        )
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_promoted_run_is_idempotent_without_validation_manifest():
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    store.append_run_event(RunEvent(
+        f"{run.run_id}:PROMOTED", run.run_id, run.target_fqn, "PROMOTED",
+        definition.contract_id, definition.contract_version,
+        definition.definition_hash, datetime.now(timezone.utc),
+        target_fqn=run.target_fqn, staging_fqn=run.staging_fqn,
+    ))
+
+    result = PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+        run, definition
+    )
+
+    assert result.state == "PROMOTED"
+    assert store.get_validation_records(run.run_id) == []
+    assert "gold.orders" not in backend._written
+
+
+def test_publication_with_zero_checks_persists_empty_manifest_and_promotes():
+    class EmptyMonitor:
+        def check_from_schema(self, fqn, schema_dict, raise_on_critical=False):
+            return MonitorReport(fqn, [])
+
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    result = PublicationCoordinator(backend, EmptyMonitor(), store).publish(
+        FakeDataFrame([{"id": 1}]), "gold.orders", {}, _definition()
+    )
+
+    manifest, complete = store.get_validation_records(result.run.run_id)
+    assert result.state == "PROMOTED"
+    assert manifest.kind == "manifest"
+    assert manifest.expected_check_ids == []
+    assert complete.kind == "complete"
+
+
+@pytest.mark.parametrize(
+    ("staging_fqn", "definition_hash", "message"),
+    [
+        ("_skifer_staging.other", "hash", "staging identity does not match"),
+        (None, "other-hash", "definition hash does not match"),
+    ],
+)
+def test_promotion_refuses_mismatched_validation_identity_without_effect(
+    staging_fqn, definition_hash, message
+):
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", staging_fqn or run.staging_fqn,
+        definition_hash, [], datetime.now(timezone.utc),
+    ))
+    store.append_validation_record(ValidationRecord(
+        "complete", run.run_id, "complete", run.staging_fqn,
+        definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
+
+    with pytest.raises(ValueError, match=message):
+        promote_staging(backend, run, definition, store)
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_promotion_refuses_complete_marker_when_expected_result_is_missing():
+    definition = _definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", run.staging_fqn,
+        definition.definition_hash, ["missing-check"], datetime.now(timezone.utc),
+    ))
+    store.append_validation_record(ValidationRecord(
+        "complete", run.run_id, "complete", run.staging_fqn,
+        definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
+
+    with pytest.raises(ValueError, match="expected check results are missing"):
+        promote_staging(backend, run, definition, store)
+
+    _assert_promotion_refused_without_effect(store, backend, run)
 
 
 def test_promotion_rejects_recorded_critical_check_failures_before_target_write():
     definition = _definition()
     store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
     run = stage_dataframe(backend, start_publication_run("gold.orders", definition, store), definition, store, FakeDataFrame([{"id": 1}]))
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", run.staging_fqn,
+        definition.definition_hash, ["check-1"], datetime.now(timezone.utc),
+    ))
     store.append_check_results([
         StoredCheckResult(
             "check-1",
@@ -375,6 +688,10 @@ def test_promotion_rejects_recorded_critical_check_failures_before_target_write(
             "null",
         )
     ])
+    store.append_validation_record(ValidationRecord(
+        "complete", run.run_id, "complete", run.staging_fqn,
+        definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
 
     with pytest.raises(ValueError, match="recorded critical check failures block promotion"):
         promote_staging(backend, run, definition, store)
@@ -386,6 +703,10 @@ def test_promotion_allows_warning_check_failures():
     definition = _definition()
     store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
     run = stage_dataframe(backend, start_publication_run("gold.orders", definition, store), definition, store, FakeDataFrame([{"id": 1}]))
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", run.staging_fqn,
+        definition.definition_hash, ["check-1"], datetime.now(timezone.utc),
+    ))
     store.append_check_results([
         StoredCheckResult(
             "check-1",
@@ -399,6 +720,10 @@ def test_promotion_allows_warning_check_failures():
             "null",
         )
     ])
+    store.append_validation_record(ValidationRecord(
+        "complete", run.run_id, "complete", run.staging_fqn,
+        definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
 
     promoted = promote_staging(backend, run, definition, store)
 
@@ -417,6 +742,7 @@ def test_publication_events_and_certification_key_on_physical_target_fqn():
     run = stage_dataframe(backend, run, definition, store, FakeDataFrame([{"id": 1}]))
     assert store.get_run(run.run_id).dataset == target_fqn
 
+    _complete_validation(store, run, definition)
     run = promote_staging(backend, run, definition, store)
     assert store.get_run(run.run_id).dataset == target_fqn
     assert store.get_certification(target_fqn, "default").status == "CERTIFIED"
@@ -853,6 +1179,7 @@ def test_resume_with_router_emits_no_alerts():
         store,
         FakeDataFrame([{"id": 1}]),
     )
+    _complete_validation(store, run, definition)
 
     result = coordinator.resume(run, definition)
 
@@ -1198,6 +1525,7 @@ def test_lineage_resume_emits_complete_only_from_contract_record(traced):
         store,
         FakeDataFrame([{"customer_email": "person@example.com"}]),
     )
+    _complete_validation(store, run, definition)
 
     result = coordinator.resume(run, definition)
 

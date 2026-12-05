@@ -277,6 +277,10 @@ class SparkBackend:
         "severity STRING, status STRING, actual_value STRING, expected_value STRING, "
         "message STRING"
     )
+    _VALIDATION_RECORD_SCHEMA = (
+        "event_id STRING, run_id STRING, kind STRING, staging_fqn STRING, "
+        "definition_hash STRING, expected_check_ids STRING, occurred_at STRING"
+    )
 
     def _append_certification(
         self, schema: str, table: str, row: dict, key: str, schema_ddl: str
@@ -350,6 +354,12 @@ class SparkBackend:
             self._CHECK_RESULT_SCHEMA,
         )
 
+    def append_certification_validation(self, schema: str, row: dict) -> None:
+        self._append_certification(
+            schema, "validation_records", row, "event_id",
+            self._VALIDATION_RECORD_SCHEMA,
+        )
+
     def get_certification_run(self, schema: str, run_id: str) -> dict | None:
         from skifer.core.sql_compiler import escape_sql_string, quote_fqn, quote_ident
         plain = f"{schema}.materialization_runs"
@@ -397,6 +407,21 @@ class SparkBackend:
         rows = self._spark.sql(
             f"SELECT * FROM {quote_fqn(schema)}.{quote_ident('check_results')} "
             f"WHERE {quote_ident('run_id')} = '{escaped}'"
+        ).collect()
+        return [row.asDict(recursive=True) for row in rows]
+
+    def get_certification_validation_records(
+        self, schema: str, run_id: str
+    ) -> list[dict]:
+        from skifer.core.sql_compiler import escape_sql_string, quote_fqn, quote_ident
+        plain = f"{schema}.validation_records"
+        if not self._spark.catalog.tableExists(plain):
+            return []
+        escaped = escape_sql_string(run_id)
+        rows = self._spark.sql(
+            f"SELECT * FROM {quote_fqn(schema)}.{quote_ident('validation_records')} "
+            f"WHERE {quote_ident('run_id')} = '{escaped}' "
+            f"ORDER BY {quote_ident('occurred_at')}"
         ).collect()
         return [row.asDict(recursive=True) for row in rows]
 

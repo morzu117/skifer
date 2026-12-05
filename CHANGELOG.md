@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 49.1** — certified publication refuses to promote a run whose validation
+  is incomplete; legacy runs are revalidated from staging only when the exact
+  check specification is supplied.
 - **Plan 49.0** — `SemanticEngine.create_view()` rechecks certification on every
   dataset of the compiled plan and refuses a persistent view that would capture
   a consumer row policy.
