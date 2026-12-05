@@ -271,6 +271,30 @@ class PublicationCoordinator:
 
     def _revalidate_legacy_run(self, run, definition, schema_dict):
         prefix = f"Validation incomplete for run '{run.run_id}'"
+        recorded_run = self.store.get_run(run.run_id)
+        if (
+            recorded_run is None
+            or definition.definition_hash != recorded_run.definition_hash
+        ):
+            raise ValueError(
+                f"{prefix}: definition hash does not match the recorded run."
+            )
+        if run.staging_fqn != recorded_run.staging_fqn:
+            raise ValueError(
+                f"{prefix}: staging identity does not match the recorded run."
+            )
+        if any(
+            record.kind == "manifest"
+            and (
+                record.staging_fqn != recorded_run.staging_fqn
+                or record.definition_hash != recorded_run.definition_hash
+            )
+            for record in self.store.get_validation_records(run.run_id)
+        ):
+            raise ValueError(
+                f"{prefix}: the validation manifest has an unauthorised identity; "
+                "intervention is required."
+            )
         try:
             from skifer.core.ir import parse_to_ir
             from skifer.observability.certification import canonicalize_contract

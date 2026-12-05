@@ -498,6 +498,89 @@ def test_resume_revalidates_legacy_run_from_matching_schema_and_staging():
     ]
 
 
+def test_resume_wrong_identity_writes_nothing_then_correct_identity_recovers():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    wrong_schema = _legacy_schema()
+    wrong_schema["data_product"]["version"] = "2.0.0"
+    wrong_definition = canonicalize_contract(parse_to_ir(wrong_schema))
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    coordinator = PublicationCoordinator(backend, _Monitor(_pass_result), store)
+
+    with pytest.raises(ValueError, match="definition hash does not match"):
+        coordinator.resume(run, wrong_definition, schema_dict=wrong_schema)
+
+    validation_records_after_refusal = store.get_validation_records(run.run_id)
+    check_results_after_refusal = store.get_check_results(run.run_id)
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+    result = coordinator.resume(run, definition, schema_dict=schema_dict)
+
+    assert validation_records_after_refusal == []
+    assert check_results_after_refusal == []
+    assert result.state == "PROMOTED"
+    assert backend._written[run.target_fqn] == [{"id": 1}]
+
+
+def test_resume_refuses_unrecorded_staging_identity_without_validation_writes():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    supplied_run = PublicationRun(
+        run.run_id, run.target_fqn, "_skifer_staging.other", RunState.STAGED
+    )
+
+    with pytest.raises(ValueError, match="staging identity does not match the recorded run"):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            supplied_run, definition, schema_dict=schema_dict
+        )
+
+    assert store.get_validation_records(run.run_id) == []
+    assert store.get_check_results(run.run_id) == []
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_resume_refuses_conflicting_append_only_manifest_without_writes():
+    schema_dict = _legacy_schema()
+    definition = _legacy_definition()
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    conflicting = ValidationRecord(
+        "conflicting-manifest", run.run_id, "manifest", run.staging_fqn,
+        "other-hash", [], datetime.now(timezone.utc),
+    )
+    store.append_validation_record(conflicting)
+
+    with pytest.raises(ValueError, match="intervention is required"):
+        PublicationCoordinator(backend, _Monitor(_pass_result), store).resume(
+            run, definition, schema_dict=schema_dict
+        )
+
+    assert store.get_validation_records(run.run_id) == [conflicting]
+    assert store.get_check_results(run.run_id) == []
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
 def test_resume_quarantines_legacy_run_when_revalidation_fails_critically():
     schema_dict = _legacy_schema()
     definition = _legacy_definition()
@@ -638,6 +721,39 @@ def test_promotion_refuses_mismatched_validation_identity_without_effect(
 
     with pytest.raises(ValueError, match=message):
         promote_staging(backend, run, definition, store)
+
+    _assert_promotion_refused_without_effect(store, backend, run)
+
+
+def test_promotion_refuses_definition_hash_different_from_recorded_run():
+    recorded_definition = _definition()
+    supplied_definition = ContractDefinition(
+        recorded_definition.contract_id,
+        recorded_definition.contract_version,
+        "supplied-hash",
+        recorded_definition.canonical_json,
+        recorded_definition.data_product_id,
+        recorded_definition.owner,
+    )
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", recorded_definition, store),
+        recorded_definition,
+        store,
+        FakeDataFrame([{"id": 1}]),
+    )
+    store.append_validation_record(ValidationRecord(
+        "manifest", run.run_id, "manifest", run.staging_fqn,
+        supplied_definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
+    store.append_validation_record(ValidationRecord(
+        "complete", run.run_id, "complete", run.staging_fqn,
+        supplied_definition.definition_hash, [], datetime.now(timezone.utc),
+    ))
+
+    with pytest.raises(ValueError, match="definition hash does not match"):
+        promote_staging(backend, run, supplied_definition, store)
 
     _assert_promotion_refused_without_effect(store, backend, run)
 
