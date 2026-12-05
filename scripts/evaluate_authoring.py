@@ -1638,6 +1638,15 @@ def _run_agent(
         stderr = _bounded_capture(error.stderr)
         exit_code = None
         timed_out = True
+        startup_error = None
+    except (FileNotFoundError, PermissionError) as error:
+        stdout = ""
+        stderr = f"agent client could not be started: {type(error).__name__}"
+        exit_code = None
+        timed_out = False
+        startup_error = type(error).__name__
+    else:
+        startup_error = None
     duration = time.monotonic() - started
     final_path = (
         Path(plan["final_message_path"]) if plan["final_message_path"] else None
@@ -1651,6 +1660,7 @@ def _run_agent(
         "duration_seconds": duration,
         "exit_code": exit_code,
         "timed_out": timed_out,
+        "startup_error": startup_error,
     }
 
 
@@ -1680,12 +1690,16 @@ def _execute_trial(
             timeout=int(frozen["timeout_seconds"]),
             run_process=run_process,
         )
-        verdict = grade(
-            Path(plan["case_path"]) / "case.yaml",
-            workspace,
-            python=str(interpreter),
-            timeout=int(frozen["timeout_seconds"]),
-        ).to_dict()
+        if result["startup_error"]:
+            reason = f"agent client could not be started: {result['startup_error']}"
+            verdict = TrialVerdict("failure", [reason]).to_dict()
+        else:
+            verdict = grade(
+                Path(plan["case_path"]) / "case.yaml",
+                workspace,
+                python=str(interpreter),
+                timeout=int(frozen["timeout_seconds"]),
+            ).to_dict()
         archive.mkdir(parents=True, exist_ok=False)
         (archive / "verdict.json").write_text(
             json.dumps(verdict, indent=2, sort_keys=True, default=str) + "\n",

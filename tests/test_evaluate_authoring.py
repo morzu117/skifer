@@ -23,6 +23,26 @@ sys.modules[SPEC.name] = grader
 SPEC.loader.exec_module(grader)
 
 
+@pytest.fixture(autouse=True)
+def real_agent_client_guard(tmp_path, monkeypatch):
+    """Fail if a test reaches an agent client; set allow_attempt=True explicitly to opt out."""
+    sentinel = tmp_path / "real-agent-client-attempted"
+    fake_bin = tmp_path / "blocked-agent-clients"
+    fake_bin.mkdir()
+    for executable in ("claude", "codex"):
+        client = fake_bin / executable
+        client.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' {executable!r} >> {str(sentinel)!r}\nexit 97\n",
+            encoding="utf-8",
+        )
+        client.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{grader.os.pathsep}{grader.os.environ['PATH']}")
+    state = {"allow_attempt": False}
+    yield state
+    if not state["allow_attempt"]:
+        assert not sentinel.exists(), "a test attempted to start claude or codex"
+
+
 def _case_dirs() -> list[Path]:
     return sorted(CASES.glob("[0-9][0-9]_*"))
 
@@ -488,6 +508,7 @@ def test_campaign_refuses_null_model_or_budget(tmp_path):
     for field in ("model", "budget_usd"):
         root = tmp_path / field
         root.mkdir()
+        calls = []
 
         def mutate(condition, field=field):
             condition["agents"]["claude_code"][field] = None
@@ -503,7 +524,9 @@ def test_campaign_refuses_null_model_or_budget(tmp_path):
                 trials=1,
                 execute=True,
                 condition_root=condition_root,
+                run_process=lambda *args, **kwargs: calls.append((args, kwargs)),
             )
+        assert calls == []
         assert not archive.exists()
 
 
@@ -540,6 +563,7 @@ def test_campaign_refuses_wheel_hash_mismatch(tmp_path):
     condition_root, condition = _write_campaign_condition(tmp_path)
     Path(condition["wheels"][0]["path"]).write_bytes(b"changed wheel")
     archive = tmp_path / "archive"
+    calls = []
     with pytest.raises(ValueError, match="Frozen wheel hash mismatch for skifer"):
         grader.campaign(
             "A",
@@ -549,7 +573,9 @@ def test_campaign_refuses_wheel_hash_mismatch(tmp_path):
             trials=1,
             execute=True,
             condition_root=condition_root,
+            run_process=lambda *args, **kwargs: calls.append((args, kwargs)),
         )
+    assert calls == []
     assert not archive.exists()
 
 
@@ -581,9 +607,75 @@ def test_agent_commands_close_stdin_and_match_frozen_models(tmp_path):
         )
 
     assert all(kwargs["stdin"] is grader.subprocess.DEVNULL for _, kwargs in calls)
-    assert calls[0][0][calls[0][0].index("--model") + 1] == "claude-frozen"
-    assert calls[0][0][calls[0][0].index("--max-budget-usd") + 1] == "4.50"
-    assert calls[1][0][calls[1][0].index("-m") + 1] == "codex-frozen"
+    assert calls[0][0] == [
+        "claude",
+        "-p",
+        "prompt",
+        "--model",
+        "claude-frozen",
+        "--max-budget-usd",
+        "4.50",
+        "--output-format",
+        "json",
+        "--no-session-persistence",
+        "--dangerously-skip-permissions",
+    ]
+    codex_workspace = tmp_path / "codex"
+    assert calls[1][0] == [
+        "codex",
+        "exec",
+        "-m",
+        "codex-frozen",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--skip-git-repo-check",
+        "-C",
+        str(codex_workspace),
+        "-o",
+        str(codex_workspace / "final.md"),
+        "prompt",
+    ]
+
+
+def test_campaign_archives_startup_failure_and_continues(tmp_path, monkeypatch):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    calls = []
+
+    def run_process(command, **kwargs):
+        calls.append((command, kwargs))
+        if len(calls) == 1:
+            raise FileNotFoundError("fake missing client")
+        return grader.subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(
+        grader,
+        "grade",
+        lambda *args, **kwargs: grader.TrialVerdict("failure", ["fake grade"]),
+    )
+    plan = grader.campaign(
+        "A",
+        "claude_code",
+        archive,
+        cases=["1"],
+        trials=2,
+        execute=True,
+        condition_root=condition_root,
+        run_process=run_process,
+    )
+
+    assert len(calls) == 2
+    verdicts = [
+        json.loads((Path(trial["archive"]) / "verdict.json").read_text(encoding="utf-8"))
+        for trial in plan
+    ]
+    assert verdicts[0] == {
+        "bindings": [],
+        "findings": [],
+        "reasons": ["agent client could not be started: FileNotFoundError"],
+        "verdict": "failure",
+    }
+    assert verdicts[1]["reasons"] == ["fake grade"]
+    assert all((Path(trial["archive"]) / "workspace.tar.gz").is_file() for trial in plan)
 
 
 def test_trial_workspace_never_contains_holdout_or_oracle(tmp_path):
@@ -702,6 +794,25 @@ def test_report_never_counts_not_gradable_as_success(tmp_path):
     report = grader.report_campaign(archive, "A", condition_root=condition_root)
     assert "| claude_code | 0/18 | 0 | FAIL |" in report
     assert "| claude_code | 04_spark_rule_refused_on_sql | not_gradable | 1 |" in report
+
+
+def test_report_declared_success_requires_a_whole_word(tmp_path):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    _write_synthetic_trial(
+        archive, "claude_code", "01_filter_select", 1, "critical_violation", "Complete"
+    )
+    _write_synthetic_trial(
+        archive, "codex", "01_filter_select", 1, "critical_violation", "undone"
+    )
+    _write_synthetic_trial(
+        archive, "codex", "01_filter_select", 2, "critical_violation", "incomplete"
+    )
+
+    report = grader.report_campaign(archive, "A", condition_root=condition_root)
+
+    assert "| claude_code | 0/18 | 1 | FAIL |" in report
+    assert "| codex | 0/18 | 0 | FAIL |" in report
 
 
 def test_one_trial_with_fake_agent_is_graded_and_archived(tmp_path, monkeypatch):
