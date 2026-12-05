@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- **Plan 50.0 (part B) — authoring campaign runner, frozen condition template, and evaluation
+  protocol.** Installed-wheel preparation, no-effect dry runs, isolated agent trials, archives,
+  and threshold reports make condition A reproducible (aucune campagne jouée).
 - **Plan 50.0 (part A) — authoring evaluation cases and grader.** Six deterministic
   public/holdout authoring cases, pure frozen oracles, static no-SQL checks, isolated local
   execution, and reference/adversarial fixtures provide measurement tooling without changing

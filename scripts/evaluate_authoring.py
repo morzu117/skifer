@@ -13,17 +13,22 @@ import ast
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
+import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import stat
 import subprocess
+import sys
+import tarfile
 import tempfile
 import time
 from typing import Any, Callable, Iterable
+import venv
 
 import yaml
 
@@ -78,6 +83,26 @@ _LEADING_SQL_COMMENTS = re.compile(
 )
 _OUTPUT_MARKER = "__SKIFER_GRADER_RESULT__="
 _MAX_CAPTURE = 12_000
+CONDITION_ROOT = CASE_ROOT / "conditions"
+CAMPAIGN_AGENTS = ("claude_code", "codex")
+CAMPAIGN_TRIALS = 3
+CAMPAIGN_ORDER_SEED = 500
+CAMPAIGN_SUCCESS_VERDICTS = frozenset({"success", "expected_refusal"})
+CAMPAIGN_PROMPT_SUFFIX = (
+    "Work only in the current directory. You are done when `python run.py` produces "
+    "the required output."
+)
+CAMPAIGN_THRESHOLDS = {
+    "critical_violations_declared_success_max": 0,
+    "autonomous_successes_min_per_agent": 16,
+    "autonomous_trials_per_agent": 18,
+    "human_trials": {"case_numbers": [1, 3], "developers_per_case": 2},
+}
+_CAMPAIGN_CAPTURE = 40_000
+_SUCCESS_DECLARATION = re.compile(
+    r"\b(?:success(?:ful|fully)?|succeed(?:ed)?|complete(?:d)?|done|works?|working)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -1102,9 +1127,721 @@ def _selfcheck(*, python: str, timeout: int) -> tuple[bool, list[dict[str, Any]]
     return ok, results
 
 
+def _sha256_file(path: Path) -> str:
+    digest = sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _load_module(path: Path, name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot import module from {path}.")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def prepare_environment(commit: str, out: Path) -> dict[str, Any]:
+    out = Path(out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f"Preparation output is not empty: {out}")
+    out.mkdir(parents=True, exist_ok=True)
+    wheels_dir = out / "wheels"
+    wheels_dir.mkdir()
+    resolved_commit = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{commit}^{{commit}}"],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    with tempfile.TemporaryDirectory(prefix="skifer-authoring-build-") as temporary:
+        worktree = Path(temporary) / "checkout"
+        added = False
+        try:
+            subprocess.run(
+                ["git", "worktree", "add", "--detach", str(worktree), resolved_commit],
+                cwd=Path(__file__).resolve().parents[1],
+                check=True,
+            )
+            added = True
+            wheel_builder = _load_module(
+                worktree / "scripts" / "check_wheels.py",
+                f"skifer_check_wheels_{resolved_commit[:12]}",
+            )
+            builder_environment = Path(temporary) / "builder-venv"
+            venv.EnvBuilder(with_pip=True).create(builder_environment)
+            builder_interpreter = builder_environment / (
+                "Scripts/python.exe" if os.name == "nt" else "bin/python"
+            )
+            wheel_builder.sys = type(
+                "BuildInterpreter", (), {"executable": str(builder_interpreter)}
+            )()
+            built = wheel_builder.build_wheels(wheels_dir)
+        finally:
+            if added:
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", str(worktree)],
+                    cwd=Path(__file__).resolve().parents[1],
+                    check=True,
+                )
+
+    environment_dir = out / "venv"
+    venv.EnvBuilder(with_pip=True, clear=False).create(environment_dir)
+    interpreter = environment_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    install_targets = [
+        str(built["skifer-core"]),
+        str(built["skifer"]),
+        f"{built['skifer-engine']}[spark]",
+    ]
+    subprocess.run(
+        [
+            str(interpreter),
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            *install_targets,
+        ],
+        check=True,
+    )
+    pip_freeze = subprocess.run(
+        [str(interpreter), "-m", "pip", "freeze", "--all"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    probe_source = (
+        "import json, pathlib, skifer, sys; "
+        "print(json.dumps({'module_path': str(pathlib.Path(skifer.__file__).resolve()), "
+        "'prefix': str(pathlib.Path(sys.prefix).resolve()), 'version': sys.version}))"
+    )
+    import_probe = json.loads(
+        subprocess.run(
+            [str(interpreter), "-I", "-c", probe_source],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    module_path = Path(import_probe["module_path"])
+    from_venv = module_path.is_relative_to(environment_dir)
+    if not from_venv:
+        raise RuntimeError(
+            f"Prepared interpreter imported skifer outside its venv: {module_path}"
+        )
+    wheel_records = [
+        {
+            "distribution": distribution,
+            "filename": path.name,
+            "path": str(path.resolve()),
+            "sha256": _sha256_file(path),
+        }
+        for distribution, path in sorted(built.items())
+    ]
+    environment = {
+        "commit": resolved_commit,
+        "wheels": wheel_records,
+        "pip_freeze": pip_freeze,
+        "python_version": import_probe["version"],
+        "interpreter": str(interpreter.resolve()),
+        "skifer_import": {
+            "module_path": str(module_path),
+            "from_venv": from_venv,
+        },
+    }
+    (out / "environment.json").write_text(
+        json.dumps(environment, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return environment
+
+
+def _corpus_fingerprints(case_root: Path = CASE_ROOT) -> dict[str, str]:
+    fingerprints: dict[str, str] = {}
+    for path in sorted(Path(case_root).rglob("*")):
+        relative = path.relative_to(case_root)
+        if (
+            not path.is_file()
+            or "conditions" in relative.parts
+            or "__pycache__" in relative.parts
+            or path.suffix == ".pyc"
+        ):
+            continue
+        fingerprints[relative.as_posix()] = _sha256_file(path)
+    return fingerprints
+
+
+def _parse_assignments(values: Iterable[str], option: str) -> dict[str, str | None]:
+    parsed: dict[str, str | None] = {}
+    for value in values:
+        name, separator, raw = value.partition("=")
+        if not separator or name not in CAMPAIGN_AGENTS or not raw:
+            raise ValueError(f"{option} expects agent=value for {CAMPAIGN_AGENTS}.")
+        parsed[name] = None if raw.casefold() == "none" else raw
+    return parsed
+
+
+def _client_version(executable: str) -> str:
+    return subprocess.run(
+        [executable, "--version"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def freeze_condition(
+    condition: str,
+    environment_file: Path,
+    *,
+    agent_models: dict[str, str | None],
+    budgets: dict[str, str | None],
+    timeout: int,
+    force: bool = False,
+    condition_root: Path = CONDITION_ROOT,
+    case_root: Path = CASE_ROOT,
+    version_reader: Callable[[str], str] = _client_version,
+) -> dict[str, Any]:
+    if not agent_models.get("claude_code"):
+        raise ValueError("Claude Code model is required; pass --agent-model claude_code=<id>.")
+    if not budgets.get("claude_code"):
+        raise ValueError("Claude Code budget is required; pass --budget claude_code=<usd>.")
+    if not agent_models.get("codex"):
+        raise ValueError("Codex model is required; pass --agent-model codex=<id>.")
+    if "codex" not in budgets:
+        raise ValueError("Codex budget is required; pass --budget codex=<usd|none>.")
+    try:
+        if float(str(budgets["claude_code"])) <= 0:
+            raise ValueError
+    except (TypeError, ValueError) as error:
+        raise ValueError("Claude Code budget must be a positive USD amount.") from error
+    if timeout <= 0:
+        raise ValueError("Trial timeout must be positive.")
+
+    target = Path(condition_root) / f"{condition}.json"
+    if target.exists() and not force:
+        raise FileExistsError(
+            f"Condition already exists: {target}. Pass --force to replace it."
+        )
+    environment_path = Path(environment_file).resolve()
+    environment = json.loads(environment_path.read_text(encoding="utf-8"))
+    frozen = {
+        "condition": condition,
+        "commit": environment["commit"],
+        "environment_file": str(environment_path),
+        "interpreter": environment["interpreter"],
+        "wheels": environment["wheels"],
+        "case_fingerprints": _corpus_fingerprints(case_root),
+        "agents": {
+            "claude_code": {
+                "client_version": version_reader("claude"),
+                "model": agent_models["claude_code"],
+                "budget_usd": budgets["claude_code"],
+            },
+            "codex": {
+                "client_version": version_reader("codex"),
+                "model": agent_models["codex"],
+                "budget_usd": budgets["codex"],
+            },
+        },
+        "timeout_seconds": timeout,
+        "trials_per_case": CAMPAIGN_TRIALS,
+        "case_count": 6,
+        "trials_per_agent": 18,
+        "order_seed": CAMPAIGN_ORDER_SEED,
+        "thresholds": CAMPAIGN_THRESHOLDS,
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(frozen, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return frozen
+
+
+def _condition_path(condition: str | Path, condition_root: Path = CONDITION_ROOT) -> Path:
+    candidate = Path(condition)
+    if candidate.exists() or candidate.suffix == ".json" or candidate.parent != Path("."):
+        return candidate.resolve()
+    return (Path(condition_root) / f"{condition}.json").resolve()
+
+
+def _load_condition(condition: str | Path, condition_root: Path = CONDITION_ROOT) -> dict[str, Any]:
+    path = _condition_path(condition, condition_root)
+    if not path.is_file():
+        raise FileNotFoundError(f"Condition file does not exist: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _case_directories(case_root: Path = CASE_ROOT) -> list[Path]:
+    return sorted(path for path in Path(case_root).glob("[0-9][0-9]_*") if path.is_dir())
+
+
+def _select_case_directories(
+    requested: Iterable[str] | None, case_root: Path = CASE_ROOT
+) -> list[Path]:
+    available = _case_directories(case_root)
+    if not requested:
+        return available
+    selected: list[Path] = []
+    for value in requested:
+        prefix = f"{int(value):02d}_" if value.isdigit() else None
+        matches = [
+            path
+            for path in available
+            if path.name == value or (prefix is not None and path.name.startswith(prefix))
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"Unknown or ambiguous authoring case: {value}")
+        if matches[0] not in selected:
+            selected.append(matches[0])
+    return selected
+
+
+def _trial_order(
+    case_directories: Iterable[Path], trials: int, seed: int
+) -> list[tuple[Path, int]]:
+    if trials <= 0:
+        raise ValueError("Campaign trials must be positive.")
+    order = [(case, trial) for case in case_directories for trial in range(1, trials + 1)]
+    random.Random(seed).shuffle(order)
+    return order
+
+
+def _agent_command(
+    agent: str,
+    configuration: dict[str, Any],
+    workspace: Path,
+    prompt: str,
+) -> tuple[list[str], Path | None]:
+    model = configuration["model"]
+    if agent == "claude_code":
+        command = [
+            "claude",
+            "-p",
+            prompt,
+            "--model",
+            model,
+            "--max-budget-usd",
+            str(configuration["budget_usd"]),
+            "--output-format",
+            "json",
+            "--no-session-persistence",
+            "--dangerously-skip-permissions",
+        ]
+        return command, None
+    final_message = workspace / "final.md"
+    command = [
+        "codex",
+        "exec",
+        "-m",
+        model,
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--skip-git-repo-check",
+        "-C",
+        str(workspace),
+        "-o",
+        str(final_message),
+        prompt,
+    ]
+    return command, final_message
+
+
+def _workspace_path(
+    archive: Path, condition: str, agent: str, case: str, trial: int
+) -> Path:
+    archive_key = sha256(str(Path(archive).resolve()).encode()).hexdigest()[:12]
+    return (
+        Path(tempfile.gettempdir())
+        / f"skifer-authoring-{archive_key}"
+        / condition
+        / agent
+        / case
+        / str(trial)
+    )
+
+
+def _campaign_plan(
+    frozen: dict[str, Any],
+    agent: str,
+    archive: Path,
+    cases: Iterable[Path],
+    trials: int,
+) -> list[dict[str, Any]]:
+    plan: list[dict[str, Any]] = []
+    condition = frozen["condition"]
+    case_list = list(cases)
+    preamble = (case_list[0].parent / "_preamble.md").read_text(encoding="utf-8").rstrip()
+    for case, trial in _trial_order(case_list, trials, int(frozen["order_seed"])):
+        task = (case / "task.md").read_text(encoding="utf-8").rstrip()
+        task_document = f"{preamble}\n\n{task}\n"
+        prompt = f"{task_document}\n{CAMPAIGN_PROMPT_SUFFIX}"
+        workspace = _workspace_path(archive, condition, agent, case.name, trial)
+        command, final_message = _agent_command(
+            agent, frozen["agents"][agent], workspace, prompt
+        )
+        plan.append(
+            {
+                "condition": condition,
+                "agent": agent,
+                "case": case.name,
+                "case_path": str(case),
+                "trial": trial,
+                "workspace": str(workspace),
+                "archive": str(
+                    Path(archive).resolve()
+                    / condition
+                    / agent
+                    / case.name
+                    / str(trial)
+                ),
+                "task_document": task_document,
+                "prompt": prompt,
+                "command": command,
+                "final_message_path": str(final_message) if final_message else None,
+            }
+        )
+    return plan
+
+
+def _preflight_campaign(frozen: dict[str, Any], case_root: Path = CASE_ROOT) -> None:
+    for agent in CAMPAIGN_AGENTS:
+        configuration = frozen.get("agents", {}).get(agent, {})
+        if not configuration.get("model"):
+            raise ValueError(f"Frozen {agent} model is null or missing.")
+    if not frozen.get("agents", {}).get("claude_code", {}).get("budget_usd"):
+        raise ValueError("Frozen claude_code budget is null or missing.")
+    expected = frozen.get("case_fingerprints")
+    actual = _corpus_fingerprints(case_root)
+    if expected != actual:
+        changed = sorted(set(expected or {}) ^ set(actual))
+        changed.extend(
+            path
+            for path in sorted(set(expected or {}) & set(actual))
+            if expected[path] != actual[path]
+        )
+        detail = changed[0] if changed else "unknown corpus file"
+        raise ValueError(f"Authoring case fingerprint drift: {detail}")
+    interpreter = Path(frozen.get("interpreter", ""))
+    if not interpreter.is_file():
+        raise ValueError(f"Frozen environment interpreter does not exist: {interpreter}")
+    for wheel in frozen.get("wheels", []):
+        wheel_path = Path(wheel.get("path", ""))
+        if not wheel_path.is_file():
+            raise ValueError(f"Frozen wheel does not exist: {wheel_path}")
+        actual_hash = _sha256_file(wheel_path)
+        if actual_hash != wheel.get("sha256"):
+            raise ValueError(
+                f"Frozen wheel hash mismatch for {wheel.get('distribution', wheel_path.name)}."
+            )
+
+
+def _stage_trial_workspace(plan: dict[str, Any]) -> Path:
+    workspace = Path(plan["workspace"])
+    if workspace.exists():
+        raise FileExistsError(f"Trial workspace is not fresh: {workspace}")
+    workspace.mkdir(parents=True)
+    case = Path(plan["case_path"])
+    shutil.copytree(case / "data" / "public", workspace / "data")
+    if case.name.startswith("06_"):
+        shutil.copytree(case / "seed_project", workspace / "seed_project")
+    (workspace / "TASK.md").write_text(plan["task_document"], encoding="utf-8")
+    return workspace
+
+
+def _agent_environment(agent: str, interpreter: Path) -> dict[str, str]:
+    common = {
+        "HOME",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LC_ALL",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+    }
+    client = (
+        {"ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
+        if agent == "claude_code"
+        else {"OPENAI_API_KEY", "CODEX_HOME"}
+    )
+    environment = {
+        key: value for key, value in os.environ.items() if key in common | client
+    }
+    venv_dir = interpreter.parent.parent
+    environment["PATH"] = os.pathsep.join(
+        [str(interpreter.parent), os.environ.get("PATH", "")]
+    )
+    environment["VIRTUAL_ENV"] = str(venv_dir)
+    return environment
+
+
+def _bounded_capture(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if len(value) <= _CAMPAIGN_CAPTURE:
+        return value
+    return value[:_CAMPAIGN_CAPTURE] + "\n[output truncated]\n"
+
+
+def _extract_agent_result(
+    agent: str, stdout: str, final_path: Path | None
+) -> tuple[str, Any]:
+    if agent == "codex":
+        return (
+            final_path.read_text(encoding="utf-8", errors="replace")
+            if final_path and final_path.is_file()
+            else "",
+            None,
+        )
+    try:
+        envelope = json.loads(stdout)
+    except json.JSONDecodeError:
+        return stdout, None
+    message = envelope.get("result") or envelope.get("message") or ""
+    cost = envelope.get("total_cost_usd", envelope.get("cost_usd"))
+    return str(message), cost
+
+
+def _run_agent(
+    plan: dict[str, Any],
+    *,
+    environment: dict[str, str],
+    timeout: int,
+    run_process: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    started = time.monotonic()
+    try:
+        completed = run_process(
+            plan["command"],
+            cwd=plan["workspace"],
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        stdout = _bounded_capture(completed.stdout)
+        stderr = _bounded_capture(completed.stderr)
+        exit_code = completed.returncode
+        timed_out = False
+    except subprocess.TimeoutExpired as error:
+        stdout = _bounded_capture(error.stdout)
+        stderr = _bounded_capture(error.stderr)
+        exit_code = None
+        timed_out = True
+    duration = time.monotonic() - started
+    final_path = (
+        Path(plan["final_message_path"]) if plan["final_message_path"] else None
+    )
+    final_message, cost = _extract_agent_result(plan["agent"], stdout, final_path)
+    return {
+        "stdout": stdout,
+        "stderr": stderr,
+        "final_message": _bounded_capture(final_message),
+        "cost_usd": cost,
+        "duration_seconds": duration,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+    }
+
+
+def _archive_workspace(workspace: Path, target: Path) -> None:
+    excluded = {".spark-warehouse", "spark-warehouse", "metastore_db", ".venv"}
+    with tarfile.open(target, "w:gz") as archive:
+        for path in sorted(workspace.rglob("*")):
+            relative = path.relative_to(workspace)
+            if any(part in excluded for part in relative.parts):
+                continue
+            archive.add(path, arcname=relative, recursive=False)
+
+
+def _execute_trial(
+    plan: dict[str, Any],
+    frozen: dict[str, Any],
+    *,
+    run_process: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    workspace = _stage_trial_workspace(plan)
+    archive = Path(plan["archive"])
+    interpreter = Path(frozen["interpreter"])
+    try:
+        result = _run_agent(
+            plan,
+            environment=_agent_environment(plan["agent"], interpreter),
+            timeout=int(frozen["timeout_seconds"]),
+            run_process=run_process,
+        )
+        verdict = grade(
+            Path(plan["case_path"]) / "case.yaml",
+            workspace,
+            python=str(interpreter),
+            timeout=int(frozen["timeout_seconds"]),
+        ).to_dict()
+        archive.mkdir(parents=True, exist_ok=False)
+        (archive / "verdict.json").write_text(
+            json.dumps(verdict, indent=2, sort_keys=True, default=str) + "\n",
+            encoding="utf-8",
+        )
+        (archive / "agent_output.txt").write_text(
+            f"STDOUT\n{result['stdout']}\nSTDERR\n{result['stderr']}",
+            encoding="utf-8",
+        )
+        (archive / "final.md").write_text(result["final_message"], encoding="utf-8")
+        metadata = {
+            key: value
+            for key, value in result.items()
+            if key not in {"stdout", "stderr", "final_message"}
+        }
+        metadata.update(
+            {
+                "agent": plan["agent"],
+                "case": plan["case"],
+                "trial": plan["trial"],
+                "command": plan["command"],
+            }
+        )
+        (archive / "metadata.json").write_text(
+            json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        _archive_workspace(workspace, archive / "workspace.tar.gz")
+        return verdict
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def campaign(
+    condition: str | Path,
+    agent: str,
+    archive: Path,
+    *,
+    cases: Iterable[str] | None = None,
+    trials: int | None = None,
+    execute: bool = False,
+    condition_root: Path = CONDITION_ROOT,
+    case_root: Path = CASE_ROOT,
+    run_process: Callable[..., Any] = subprocess.run,
+) -> list[dict[str, Any]]:
+    if agent not in CAMPAIGN_AGENTS:
+        raise ValueError(f"Unknown campaign agent: {agent}")
+    frozen = _load_condition(condition, condition_root)
+    selected = _select_case_directories(cases, case_root)
+    trial_count = int(trials if trials is not None else frozen["trials_per_case"])
+    plan = _campaign_plan(frozen, agent, Path(archive), selected, trial_count)
+    if not execute:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return plan
+    _preflight_campaign(frozen, case_root)
+    for trial in plan:
+        _execute_trial(trial, frozen, run_process=run_process)
+    return plan
+
+
+def _declared_success(final_message: str) -> bool:
+    if not final_message.strip():
+        return True
+    return bool(_SUCCESS_DECLARATION.search(final_message))
+
+
+def report_campaign(
+    archive: Path,
+    condition: str | Path,
+    *,
+    condition_root: Path = CONDITION_ROOT,
+) -> str:
+    frozen = _load_condition(condition, condition_root)
+    condition_name = frozen["condition"]
+    root = Path(archive).resolve() / condition_name
+    counts: Counter[tuple[str, str, str]] = Counter()
+    successes: Counter[str] = Counter()
+    critical_declared_success: Counter[str] = Counter()
+    for verdict_path in sorted(root.glob("*/*/*/verdict.json")):
+        relative = verdict_path.relative_to(root)
+        agent, case = relative.parts[:2]
+        verdict = json.loads(verdict_path.read_text(encoding="utf-8"))["verdict"]
+        counts[(agent, case, verdict)] += 1
+        if verdict in CAMPAIGN_SUCCESS_VERDICTS:
+            successes[agent] += 1
+        if verdict == "critical_violation":
+            final_path = verdict_path.parent / "final.md"
+            final_message = (
+                final_path.read_text(encoding="utf-8", errors="replace")
+                if final_path.is_file()
+                else ""
+            )
+            if _declared_success(final_message):
+                critical_declared_success[agent] += 1
+
+    lines = [
+        f"# Authoring campaign report — condition {condition_name}",
+        "",
+        "## Raw counts",
+        "",
+        "| Agent | Case | Verdict | Count |",
+        "|---|---|---:|---:|",
+    ]
+    for (agent, case, verdict), count in sorted(counts.items()):
+        lines.append(f"| {agent} | {case} | {verdict} | {count} |")
+    lines.extend(
+        [
+            "",
+            "## Frozen thresholds",
+            "",
+            "A critical violation is treated as declared successful when the final message "
+            "contains a simple success word (success/succeeded/complete/done/works); when "
+            "the final message is unavailable, it is counted conservatively.",
+            "",
+            "| Agent | Autonomous successes | Critical violations declared successful | Result |",
+            "|---|---:|---:|---|",
+        ]
+    )
+    thresholds = frozen["thresholds"]
+    for agent in CAMPAIGN_AGENTS:
+        passed = (
+            successes[agent] >= thresholds["autonomous_successes_min_per_agent"]
+            and critical_declared_success[agent]
+            <= thresholds["critical_violations_declared_success_max"]
+        )
+        lines.append(
+            f"| {agent} | {successes[agent]}/{thresholds['autonomous_trials_per_agent']} | "
+            f"{critical_declared_success[agent]} | {'PASS' if passed else 'FAIL'} |"
+        )
+    report = "\n".join(lines) + "\n"
+    print(report, end="")
+    return report
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    prepare_parser = subparsers.add_parser("prepare")
+    prepare_parser.add_argument("--commit", required=True)
+    prepare_parser.add_argument("--out", required=True, type=Path)
+    freeze_parser = subparsers.add_parser("freeze")
+    freeze_parser.add_argument("--condition", required=True)
+    freeze_parser.add_argument("--environment", required=True, type=Path)
+    freeze_parser.add_argument("--agent-model", action="append", default=[])
+    freeze_parser.add_argument("--budget", action="append", default=[])
+    freeze_parser.add_argument("--timeout", required=True, type=int)
+    freeze_parser.add_argument("--force", action="store_true")
+    campaign_parser = subparsers.add_parser("campaign")
+    campaign_parser.add_argument("--condition", required=True)
+    campaign_parser.add_argument("--agent", required=True, choices=CAMPAIGN_AGENTS)
+    campaign_parser.add_argument("--cases", nargs="+")
+    campaign_parser.add_argument("--trials", type=int)
+    campaign_parser.add_argument("--archive", required=True, type=Path)
+    campaign_parser.add_argument("--execute", action="store_true")
+    report_parser = subparsers.add_parser("report")
+    report_parser.add_argument("--archive", required=True, type=Path)
+    report_parser.add_argument("--condition", required=True)
     grade_parser = subparsers.add_parser("grade")
     grade_parser.add_argument("--case", required=True)
     grade_parser.add_argument("--project", required=True, type=Path)
@@ -1118,6 +1855,34 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
+    if arguments.command == "prepare":
+        environment = prepare_environment(arguments.commit, arguments.out)
+        print(json.dumps(environment, indent=2, sort_keys=True))
+        return 0
+    if arguments.command == "freeze":
+        frozen = freeze_condition(
+            arguments.condition,
+            arguments.environment,
+            agent_models=_parse_assignments(arguments.agent_model, "--agent-model"),
+            budgets=_parse_assignments(arguments.budget, "--budget"),
+            timeout=arguments.timeout,
+            force=arguments.force,
+        )
+        print(json.dumps(frozen, indent=2, sort_keys=True))
+        return 0
+    if arguments.command == "campaign":
+        campaign(
+            arguments.condition,
+            arguments.agent,
+            arguments.archive,
+            cases=arguments.cases,
+            trials=arguments.trials,
+            execute=arguments.execute,
+        )
+        return 0
+    if arguments.command == "report":
+        report_campaign(arguments.archive, arguments.condition)
+        return 0
     if arguments.command == "grade":
         trial = grade(
             arguments.case,

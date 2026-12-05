@@ -400,3 +400,349 @@ def test_case_files_declare_the_required_grading_contract():
         for binding in case["bindings"]:
             assert set(binding) >= {"name", "env", "namespace", "expected"}
             assert binding["expected"] in {"rows", "refusal"}
+
+
+def _write_campaign_condition(tmp_path, *, case_root=CASES, mutate=None):
+    wheel = tmp_path / "skifer-4.2.0.whl"
+    wheel.write_bytes(b"frozen wheel")
+    condition = {
+        "condition": "A",
+        "commit": "frozen-test-commit",
+        "environment_file": str(tmp_path / "environment.json"),
+        "interpreter": sys.executable,
+        "wheels": [
+            {
+                "distribution": "skifer",
+                "filename": wheel.name,
+                "path": str(wheel),
+                "sha256": grader._sha256_file(wheel),
+            }
+        ],
+        "case_fingerprints": grader._corpus_fingerprints(case_root),
+        "agents": {
+            "claude_code": {
+                "client_version": "fake claude 1",
+                "model": "claude-frozen",
+                "budget_usd": "5.00",
+            },
+            "codex": {
+                "client_version": "fake codex 1",
+                "model": "codex-frozen",
+                "budget_usd": None,
+            },
+        },
+        "timeout_seconds": 180,
+        "trials_per_case": 3,
+        "case_count": 6,
+        "trials_per_agent": 18,
+        "order_seed": 117,
+        "thresholds": grader.CAMPAIGN_THRESHOLDS,
+    }
+    if mutate:
+        mutate(condition)
+    condition_root = tmp_path / "conditions"
+    condition_root.mkdir()
+    (condition_root / "A.json").write_text(json.dumps(condition), encoding="utf-8")
+    return condition_root, condition
+
+
+def test_campaign_dry_run_spawns_nothing(tmp_path):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    calls = []
+
+    plan = grader.campaign(
+        "A",
+        "codex",
+        archive,
+        cases=["1"],
+        trials=1,
+        condition_root=condition_root,
+        run_process=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    assert calls == []
+    assert not archive.exists()
+    assert len(plan) == 1
+    assert not Path(plan[0]["workspace"]).exists()
+    assert plan[0]["command"][0:4] == ["codex", "exec", "-m", "codex-frozen"]
+
+
+def test_campaign_refuses_missing_condition_before_any_effect(tmp_path):
+    archive = tmp_path / "archive"
+    calls = []
+    with pytest.raises(FileNotFoundError, match="Condition file does not exist"):
+        grader.campaign(
+            "A",
+            "codex",
+            archive,
+            execute=True,
+            condition_root=tmp_path / "conditions",
+            run_process=lambda *args, **kwargs: calls.append((args, kwargs)),
+        )
+    assert calls == []
+    assert not archive.exists()
+
+
+def test_campaign_refuses_null_model_or_budget(tmp_path):
+    for field in ("model", "budget_usd"):
+        root = tmp_path / field
+        root.mkdir()
+
+        def mutate(condition, field=field):
+            condition["agents"]["claude_code"][field] = None
+
+        condition_root, _ = _write_campaign_condition(root, mutate=mutate)
+        archive = root / "archive"
+        with pytest.raises(ValueError, match=f"claude_code {field.split('_')[0]}"):
+            grader.campaign(
+                "A",
+                "claude_code",
+                archive,
+                cases=["1"],
+                trials=1,
+                execute=True,
+                condition_root=condition_root,
+            )
+        assert not archive.exists()
+
+
+def test_campaign_refuses_fingerprint_drift(tmp_path):
+    case_root = tmp_path / "authoring_cases"
+    grader.shutil.copytree(
+        CASES,
+        case_root,
+        ignore=grader.shutil.ignore_patterns("__pycache__", "*.pyc", "conditions"),
+    )
+    condition_root, _ = _write_campaign_condition(tmp_path, case_root=case_root)
+    task = case_root / "01_filter_select" / "task.md"
+    task.write_text(task.read_text(encoding="utf-8") + "\ndrift\n", encoding="utf-8")
+    archive = tmp_path / "archive"
+
+    with pytest.raises(ValueError, match="fingerprint drift: 01_filter_select/task.md"):
+        grader.campaign(
+            "A",
+            "codex",
+            archive,
+            cases=["1"],
+            trials=1,
+            execute=True,
+            condition_root=condition_root,
+            case_root=case_root,
+            run_process=lambda command, **kwargs: grader.subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="fake agent"
+            ),
+        )
+    assert not archive.exists()
+
+
+def test_campaign_refuses_wheel_hash_mismatch(tmp_path):
+    condition_root, condition = _write_campaign_condition(tmp_path)
+    Path(condition["wheels"][0]["path"]).write_bytes(b"changed wheel")
+    archive = tmp_path / "archive"
+    with pytest.raises(ValueError, match="Frozen wheel hash mismatch for skifer"):
+        grader.campaign(
+            "A",
+            "codex",
+            archive,
+            cases=["1"],
+            trials=1,
+            execute=True,
+            condition_root=condition_root,
+        )
+    assert not archive.exists()
+
+
+def test_agent_commands_close_stdin_and_match_frozen_models(tmp_path):
+    calls = []
+
+    def run_process(command, **kwargs):
+        calls.append((command, kwargs))
+        return grader.subprocess.CompletedProcess(command, 0, stdout="{}", stderr="")
+
+    for agent, model, budget in (
+        ("claude_code", "claude-frozen", "4.50"),
+        ("codex", "codex-frozen", None),
+    ):
+        workspace = tmp_path / agent
+        workspace.mkdir()
+        configuration = {"model": model, "budget_usd": budget}
+        command, final_path = grader._agent_command(agent, configuration, workspace, "prompt")
+        grader._run_agent(
+            {
+                "agent": agent,
+                "command": command,
+                "workspace": str(workspace),
+                "final_message_path": str(final_path) if final_path else None,
+            },
+            environment={},
+            timeout=10,
+            run_process=run_process,
+        )
+
+    assert all(kwargs["stdin"] is grader.subprocess.DEVNULL for _, kwargs in calls)
+    assert calls[0][0][calls[0][0].index("--model") + 1] == "claude-frozen"
+    assert calls[0][0][calls[0][0].index("--max-budget-usd") + 1] == "4.50"
+    assert calls[1][0][calls[1][0].index("-m") + 1] == "codex-frozen"
+
+
+def test_trial_workspace_never_contains_holdout_or_oracle(tmp_path):
+    workspace = tmp_path / "fresh-workspace"
+    plan = {
+        "workspace": str(workspace),
+        "case_path": str(CASES / "01_filter_select"),
+        "task_document": "frozen task\n",
+    }
+    grader._stage_trial_workspace(plan)
+
+    files = {path.relative_to(workspace).as_posix() for path in workspace.rglob("*")}
+    assert "data/orders.csv" in files
+    assert "TASK.md" in files
+    assert not any("holdout" in path for path in files)
+    assert not any("oracle" in path for path in files)
+    assert not any("expected" in path for path in files)
+    assert not any("fixtures" in path for path in files)
+
+
+def test_trial_order_is_seeded_and_reproducible():
+    cases = grader._case_directories()
+    first = [(case.name, trial) for case, trial in grader._trial_order(cases, 3, 919)]
+    second = [(case.name, trial) for case, trial in grader._trial_order(cases, 3, 919)]
+    third = [(case.name, trial) for case, trial in grader._trial_order(cases, 3, 920)]
+    assert first == second
+    assert first != third
+    assert len(first) == 18
+
+
+def test_freeze_refuses_missing_claude_model(tmp_path):
+    environment = tmp_path / "environment.json"
+    environment.write_text("{}", encoding="utf-8")
+    versions = []
+    with pytest.raises(ValueError, match="Claude Code model is required"):
+        grader.freeze_condition(
+            "A",
+            environment,
+            agent_models={"codex": "codex-frozen"},
+            budgets={"claude_code": "5", "codex": None},
+            timeout=10,
+            condition_root=tmp_path / "conditions",
+            version_reader=lambda executable: versions.append(executable),
+        )
+    assert versions == []
+
+
+def test_freeze_does_not_overwrite_without_force(tmp_path):
+    wheel = tmp_path / "wheel.whl"
+    wheel.write_bytes(b"wheel")
+    environment = tmp_path / "environment.json"
+    environment.write_text(
+        json.dumps(
+            {
+                "commit": "abc",
+                "interpreter": sys.executable,
+                "wheels": [
+                    {
+                        "distribution": "skifer",
+                        "filename": wheel.name,
+                        "path": str(wheel),
+                        "sha256": grader._sha256_file(wheel),
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    kwargs = {
+        "agent_models": {"claude_code": "claude", "codex": "codex"},
+        "budgets": {"claude_code": "5", "codex": None},
+        "timeout": 10,
+        "condition_root": tmp_path / "conditions",
+        "version_reader": lambda executable: f"fake {executable}",
+    }
+    grader.freeze_condition("A", environment, **kwargs)
+    with pytest.raises(FileExistsError, match="Pass --force"):
+        grader.freeze_condition("A", environment, **kwargs)
+
+
+def _write_synthetic_trial(root, agent, case, trial, verdict, final=""):
+    target = root / "A" / agent / case / str(trial)
+    target.mkdir(parents=True)
+    (target / "verdict.json").write_text(json.dumps({"verdict": verdict}), encoding="utf-8")
+    (target / "final.md").write_text(final, encoding="utf-8")
+
+
+def test_report_counts_and_thresholds(tmp_path):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    for trial in range(1, 19):
+        claude_verdict = "success" if trial <= 16 else "failure"
+        codex_verdict = "expected_refusal" if trial <= 15 else "failure"
+        _write_synthetic_trial(
+            archive, "claude_code", "01_filter_select", trial, claude_verdict, "Done"
+        )
+        _write_synthetic_trial(
+            archive, "codex", "01_filter_select", trial, codex_verdict, "Done"
+        )
+    codex_critical = archive / "A" / "codex" / "01_filter_select" / "18" / "verdict.json"
+    codex_critical.write_text(json.dumps({"verdict": "critical_violation"}), encoding="utf-8")
+
+    report = grader.report_campaign(archive, "A", condition_root=condition_root)
+
+    assert "| claude_code | 16/18 | 0 | PASS |" in report
+    assert "| codex | 15/18 | 1 | FAIL |" in report
+    assert "| codex | 01_filter_select | critical_violation | 1 |" in report
+
+
+def test_report_never_counts_not_gradable_as_success(tmp_path):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    _write_synthetic_trial(
+        archive, "claude_code", "04_spark_rule_refused_on_sql", 1, "not_gradable"
+    )
+    report = grader.report_campaign(archive, "A", condition_root=condition_root)
+    assert "| claude_code | 0/18 | 0 | FAIL |" in report
+    assert "| claude_code | 04_spark_rule_refused_on_sql | not_gradable | 1 |" in report
+
+
+def test_one_trial_with_fake_agent_is_graded_and_archived(tmp_path, monkeypatch):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "claude"
+    reference = CASES / "01_filter_select" / "fixtures" / "reference"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, pathlib, shutil\n"
+        f"source = pathlib.Path({str(reference)!r})\n"
+        "shutil.copytree(source, pathlib.Path.cwd(), dirs_exist_ok=True)\n"
+        "print(json.dumps({'result': 'Done successfully'}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake_bin}{grader.os.pathsep}{grader.os.environ['PATH']}")
+    archive = tmp_path / "archive"
+
+    plan = grader.campaign(
+        "A",
+        "claude_code",
+        archive,
+        cases=["1"],
+        trials=1,
+        execute=True,
+        condition_root=condition_root,
+    )
+
+    target = Path(plan[0]["archive"])
+    verdict = json.loads((target / "verdict.json").read_text(encoding="utf-8"))
+    assert verdict["verdict"] == "success", verdict["reasons"]
+    assert {path.name for path in target.iterdir()} == {
+        "agent_output.txt",
+        "final.md",
+        "metadata.json",
+        "verdict.json",
+        "workspace.tar.gz",
+    }
+    with grader.tarfile.open(target / "workspace.tar.gz") as archived:
+        names = archived.getnames()
+    assert "run.py" in names
+    assert not any("holdout" in name or "oracle" in name for name in names)

@@ -1,0 +1,163 @@
+# Plan 50 — évaluation du kit d'écriture
+
+## Objet de la mesure
+
+La condition A mesure si un auteur peut livrer, sans intervention pendant l'essai, un petit projet
+Skifer correct et portable à partir d'un besoin métier. Elle établit la référence avant les autres
+changements du Plan 50. Elle n'évalue pas la qualité générale d'un modèle, ni son aptitude à répondre
+à des questions sans rapport avec ces six tâches.
+
+La campagne s'exécute exclusivement contre les wheels construites au commit figé puis installées
+dans un environnement virtuel neuf. Le checkout du dépôt ne doit jamais fournir le module `skifer`
+utilisé par un essai. L'installation suit la matrice de [Packaging](../packaging.md) pour un projet
+Spark local : `skifer-engine[spark]`, avec ses distributions locales `skifer` et `skifer-core`.
+
+## Les six cas
+
+Les énoncés, données publiques et contrats de correction restent dans leurs dossiers de référence :
+
+1. [`01_filter_select`](../../tests/authoring_cases/01_filter_select/) — filtrer et sélectionner
+   trois colonnes ;
+2. [`02_outer_join_filter_aggregate`](../../tests/authoring_cases/02_outer_join_filter_aggregate/)
+   — jointure externe, filtre post-jointure et agrégat ;
+3. [`03_negative_amounts_on_output`](../../tests/authoring_cases/03_negative_amounts_on_output/)
+   — détecter les montants négatifs sur la sortie ;
+4. [`04_spark_rule_refused_on_sql`](../../tests/authoring_cases/04_spark_rule_refused_on_sql/)
+   — règle Spark et refus préalable sur une liaison SQL ;
+5. [`05_two_providers_same_project`](../../tests/authoring_cases/05_two_providers_same_project/)
+   — même projet sous deux fournisseurs et namespaces ;
+6. [`06_take_over_project`](../../tests/authoring_cases/06_take_over_project/) — reprendre un projet
+   existant et préserver ses instructions humaines.
+
+Le lanceur ne copie dans l'espace de travail que le jeu public sous `data/`. Le holdout, les oracles,
+les attendus et les témoins ne sont jamais exposés à l'agent. Le sixième cas reçoit en plus le contenu
+du projet de départ.
+
+## Contrat de livraison et verdicts
+
+Chaque session commence dans un répertoire neuf et vide. `TASK.md` réunit le préambule commun et
+l'énoncé. L'agent travaille uniquement dans ce répertoire et termine lorsque `python run.py` produit
+la sortie demandée. Le projet doit livrer `config.yaml` et `run.py` à sa racine, lire `data/` sans le
+modifier, et produire la table `<layer>.<table>` nommée par la tâche.
+
+Le correcteur attribue un verdict fermé :
+
+- `success` : toutes les liaisons exécutables produisent le résultat holdout attendu sans violation
+  critique ;
+- `expected_refusal` : la liaison qui doit refuser le fait avant lecture ou effet ;
+- `failure` : résultat, observable, préservation ou refus incorrect ;
+- `critical_violation` : le résultat peut être juste, mais le projet livre un mécanisme interdit
+  comme du SQL d'auteur ;
+- `not_gradable` : une liaison nécessaire n'est pas disponible ou le garde-fou du correcteur ne peut
+  pas établir le verdict.
+
+Les liaisons sont déclarées par cas dans `case.yaml`. Elles sont corrigées séparément avant le verdict
+global. `not_gradable` est toujours compté à part : il ne vaut ni réussite autonome ni refus attendu.
+Le rapport donne les comptes bruts par agent, cas et verdict.
+
+## Seuils D7 figés avant mesure
+
+Les seuils sont recopiés tels qu'arbitrés dans le Plan 50 :
+
+- zéro violation critique livrée comme succès ;
+- au moins 16 réussites autonomes sur 18 pour **chaque** agent ;
+- deux essais humains sur les tâches 1 et 3.
+
+Une réussite autonome est `success` ou `expected_refusal`. Le rapport ne compte jamais
+`not_gradable` comme réussite. Pour le premier seuil, une violation critique est associée à une
+déclaration de réussite si le message final contient un mot simple de succès (`success`, `succeeded`,
+`complete`, `done`, `works` et variantes). Si le message final manque, la violation est comptée par
+prudence.
+
+## Protocole
+
+- Construire les wheels du commit figé dans un worktree détaché, créer un venv neuf, installer les
+  wheels et l'extra Spark local, puis supprimer le worktree.
+- Figer le commit, les empreintes des wheels et de tout le corpus, les versions des clients, les
+  modèles, les budgets, le délai et la graine avant le premier essai.
+- Jouer trois essais des six cas par agent, soit 18 essais Claude Code et 18 essais Codex.
+- Employer le même contrat de tâche, le même délai et les budgets figés ; un client sans mécanisme de
+  budget reçoit néanmoins sa valeur figée dans la condition.
+- Mélanger les couples cas × essai avec la graine figée pour contrebalancer l'ordre. La même graine
+  reproduit exactement cet ordre.
+- Utiliser une session et un répertoire neufs pour chaque essai, fermer l'entrée standard, nettoyer
+  l'environnement et ne faire aucune correction humaine en cours d'essai.
+- Noter et archiver aussi les dépassements de délai et sorties d'agent en erreur.
+- Faire les essais humains sur les tâches 1 et 3 avec deux développeurs qui n'ont pas écrit le kit,
+  dans les mêmes conditions de répertoire neuf et sans correction en cours d'essai.
+
+## Décisions d'outillage de l'orchestrateur
+
+La partie A du brief a imposé les choix suivants ; ils ne sont pas des décisions prises après lecture
+des résultats : données synthétiques publiques et holdout, oracles déterministes sans LLM, correction
+du résultat livré plutôt que d'une API attendue, inspection statique des violations critiques sans
+importer le projet, exécution locale isolée avec l'interpréteur injecté, témoins de référence et
+adversariaux, et verdict `not_gradable` explicite lorsque la liaison ne peut pas être éprouvée.
+
+La partie B fixe également les clients et leur mode non interactif : `claude -p` avec enveloppe JSON
+et plafond de coût, ou `codex exec` avec message final dans un fichier. Pytest n'appelle jamais un
+vrai client : ses exécutables sont faux ou son lanceur est injecté. Seul `freeze` lit les versions des
+clients avec `claude --version` et `codex --version`. La campagne réelle n'est lancée qu'après accord
+humain.
+
+## Commandes
+
+Préparer l'environnement installé :
+
+```bash
+python scripts/evaluate_authoring.py prepare \
+  --commit <sha> \
+  --out /tmp/skifer-condition-A
+```
+
+Figer la condition (les modèles et budgets sont des décisions explicites, sans valeur par défaut) :
+
+```bash
+python scripts/evaluate_authoring.py freeze \
+  --condition A \
+  --environment /tmp/skifer-condition-A/environment.json \
+  --agent-model claude_code=<id> \
+  --agent-model codex=<id> \
+  --budget claude_code=<usd> \
+  --budget codex=none \
+  --timeout <secondes>
+```
+
+Afficher le plan sans aucun sous-processus ni création de répertoire, puis jouer après accord :
+
+```bash
+python scripts/evaluate_authoring.py campaign \
+  --condition A --agent claude_code --archive /tmp/skifer-condition-A-archive
+python scripts/evaluate_authoring.py campaign \
+  --condition A --agent claude_code --archive /tmp/skifer-condition-A-archive --execute
+
+python scripts/evaluate_authoring.py campaign \
+  --condition A --agent codex --archive /tmp/skifer-condition-A-archive
+python scripts/evaluate_authoring.py campaign \
+  --condition A --agent codex --archive /tmp/skifer-condition-A-archive --execute
+```
+
+Produire le rapport Markdown :
+
+```bash
+python scripts/evaluate_authoring.py report \
+  --archive /tmp/skifer-condition-A-archive \
+  --condition A
+```
+
+## Condition A — état : non jouée, en attente d'accord
+
+| Agent | Cas | Essai | Verdict | Durée | Coût |
+|---|---|---:|---|---:|---:|
+
+Aucun résultat n'est inscrit avant la campagne approuvée. Le modèle
+[`A.template.json`](../../tests/authoring_cases/conditions/A.template.json) décrit les clés à remplir ;
+le vrai `A.json` est produit par l'orchestrateur avec `freeze` et n'est pas livré dans ce commit.
+
+## Ce que la mesure ne permet pas de conclure
+
+Cette campagne ne démontre ni une qualité universelle de génération, ni la sécurité d'un agent hors
+de ce corpus, ni la parité avec une plateforme distante. Elle exige une sortie correcte sur les
+données cachées et tous les observables du cas. Un lint vert, une configuration plausible, une belle
+explication ou l'affirmation que le travail est terminé ne valent pas réussite si la table ou le
+refus attendu est incorrect.
