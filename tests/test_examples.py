@@ -13,8 +13,10 @@ silently broke `caplog` capture for every test that ran afterwards.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 from functools import lru_cache
 
 import pytest
@@ -49,6 +51,79 @@ def _failure(script: Path, completed: subprocess.CompletedProcess) -> str:
     return (
         f"{script.parent.name} failed:\n"
         f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+    )
+
+
+README = REPO_ROOT / "README.md"
+QUICKSTART_BEGIN = "<!-- quickstart:begin -->"
+QUICKSTART_END = "<!-- quickstart:end -->"
+RULE_EXAMPLE_BEGIN = "<!-- rule-example:begin -->"
+RULE_EXAMPLE_END = "<!-- rule-example:end -->"
+
+
+def _marked_python_block(path: Path, begin: str, end: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    assert text.count(begin) == 1, f"Expected exactly one {begin} marker in {path}"
+    assert text.count(end) == 1, f"Expected exactly one {end} marker in {path}"
+
+    marked = text.split(begin, 1)[1].split(end, 1)[0]
+    opening = "\n```python\n"
+    closing = "```\n"
+    assert marked.startswith(opening) and marked.endswith(closing), (
+        f"Markers {begin} and {end} in {path} must contain one ```python block"
+    )
+    assert marked.count("```") == 2, (
+        f"Markers {begin} and {end} in {path} must contain exactly one fenced block"
+    )
+    return marked[len(opening) : -len(closing)]
+
+
+@lru_cache(maxsize=1)
+def _run_readme_quickstart() -> subprocess.CompletedProcess:
+    code = _marked_python_block(README, QUICKSTART_BEGIN, QUICKSTART_END)
+    with tempfile.TemporaryDirectory(prefix="skifer-readme-quickstart-") as temp_dir:
+        script = Path(temp_dir) / "quickstart.py"
+        script.write_text(code, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(script)],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+
+
+def test_readme_quickstart_executes_as_shown():
+    completed = _run_readme_quickstart()
+    assert completed.returncode == 0, (
+        "README quick start failed when executed without modification:\n"
+        f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
+    )
+
+
+def test_quickstart_returns_run_id_and_four_expected_rows():
+    completed = _run_readme_quickstart()
+    assert completed.returncode == 0, "README quick start must run before checking its output"
+    assert re.search(
+        r"\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b",
+        completed.stdout,
+        re.IGNORECASE,
+    ), f"README quick start printed no UUID run_id:\n{completed.stdout[-3000:]}"
+    for order_id in ("1001", "1002", "1003", "1005"):
+        assert order_id in completed.stdout
+    for order_id in ("1004", "1006"):
+        assert order_id not in completed.stdout
+
+
+def test_readme_rule_example_is_the_rule_example_05_runs():
+    rule_example = _marked_python_block(
+        README, RULE_EXAMPLE_BEGIN, RULE_EXAMPLE_END
+    )
+    runnable_rules = (
+        EXAMPLES_DIR / "05_rules_join_aggregate" / "rules.py"
+    ).read_text(encoding="utf-8")
+    assert rule_example in runnable_rules, (
+        "README rule example must be copied verbatim from example 05's executed rules.py"
     )
 
 def test_every_example_directory_has_a_runnable_entry_point():

@@ -160,49 +160,58 @@ Session detection priority:
 
 ### Option A — YAML file (recommended)
 
-Store schemas as YAML files in your project for reuse and version control.
+From the repository root, install the Spark extra with `pip install -e ".[spark]"` and make sure
+Java is available. The checked-in
+[`examples/01_first_pipeline/silver_orders.yaml`](examples/01_first_pipeline/silver_orders.yaml)
+reads its checked-in CSV source, so this fragment runs as shown without preparing a table first.
 
-```yaml
-# schemas/gold/fact_transactions.yaml
-tables:
-  - name: "{{ catalog }}.silver.transactions"
-    alias: tx
-    filter:
-      - "region:equals:EMEA"
-      - "customer_id:is_not_null"
-    quality_checks:
-      drop_duplicates_on: [transaction_id]
-      drop_nulls_in: [amount, transaction_date]
-
-business_rules:
-  - flag_high_value
-
-select_final:
-  - [transaction_id, id]
-  - [transaction_date, date, [cast:date]]
-  - [amount, amount_eur, [cast:double, round:2]]
-  - [is_high_value, is_high_value]
-```
-
+<!-- quickstart:begin -->
 ```python
-from skifer import SkiferEngine, RuleRegistry, load_schema
+from pathlib import Path
+
+from skifer import SkiferEngine, setup_notebook
+
+REPO_ROOT = setup_notebook()
+EXAMPLE_DIR = Path(REPO_ROOT) / "examples" / "01_first_pipeline"
+YAML_PATH = EXAMPLE_DIR / "silver_orders.yaml"
+
+engine = SkiferEngine(force_env="LOCAL")
+run_id = engine.run_from_yaml(
+    str(YAML_PATH),
+    target_layer="silver",
+    target_table_name="orders",
+    params={"example_dir": EXAMPLE_DIR.as_posix()},
+)
+print(f"Run ID: {run_id}")
+
+engine.spark.table(
+    f"{engine.get_target_schema('silver')}.orders"
+).orderBy("order_id").show(truncate=False)
+```
+<!-- quickstart:end -->
+
+`run_from_yaml` writes the table and returns its `run_id`. It merges explicit parameters over
+`engine.default_params`; when `target_table_name` is omitted, it derives the table name from the
+YAML filename. The result above has four orders: `1001`, `1002`, `1003`, and `1005`.
+
+A `projection` rule (the default) returns a dictionary of named columns. A rule that must return a
+DataFrame is declared with `kind="transform"`. The complete runnable example is
+[`examples/05_rules_join_aggregate/`](examples/05_rules_join_aggregate/).
+
+<!-- rule-example:begin -->
+```python
 from pyspark.sql import functions as F
 
-engine = SkiferEngine()
+from skifer import RuleRegistry
+
 
 @RuleRegistry.register_rule()
-def flag_high_value(df):
-    return df.withColumn("is_high_value", F.when(F.col("amount") >= 1000, 1).otherwise(0))
-
-# Load schema from file — {{ catalog }} is replaced with engine's active catalog
-schema = load_schema("schemas/gold/fact_transactions.yaml", params=engine.default_params)
-
-# Preview before running (no Spark execution)
-engine.describe_schema(schema)
-
-# Run and write to Delta
-engine.run_process_to_table(schema_dict=schema, target_layer="gold", target_table_name="fact_transactions")
+def classify_order(df):
+    return {
+        "order_class": F.when(F.col("amount") >= 500, "priority").otherwise("standard")
+    }
 ```
+<!-- rule-example:end -->
 
 ### Option B — Inline YAML string
 
@@ -231,6 +240,7 @@ engine.run_process_to_table(schema_dict=schema, target_layer="gold", target_tabl
 
 | Method | Use case |
 |---|---|
+| `run_from_yaml(path, target_layer, ...)` | Load a YAML schema, run it, write the table; returns the `run_id` |
 | `run_process_to_table(schema, layer, table)` | Process a schema and write to a single Delta table |
 | `run_process_and_split(schema, split_values, layer, base_name, col)` | Split result into one table per value (e.g. one table per region) |
 | `run_union_sources_to_table(schema, partitions, src_layer, tgt_layer, table, bases, alias, dedup_after_union=True)` | Union partitioned source tables, process, write |
@@ -363,19 +373,13 @@ from skifer import RuleRegistry
 
 @RuleRegistry.register_rule()
 def enrich_transaction_data(df):
-    return (
-        df
-        .withColumn(
-            "is_high_value",
-            F.when(F.col("amount") >= 1000, 1).otherwise(0)
-        )
-        .withColumn(
-            "clean_status",
+    return {
+        "is_high_value": F.when(F.col("amount") >= 1000, 1).otherwise(0),
+        "clean_status": (
             F.when(F.lower(F.col("status")).isin(["completed", "done"]), "Paid")
              .otherwise("Pending")
-        )
-        .fillna({"amount": 0.0})
-    )
+        ),
+    }
 ```
 
 ---

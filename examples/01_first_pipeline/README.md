@@ -17,6 +17,7 @@ Spark starts in `local[*]` mode with Delta Lake. Nothing is sent anywhere.
 The input CSV has **7 rows**. The table you get back has **4**:
 
 ```
+Run ID: ...
 +--------+-----------+------+----------+----------+-------------+
 |order_id|customer_id|region|amount_eur|order_date|source_system|
 +--------+-----------+------+----------+----------+-------------+
@@ -41,9 +42,9 @@ Three rows were dropped, each by a line you can point at in
 **The YAML says *what*, never *how*.** There is no `withColumn`, no `join`, no `select`. The filter
 reads `status:not_equals:CANCELLED` — an analyst can review that line without knowing Spark.
 
-**The pipeline writes a table; it does not return a DataFrame.** `run_from_yaml` returns nothing.
-The product of a pipeline is the table, and reading it back is a separate step — the same one a
-downstream job or a dashboard performs.
+**The pipeline writes a table; it does not return a DataFrame.** The table is the pipeline product,
+and `run_from_yaml` returns the run's `run_id`. Reading the table back is a separate step — the same
+one a downstream job or a dashboard performs.
 
 **It wrote to `silver_<yourname>`, not to `silver`.** In interactive mode the engine resolves your
 personal sandbox schema automatically, so you cannot overwrite a shared table by running an example.

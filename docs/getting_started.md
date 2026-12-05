@@ -34,8 +34,8 @@ python examples/01_first_pipeline/run.py
 
 The script reads seven CSV rows, removes a cancelled order and a missing amount, and deduplicates the
 business key. It shapes the remaining four rows and writes a Delta table in your local sandbox
-schema. `run_from_yaml` returns nothing: the table is the pipeline product, and the script reads it
-back explicitly to print it.
+schema. The table is the pipeline product, and `run_from_yaml` returns the run's `run_id`; the script
+reads the table back explicitly to print it.
 
 See `examples/01_first_pipeline/` for the input rows, YAML, expected table, and an
 explanation of each removed row.

@@ -960,12 +960,12 @@ from pyspark.sql import functions as F
 @RuleRegistry.register_rule(name="flag_vip_orders")
 def flag_vip_orders(df):
     """Tags orders above 1000€ as VIP."""
-    return df.withColumn("is_vip", F.col("amount_ttc") > 1000)
+    return {"is_vip": F.col("amount_ttc") > 1000}
 
 @RuleRegistry.register_rule(name="add_month")
 def add_month(df):
     """Extracts the order month from order_date."""
-    return df.withColumn("order_month", F.date_format("order_date", "yyyy-MM"))
+    return {"order_month": F.date_format("order_date", "yyyy-MM")}
 ```
 
 Rules are plain PySpark functions — they can be unit-tested independently of the engine.

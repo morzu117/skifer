@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Plan 50.1 — the public quick start now runs as shown.** The README, getting started guide,
+  and example 01 document `setup_notebook` and that `run_from_yaml` returns the `run_id`; projection
+  rule examples now return `dict[str, Column]`.
+
 ### Added
 - **Plan 48.17 (partial) — document the offline Microsoft Fabric target.** The new
   integration page distinguishes the three Fabric surfaces, the closed T-SQL render guard,

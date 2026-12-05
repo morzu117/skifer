@@ -395,7 +395,7 @@ parser diagnostics included.
 ```python
 @RuleRegistry.register_rule()
 def flag_high_value(df):
-    return df.withColumn("is_high_value", F.when(F.col("amount") >= 1000, 1).otherwise(0))
+    return {"is_high_value": F.when(F.col("amount") >= 1000, 1).otherwise(0)}
 ```
 Rules must be imported before calling any `engine.run_*` method.
 

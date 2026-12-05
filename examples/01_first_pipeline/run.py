@@ -5,19 +5,22 @@
 
 from pathlib import Path
 
-from skifer import SkiferEngine
+from skifer import SkiferEngine, setup_notebook
 
-EXAMPLE_DIR = Path(__file__).parent
+REPO_ROOT = setup_notebook()
+EXAMPLE_DIR = Path(REPO_ROOT) / "examples" / "01_first_pipeline"
+YAML_PATH = EXAMPLE_DIR / "silver_orders.yaml"
 
 engine = SkiferEngine(force_env="LOCAL")
-engine.run_from_yaml(
-    str(EXAMPLE_DIR / "silver_orders.yaml"),
-    "silver",
-    "orders",
-    params={**engine.default_params, "example_dir": EXAMPLE_DIR.as_posix()},
+run_id = engine.run_from_yaml(
+    str(YAML_PATH),
+    target_layer="silver",
+    target_table_name="orders",
+    params={"example_dir": EXAMPLE_DIR.as_posix()},
 )
+print(f"Run ID: {run_id}")
 
 # Interactively the table lands in your sandbox schema (silver_<user>), not in `silver`.
-table = f"{engine.get_target_schema('silver')}.orders"
-print(f"\nWritten to: {table}")
-engine.spark.table(table).orderBy("order_id").show(truncate=False)
+engine.spark.table(
+    f"{engine.get_target_schema('silver')}.orders"
+).orderBy("order_id").show(truncate=False)

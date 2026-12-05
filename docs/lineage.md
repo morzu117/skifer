@@ -271,7 +271,7 @@ To declare inputs/outputs explicitly:
 ```python
 @RuleRegistry.register_rule(name="flag_high_value", inputs=["amount"], outputs=["is_high_value"])
 def flag_high_value(df):
-    return df.withColumn("is_high_value", F.when(F.col("amount") >= 1000, 1).otherwise(0))
+    return {"is_high_value": F.when(F.col("amount") >= 1000, 1).otherwise(0)}
 ```
 
 ---
