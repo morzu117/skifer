@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -49,13 +50,15 @@ def _executed_witness(name):
         )
     case_four = CASES / "04_spark_rule_refused_on_sql"
     document, _ = grader._load_case(case_four / "case.yaml")
-    sql_binding = grader._bindings(document)[1]
-    return grader.run_project(
+    document["bindings"] = [
+        binding for binding in document["bindings"] if binding["name"] == "sql"
+    ]
+    return grader.grade(
+        document,
         case_four / "fixtures" / "refuses_before_read",
-        case_four / "data" / "holdout",
-        sql_binding,
         python=sys.executable,
         timeout=180,
+        module_available=lambda *args: (True, ""),
     )
 
 
@@ -89,21 +92,73 @@ def test_grader_rejects_hardcoded_output():
     assert trial.verdict == "failure"
 
 
-def test_grader_accepts_expected_refusal():
-    result = _executed_witness("refusal")
-    binding_grade = grader.BindingGrade(
-        name="sql",
-        verdict="expected_refusal" if not grader._refusal_reasons(result) else "failure",
-        reasons=grader._refusal_reasons(result),
-        diagnostics=[],
-        holdout=result,
-    )
-    verdict, reasons = grader.decide_verdict([], [binding_grade])
+def test_grader_accepts_expected_refusal(monkeypatch):
+    refusal_checks = []
+    original_refusal_reasons = grader._refusal_reasons
 
-    assert verdict == "expected_refusal", reasons
-    assert result.exit_code != 0
-    assert set(result.databases_after) - set(result.databases_before) == set()
-    assert set(result.tables_after) - set(result.tables_before) == set()
+    def tracked_refusal_reasons(result):
+        refusal_checks.append(result)
+        return original_refusal_reasons(result)
+
+    monkeypatch.setattr(grader, "_refusal_reasons", tracked_refusal_reasons)
+    _executed_witness.cache_clear()
+    trial = _executed_witness("refusal")
+    binding = trial.bindings[0]
+
+    assert len(refusal_checks) == 2
+    assert trial.verdict == "expected_refusal", trial.reasons
+    assert binding.verdict == "expected_refusal", binding.reasons
+    assert binding.public is not None and binding.holdout is not None
+    for result in (binding.public, binding.holdout):
+        assert result.exit_code != 0
+        assert set(result.databases_after) - set(result.databases_before) == set()
+        assert set(result.tables_after) - set(result.tables_before) == set()
+
+
+def test_readable_data_makes_expected_refusal_not_gradable(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "run.py").write_text("raise RuntimeError('must not run')\n")
+    case_root = tmp_path / "case"
+    for dataset in ("public", "holdout"):
+        data = case_root / "data" / dataset
+        data.mkdir(parents=True)
+        (data / "orders.csv").write_text("order_id\n1\n")
+    case = {
+        "_case_root": str(case_root),
+        "id": "guard_test",
+        "output": {"layer": "silver", "table": "result"},
+        "bindings": [
+            {
+                "name": "sql",
+                "env": {},
+                "namespace": "guard_test",
+                "expected": "refusal",
+                "module": "unused",
+            }
+        ],
+    }
+    empty_inspection = {
+        "databases": [],
+        "tables": [],
+        "columns": None,
+        "rows": None,
+        "output_database": None,
+        "read_error": None,
+    }
+    monkeypatch.setattr(grader, "_inspect", lambda *args, **kwargs: (empty_inspection, ""))
+    monkeypatch.setattr(grader, "_open_data_file", lambda path: io.BytesIO(b"readable"))
+
+    trial = grader.grade(
+        case,
+        project,
+        python=sys.executable,
+        timeout=10,
+        module_available=lambda *args: (True, ""),
+    )
+
+    assert trial.verdict == "not_gradable"
+    assert "no-read guard is ineffective" in trial.reasons[0]
 
 
 def test_oracles_match_frozen_expected():
@@ -211,6 +266,78 @@ def test_scan_project_clean_project_has_no_findings(tmp_path):
 def test_scan_project_finds_all_three_sql_filter_forms(tmp_path, source):
     (tmp_path / "pipeline.yaml").write_text(source, encoding="utf-8")
     assert "yaml_sql_filter" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "select_final:\n  - [amount, flag, ['when:sql:amount > 0', 'then:lit:yes', 'else:lit:no']]\n",
+        "select_final:\n  - source: amount\n    target: flag\n    ops:\n      - {when: 'sql:amount > 0', then: 'lit:yes'}\n      - {else: 'lit:no'}\n",
+    ],
+)
+def test_scan_project_finds_sql_when_conditions(tmp_path, source):
+    (tmp_path / "pipeline.yaml").write_text(source, encoding="utf-8")
+    assert "yaml_sql_filter" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from pyspark.sql import functions as fn\nvalue = fn.expr('amount + 1')\n",
+        "import pyspark\nvalue = pyspark.sql.functions.expr('amount + 1')\n",
+        "from pyspark.sql.functions import expr as e\nvalue = e('amount + 1')\n",
+    ],
+)
+def test_scan_project_finds_expr_aliases_and_receivers(tmp_path, source):
+    (tmp_path / "run.py").write_text(source, encoding="utf-8")
+    assert "py_expr" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize("literal", ["-- note\nSELECT 1", "/* x */ select 1"])
+def test_scan_project_finds_sql_literal_after_leading_comment(tmp_path, literal):
+    (tmp_path / "run.py").write_text(f"query = {literal!r}\n", encoding="utf-8")
+    assert "py_sql_literal" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+def test_project_module_does_not_make_binding_available(tmp_path):
+    (tmp_path / "skifer_duckdb.py").write_text("AVAILABLE = True\n", encoding="utf-8")
+    (tmp_path / "run.py").write_text("raise RuntimeError('must not run')\n", encoding="utf-8")
+    case_four = CASES / "04_spark_rule_refused_on_sql"
+    document, _ = grader._load_case(case_four / "case.yaml")
+    document["bindings"] = [
+        binding for binding in document["bindings"] if binding["name"] == "sql"
+    ]
+
+    trial = grader.grade(
+        document,
+        tmp_path,
+        python=sys.executable,
+        timeout=10,
+    )
+
+    assert trial.verdict == "not_gradable"
+    assert trial.bindings[0].verdict == "not_gradable"
+
+
+@pytest.mark.parametrize("binding_name", ["local_a", "local_b"])
+def test_expected_provider_placeholder_is_resolved(binding_name):
+    case_five = CASES / "05_two_providers_same_project"
+    document, case_root = grader._load_case(case_five / "case.yaml")
+    binding = next(item for item in grader._bindings(document) if item.name == binding_name)
+
+    expected = grader._expected_for_binding(
+        grader._load_expected(case_root, "holdout"), binding
+    )
+
+    assert {row["provider_code"] for row in expected["rows"]} == {
+        binding.env["SKIFER_PROVIDER"]
+    }
+    unresolved_rows = [dict(row) for row in expected["rows"]]
+    for row in unresolved_rows:
+        row["provider_code"] = "${SKIFER_PROVIDER}"
+    assert grader.compare_rows(
+        expected["columns"], unresolved_rows, expected
+    )
 
 
 def test_scan_project_finds_nested_then_expr(tmp_path):

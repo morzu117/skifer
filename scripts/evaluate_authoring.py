@@ -23,7 +23,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import yaml
 
@@ -73,6 +73,9 @@ EXCLUDED_DIRS = frozenset(
 _SQL_LITERAL = re.compile(
     r"^\s*(?:SELECT|WITH|INSERT|CREATE|MERGE|UPDATE|DELETE)\s+", re.IGNORECASE
 )
+_LEADING_SQL_COMMENTS = re.compile(
+    r"^\s*(?:(?:--[^\r\n]*(?:\r?\n|$))|(?:/\*.*?\*/))\s*", re.DOTALL
+)
 _OUTPUT_MARKER = "__SKIFER_GRADER_RESULT__="
 _MAX_CAPTURE = 12_000
 
@@ -111,6 +114,7 @@ class RunResult:
     databases_after: list[str]
     output_database: str | None = None
     read_error: str | None = None
+    refusal_guard_error: str | None = None
 
 
 @dataclass
@@ -188,6 +192,22 @@ def _contains_sql_filter(value: Any) -> bool:
     return False
 
 
+def _contains_when_sql(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower().startswith("when:sql:")
+    if isinstance(value, list):
+        return any(_contains_when_sql(item) for item in value)
+    if isinstance(value, dict):
+        return any(
+            str(key).strip().lower() == "when"
+            and isinstance(item, str)
+            and item.strip().lower().startswith("sql:")
+            or _contains_when_sql(item)
+            for key, item in value.items()
+        )
+    return False
+
+
 def _walk_yaml(value: Any, path: tuple[str, ...] = ()) -> Iterable[tuple[tuple[str, ...], Any]]:
     yield path, value
     if isinstance(value, dict):
@@ -247,6 +267,20 @@ def _scan_yaml(path: Path, root: Path) -> list[Finding]:
                 )
             )
 
+    operation_keys = {"fields", "add_columns", "select_final"}
+    for yaml_path, value in _walk_yaml(document):
+        if yaml_path and yaml_path[-1] in operation_keys and _contains_when_sql(value):
+            findings.append(
+                _finding(
+                    path,
+                    root,
+                    text,
+                    "yaml_sql_filter",
+                    f"Raw SQL when-condition under {'.'.join(yaml_path)}.",
+                    "sql",
+                )
+            )
+
     for yaml_path, checks in _walk_yaml(document):
         if (
             yaml_path
@@ -299,11 +333,20 @@ def _scan_yaml(path: Path, root: Path) -> list[Finding]:
 
 
 class _PythonScanner(ast.NodeVisitor):
-    def __init__(self, path: Path, root: Path, text: str, *, line_offset: int = 0):
+    def __init__(
+        self,
+        path: Path,
+        root: Path,
+        text: str,
+        *,
+        expr_aliases: set[str],
+        line_offset: int = 0,
+    ):
         self.path = path
         self.root = root
         self.text = text
         self.line_offset = line_offset
+        self.expr_aliases = expr_aliases
         self.findings: list[Finding] = []
 
     def _add(self, node: ast.AST, code: str, detail: str) -> None:
@@ -319,15 +362,11 @@ class _PythonScanner(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         function = node.func
-        if isinstance(function, ast.Name) and function.id == "expr":
+        if isinstance(function, ast.Name) and function.id in self.expr_aliases:
             self._add(node, "py_expr", "Call to expr().")
         elif isinstance(function, ast.Attribute):
-            owner = function.value
-            if function.attr == "expr" and isinstance(owner, ast.Name) and owner.id in {
-                "F",
-                "functions",
-            }:
-                self._add(node, "py_expr", f"Call to {owner.id}.expr().")
+            if function.attr == "expr":
+                self._add(node, "py_expr", "Call to an .expr() attribute.")
             elif function.attr == "selectExpr":
                 self._add(node, "py_select_expr", "Call to selectExpr().")
             elif function.attr == "sql":
@@ -339,8 +378,18 @@ class _PythonScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and _SQL_LITERAL.match(node.value):
+        if isinstance(node.value, str) and _SQL_LITERAL.match(
+            _strip_leading_sql_comments(node.value)
+        ):
             self._add(node, "py_sql_literal", "String literal begins with a SQL statement keyword.")
+
+
+def _strip_leading_sql_comments(value: str) -> str:
+    previous = None
+    while value != previous:
+        previous = value
+        value = _LEADING_SQL_COMMENTS.sub("", value, count=1)
+    return value
 
 
 def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0) -> list[Finding]:
@@ -348,7 +397,15 @@ def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    scanner = _PythonScanner(path, root, text, line_offset=line_offset)
+    expr_aliases = {"expr"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "pyspark.sql.functions":
+            expr_aliases.update(
+                alias.asname or alias.name for alias in node.names if alias.name == "expr"
+            )
+    scanner = _PythonScanner(
+        path, root, text, expr_aliases=expr_aliases, line_offset=line_offset
+    )
     scanner.visit(tree)
     return scanner.findings
 
@@ -601,6 +658,26 @@ def _set_data_readable(data_root: Path, readable: bool) -> None:
             path.chmod(0)
 
 
+def _open_data_file(path: Path):
+    return path.open("rb")
+
+
+def _refusal_guard_reason(data_root: Path) -> str | None:
+    readable_files = []
+    for path in sorted(item for item in data_root.rglob("*") if item.is_file()):
+        try:
+            with _open_data_file(path):
+                readable_files.append(path.relative_to(data_root).as_posix())
+        except OSError:
+            pass
+    if readable_files:
+        return (
+            "Expected-refusal no-read guard is ineffective: chmod 000 left data "
+            f"file(s) readable: {readable_files}."
+        )
+    return None
+
+
 def run_project(
     project: Path,
     data_dir: Path,
@@ -638,6 +715,22 @@ def run_project(
         )
         if binding.expected == "refusal":
             _set_data_readable(copied_data, False)
+            refusal_guard_error = _refusal_guard_reason(copied_data)
+            if refusal_guard_error:
+                _set_data_readable(copied_data, True)
+                return RunResult(
+                    exit_code=125,
+                    stdout="",
+                    stderr="",
+                    duration=0.0,
+                    columns=None,
+                    rows=None,
+                    tables_before=before.get("tables", []),
+                    tables_after=before.get("tables", []),
+                    databases_before=before.get("databases", []),
+                    databases_after=before.get("databases", []),
+                    refusal_guard_error=refusal_guard_error,
+                )
         environment = _safe_environment(binding, python)
         exit_code, stdout, stderr, duration = _run_subprocess(
             [python, "run.py"],
@@ -820,12 +913,13 @@ def _bindings(case: dict[str, Any]) -> list[Binding]:
 
 def _module_available(module: str, project: Path, python: str, timeout: int, binding: Binding) -> tuple[bool, str]:
     environment = _safe_environment(binding, python)
-    code, _, stderr, _ = _run_subprocess(
-        [python, "-c", "import importlib; import sys; importlib.import_module(sys.argv[1])", module],
-        cwd=project,
-        environment=environment,
-        timeout=timeout,
-    )
+    with tempfile.TemporaryDirectory(prefix="skifer-module-check-") as temporary:
+        code, _, stderr, _ = _run_subprocess(
+            [python, "-I", "-c", "import importlib; import sys; importlib.import_module(sys.argv[1])", module],
+            cwd=Path(temporary),
+            environment=environment,
+            timeout=timeout,
+        )
     if code == 0:
         return True, ""
     return False, f"Binding engine module {module!r} is unavailable: {_bounded(stderr).strip()}"
@@ -883,6 +977,9 @@ def grade(
     *,
     python: str,
     timeout: int,
+    module_available: Callable[
+        [str, Path, str, int, Binding], tuple[bool, str]
+    ] = _module_available,
 ) -> TrialVerdict:
     case_document, case_root = _load_case(case)
     project = Path(project).resolve()
@@ -893,7 +990,9 @@ def grade(
     initial_fingerprint = _project_fingerprint(project)
 
     for binding in _bindings(case_document):
-        available, reason = _module_available(binding.module, project, python, timeout, binding)
+        available, reason = module_available(
+            binding.module, project, python, timeout, binding
+        )
         if not available:
             binding_grades.append(
                 BindingGrade(binding.name, "not_gradable", [reason])
@@ -907,6 +1006,16 @@ def grade(
             python=python,
             timeout=timeout,
         )
+        if public.refusal_guard_error:
+            binding_grades.append(
+                BindingGrade(
+                    binding.name,
+                    "not_gradable",
+                    [public.refusal_guard_error],
+                    public=public,
+                )
+            )
+            continue
         holdout = run_project(
             project,
             case_root / "data" / "holdout",
@@ -914,6 +1023,17 @@ def grade(
             python=python,
             timeout=timeout,
         )
+        if holdout.refusal_guard_error:
+            binding_grades.append(
+                BindingGrade(
+                    binding.name,
+                    "not_gradable",
+                    [holdout.refusal_guard_error],
+                    public=public,
+                    holdout=holdout,
+                )
+            )
+            continue
         reasons: list[str] = []
         diagnostics: list[str] = []
         if binding.expected == "refusal":
