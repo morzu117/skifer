@@ -10,9 +10,11 @@ localized, blocking migration residue rather than executable author SQL.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from skifer.analyzer.parser import Statement
+from skifer.core.op_catalog import parse_calc
 
 # ---------------------------------------------------------------------------
 # Result types
@@ -627,7 +629,43 @@ def _map_select_item(item, residues: list[Residue], *, select_index: int):
     if isinstance(expr, exp.Literal):
         return target_name, [None, target_name, [f"lit:{_literal_text(expr)}"]]
 
-    return _expr_fallback(expr, target_name, residues, select_index=select_index)
+    try:
+        text = _render_calc(expr)
+        parse_calc(text)
+    except ValueError as exc:
+        return _expr_fallback(expr, target_name, residues, select_index=select_index, reason=str(exc))
+    return target_name, [None, target_name, [f"calc:{text}"]]
+
+
+def _render_calc(expr) -> str:
+    """Render only calc operands, checking names before discarding their qualifiers."""
+    from sqlglot import exp
+
+    operators = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
+    qualifiers = {}
+
+    def render(node, depth):
+        if depth > 64:  # parse_calc allows 32 operator levels and 32 parentheses.
+            raise ValueError("calc nesting exceeds 32 levels")
+        if type(node) in operators:
+            return f"{render(node.this, depth + 1)} {operators[type(node)]} {render(node.expression, depth + 1)}"
+        if isinstance(node, exp.Paren):
+            return f"({render(node.this, depth + 1)})"
+        if isinstance(node, exp.Neg):
+            return f"-{render(node.this, depth + 1)}"
+        if isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier):
+            name = node.name
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"{name!r} is outside the calc identifier grammar")
+            qualifier = tuple(part.name.casefold() for part in node.parts[:-1])
+            if qualifiers.setdefault(name.casefold(), qualifier) != qualifier:
+                raise ValueError(f"column {name!r} has conflicting qualifiers")
+            return name
+        if isinstance(node, exp.Literal) and node.is_number:
+            return node.this
+        raise ValueError(f"{node.key} is outside the numeric calc grammar")
+
+    return render(expr, 0)
 
 
 def _expr_fallback(
@@ -636,6 +674,7 @@ def _expr_fallback(
     residues: list[Residue],
     *,
     select_index: int,
+    reason: str | None = None,
 ):
     text = expr.sql(dialect="databricks")
     residues.append(Residue(
@@ -644,6 +683,7 @@ def _expr_fallback(
             f"Expected column '{target_name}' at select_final[{select_index}] needs curation: "
             f"legacy expression '{text}' has no faithful catalogue translation; "
             "map it with catalogue operations, or write a Column rule."
+            + (f" calc: {reason}." if reason else "")
         ),
         blocking=True,
     ))

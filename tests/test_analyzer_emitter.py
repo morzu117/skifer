@@ -63,21 +63,29 @@ class TestCorpusEmission:
 
         drafts = {a.path for a in report.artifacts if a.kind == "draft"}
         assert drafts == {
+            "schemas/.drafts/gold/margin_v1.yaml",
+            "schemas/.drafts/gold/margin_v2.yaml",
+            "schemas/.drafts/silver/orders_enriched.yaml",
             "schemas/.drafts/silver/stg_orders.yaml",
             "schemas/.drafts/silver/stg_customers.yaml",
             "schemas/.drafts/silver/stg_refunds.yaml",
             "schemas/.drafts/silver/orders_enriched_agg_sum_amount.yaml",
         }
         assert all(a.status == "written" for a in report.artifacts if a.kind == "draft")
-        assert all(
-            "needs_curation" in skipped.reason
-            for skipped in report.skipped
-            if skipped.name and skipped.name.endswith((
-                "04_silver_orders_enriched.sql",
-                "06_gold_margin_v1.sql",
-                "07_gold_margin_v2.sql",
-            ))
-        )
+        assert {s.name for s in report.skipped if s.name and s.name.endswith(".sql")} == {
+            f"{CORPUS_DIR}/05_silver_customers_geo.sql",
+            f"{CORPUS_DIR}/08_kpi_monthly.sql",
+        }
+
+    def test_emit_reports_both_margin_formulas(self, tmp_path):
+        report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
+        divergence, = report.to_dict()["divergences"]
+        assert divergence["output_alias"] == "net_margin"
+        assert [(o["source_path"], o["sql_text"]) for o in divergence["occurrences"]] == [
+            (f"{CORPUS_DIR}/06_gold_margin_v1.sql", "amount - cost"),
+            (f"{CORPUS_DIR}/07_gold_margin_v2.sql", "amount * (1 - margin_rate)"),
+        ]
+        assert not (tmp_path / "rules/_generated/net_margin.py").exists()
 
     def test_bare_select_scripts_are_skipped_with_a_reason(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
@@ -219,6 +227,16 @@ class TestGenericBehavior:
         assert [a.path for a in report.artifacts] == ["schemas/.drafts/silver/t.yaml"]
         assert report.artifacts[0].status == "written"
 
+    def test_unverified_calc_draft_is_not_written(self, tmp_path):
+        statements = self._write(tmp_path, "distinct.sql",
+                                 "CREATE TABLE silver.t AS SELECT DISTINCT a + b AS total FROM t;")
+        out = tmp_path / "out"
+        report = emit_corpus(statements, out_dir=out)
+        assert report.artifacts == ()
+        skipped, = report.skipped
+        assert "calc round-trip unverified" in skipped.reason
+        assert not out.exists()
+
     def test_an_unmappable_statement_is_skipped_not_drafted(self, tmp_path):
         src_dir = tmp_path / "src"
         src_dir.mkdir()
@@ -238,12 +256,13 @@ class TestGenericBehavior:
         src_dir = tmp_path / "src"
         src_dir.mkdir()
         statements = []
+        # The CAST puts this expression outside the calc: grammar.
         for index in range(3):
             statements.extend(self._write(
                 src_dir,
                 f"source_{index}.sql",
                 f"CREATE TABLE silver.t{index} AS "
-                "SELECT amount * 1.2 AS amount_with_vat FROM bronze.orders;",
+                "SELECT amount * 1.2 + CAST(fee AS DOUBLE) AS amount_with_vat FROM bronze.orders;",
             ))
 
         out_dir = tmp_path / "out"

@@ -77,21 +77,15 @@ class TestCorpusSplitting:
         assert "SUM(" in sql.upper()
         assert "orders_enriched" in sql
 
-    def test_statement_07_keeps_untranslatable_projection_after_splitting(self):
-        """07 is needs_curation standalone (a shared scalar subquery) — once
-        the subquery is swapped for the intermediate table, its remaining
-        arithmetic projection still requires a catalogue mapping or Column rule."""
+    def test_statement_07_margin_verifies_after_splitting(self):
         result = split_corpus(_corpus_statements())
 
         main_units = _by_kind(result, "main")
         unit = next(u for u in main_units if "07_gold_margin_v2.sql" in u.statement.source_path)
         mapped = map_statement(unit.statement)
 
-        assert mapped.needs_curation
-        residue = next(r for r in mapped.blocking_residues
-                       if r.code == "expression_needs_curation")
-        assert "net_margin" in residue.message
-        assert "select_final[2]" in residue.message
+        assert mapped.schema_dict["select_final"][2] == [None, "net_margin", ["calc:amount * (1 - margin_rate)"]]
+        assert verify(mapped, unit.statement).status == VERIFIED
 
     def test_statement_05_both_branches_resolve_to_verified_after_splitting(self):
         result = split_corpus(_corpus_statements())

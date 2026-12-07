@@ -57,6 +57,11 @@ def main() -> None:
     report = _dry_run_report(split=False)
     print(f"statements: {report['statement_count']}, verified clean: {report['clean_count']}")
 
+    for statement in report["statements"]:
+        status = statement["roundtrip_status"] or "needs_curation"
+        codes = [r["code"] for r in statement["residues"]]
+        print(f"  {Path(statement['source_path']).stem}: {status}" + (f" ({', '.join(codes)})" if codes else ""))
+
     print("\n=== --dry-run --split (adds the CTE/subquery dependency graph) ===")
     split_report = _dry_run_report(split=True)
     units = split_report["split"]["units"]
@@ -68,6 +73,11 @@ def main() -> None:
         out_dir = Path(tmp)
         exit_code, report = _emit(out_dir)
         print(f"exit code: {exit_code} (2 = emitted, with residue reported — expected on this corpus)")
+
+        for divergence in report["divergences"]:
+            print(f"divergence: {divergence['output_alias']}")
+            for occurrence in divergence["occurrences"]:
+                print(f"  {Path(occurrence['source_path']).stem}: {occurrence['sql_text']}")
 
         written = sorted(a["path"] for a in report["artifacts"] if a["status"] == "written")
         print("artifacts written:\n  " + "\n  ".join(written))

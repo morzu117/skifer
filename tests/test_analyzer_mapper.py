@@ -1,6 +1,10 @@
 """Tests for the deterministic SQL -> Skifer schema mapper (Plan 43 — 43.2)."""
 from __future__ import annotations
 
+import pytest
+
+from skifer.analyzer.roundtrip import VERIFIED, verify
+from skifer.core.op_catalog import parse_calc
 from skifer.analyzer.mapper import map_statement
 from skifer.analyzer.parser import parse_script
 
@@ -277,7 +281,8 @@ class TestSelectFinal:
         ]
 
     def test_unmapped_projection_requires_curation(self, tmp_path):
-        mapped = _map("SELECT amount * 1.2 AS amount_with_vat FROM t;", tmp_path)
+        # The CAST puts this expression outside the calc: grammar.
+        mapped = _map("SELECT amount * 1.2 + CAST(fee AS DOUBLE) AS amount_with_vat FROM t;", tmp_path)
 
         assert mapped.needs_curation
         assert mapped.schema_dict is None
@@ -460,3 +465,53 @@ class TestUnsupportedConstructs:
 
         assert mapped.needs_curation
         assert any(r.code == "empty_statement" for r in mapped.blocking_residues)
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("o.amount * 1.2", "amount * 1.2"),
+    ("o.amount - p.cost", "amount - cost"),
+    ("o.amount * (1 - p.margin_rate)", "amount * (1 - margin_rate)"),
+    ("total_amount * 1.21", "total_amount * 1.21"),
+    ("-(o.amount + 2) / 3", "-(amount + 2) / 3"),
+    ("1 + 2 * 3", "1 + 2 * 3"),
+])
+def test_analyzer_translates_simple_arithmetic(tmp_path, expression, expected):
+    path = tmp_path / "projection.sql"
+    path.write_text(f"SELECT {expression} AS result FROM orders o JOIN products p ON o.k = p.k")
+    stmt = parse_script(path)[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", [f"calc:{expected}"]]]
+    parse_calc(expected)
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+def test_calc_is_rendered_from_ast(tmp_path):
+    path = tmp_path / "comments.sql"
+    path.write_text("sElEcT O.amount /* VAT */  *   1.2 As total FROM orders O")
+    stmt = parse_script(path)[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "total", ["calc:amount * 1.2"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+@pytest.mark.parametrize(("expression", "reason"), [
+    ("SUM(x) * 1.21", "sum"),
+    ("a % 2", "mod"),
+    ("upper(a) || 'x'", "dpipe"),
+    ("o.id * c.id", "conflicting qualifiers"),
+    ("a" * 510 + " + 2", "512 characters"),
+    (" + ".join(["a"] * 34), "32 levels"),
+    ("a DIV 2", "intdiv"),
+    ("a + custom_fn(x)", "anonymous"),
+    ("a + '2'", "literal"),
+    ("a * TRUE", "boolean"),
+    ("1 + CASE WHEN a = 1 THEN 2 ELSE 3 END", "case"),
+    ("CAST(a AS INT) / 2", "cast"),
+    ("o.`a+b` * 2", "identifier"),
+])
+def test_calc_refusal_has_no_schema(tmp_path, expression, reason):
+    mapped = _map(f"SELECT {expression} AS result FROM orders o JOIN customers c ON o.k = c.k", tmp_path)
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"
+    assert reason in residue.message

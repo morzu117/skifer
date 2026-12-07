@@ -20,9 +20,9 @@ EXPECTED_STATUS = {
     "01_stg_orders.sql": VERIFIED,
     "02_stg_customers.sql": VERIFIED,
     "03_stg_refunds.sql": VERIFIED,
-    "04_silver_orders_enriched.sql": SKIPPED,
+    "04_silver_orders_enriched.sql": VERIFIED,
     "05_silver_customers_geo.sql": SKIPPED,
-    "06_gold_margin_v1.sql": SKIPPED,
+    "06_gold_margin_v1.sql": VERIFIED,
     "07_gold_margin_v2.sql": SKIPPED,
     "08_kpi_monthly.sql": SKIPPED,
 }
@@ -180,3 +180,17 @@ class TestCatchesRealDivergence:
         result = verify(corrupted, stmt)
 
         assert result.status == DIVERGENT
+
+
+@pytest.mark.parametrize(("source", "different"), [
+    ("a - b", "b - a"),
+    ("a * b + c", "a * (b + c)"),
+])
+def test_calc_oracle_preserves_operator_tree(tmp_path, source, different):
+    path = tmp_path / "projection.sql"
+    path.write_text(f"SELECT {source} AS result FROM t")
+    stmt = parse_script(path)[0]
+    mapped = map_statement(stmt)
+    assert verify(mapped, stmt).status == VERIFIED
+    mapped.schema_dict["select_final"][0][2] = [f"calc:{different}"]
+    assert verify(mapped, stmt).status == DIVERGENT

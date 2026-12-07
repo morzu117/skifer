@@ -39,6 +39,7 @@ import yaml
 
 from skifer.analyzer.mapper import _map_scalar_chain, map_statement
 from skifer.analyzer.parser import Statement
+from skifer.analyzer.patterns import DivergenceFinding
 from skifer.analyzer.patterns import PatternThresholds, SharedRuleCandidate, find_patterns
 from skifer.analyzer.splitter import split_corpus
 from skifer.core.authoring_policy import check_authoring
@@ -98,6 +99,8 @@ class EmitReport:
     artifacts: tuple[EmittedArtifact, ...] = field(default_factory=tuple)
     skipped: tuple[SkippedUnit, ...] = field(default_factory=tuple)
 
+    divergences: tuple[DivergenceFinding, ...] = ()
+
     @property
     def has_residue(self) -> bool:
         return bool(self.skipped) or any(
@@ -106,6 +109,7 @@ class EmitReport:
 
     def to_dict(self) -> dict:
         return {
+            "divergences": [d.to_dict() for d in self.divergences],
             "artifacts": [a.to_dict() for a in self.artifacts],
             "skipped": [s.to_dict() for s in self.skipped],
         }
@@ -114,6 +118,18 @@ class EmitReport:
 # ---------------------------------------------------------------------------
 # Draft construction
 # ---------------------------------------------------------------------------
+
+
+def _unverified_calc(mapped, statement):
+    from skifer.analyzer.roundtrip import VERIFIED, verify
+
+    for entry in (mapped.schema_dict or {}).get("select_final", []):
+        if isinstance(entry, list) and any(op.startswith("calc:") for op in entry[2]):
+            result = verify(mapped, statement)
+            if result.status != VERIFIED:
+                return f"calc round-trip {result.status}: {result.detail}"
+            break
+    return None
 
 
 def _collect_draftable(statements: list[Statement]):
@@ -147,6 +163,9 @@ def _collect_draftable(statements: list[Statement]):
                         reason=f"needs_curation: {[r.message for r in mapped.blocking_residues]}",
                     ))
                     continue
+                if reason := _unverified_calc(mapped, unit.statement):
+                    skipped.append(SkippedUnit(name=unit.name, reason=reason))
+                    continue
                 schema_dict = mapped.schema_dict
                 residues = [r.message for r in mapped.residues if not r.blocking]
                 source_script = _original_script_path(unit.statement.source_path)
@@ -179,6 +198,9 @@ def _collect_draftable(statements: list[Statement]):
                 name=script,
                 reason=f"needs_curation: {[r.message for r in mapped.blocking_residues]}",
             ))
+            continue
+        if reason := _unverified_calc(mapped, unit.statement):
+            skipped.append(SkippedUnit(name=script, reason=reason))
             continue
         table_names = {t.get("name") for t in mapped.schema_dict.get("tables", [])}
         if table_names & partial_names:
@@ -471,6 +493,8 @@ def emit_corpus(
         full_path = out_dir / rel_path
         artifacts.append(_publish_py(full_path, source_text, rel_path))
 
+    if patterns.divergences:
+        return EmitReport(tuple(artifacts), tuple(skipped), patterns.divergences)
     return EmitReport(artifacts=tuple(artifacts), skipped=tuple(skipped))
 
 

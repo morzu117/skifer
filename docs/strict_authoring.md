@@ -35,6 +35,13 @@ configuration could not be used.
 | `filter_expr` passed to `load_generic_explode_union` | Use the loader's declarative `filter` argument. It uses the normal filter grammar and still runs before array explosion. |
 | Free-text materialized-view `schedule` | Use `{every: 6, unit: hours}` or `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`. |
 
+For arithmetic, rewrite `[amount, net, ["expr:amount * (1 - margin_rate)"]]` as
+`[amount, net, ["calc:amount * (1 - margin_rate)"]]`. Use bare column identifiers,
+decimal numbers, `+`, `-`, `*`, `/`, parentheses and unary minus (512 characters and
+32 levels maximum). Functions, aggregates, casts, `CASE`, modulo, integer division,
+concatenation and nonnumeric literals are outside this grammar. Rename colliding column
+names before combining them in a calculation.
+
 A filter compares in the column's type, whatever its form: compact string, entry, or mapping.
 Skifer renders every filter value as a text literal on compiled SQL and the Spark DataFrame path,
 then the engine converts it to the column's type. The definition hash of a materialized view whose

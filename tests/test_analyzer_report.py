@@ -60,7 +60,8 @@ class TestBuildReport:
         assert report.exit_code == EXIT_NEEDS_REVIEW
 
     def test_unmapped_projection_report_keeps_expected_column(self, tmp_path):
-        statements = _parse("SELECT amount * 1.2 AS amount_with_vat FROM t;", tmp_path)
+        # The CAST puts this expression outside the calc: grammar.
+        statements = _parse("SELECT amount * 1.2 + CAST(fee AS DOUBLE) AS amount_with_vat FROM t;", tmp_path)
 
         report = build_report(statements)
 
