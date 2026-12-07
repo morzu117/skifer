@@ -399,6 +399,73 @@ class SchemaInterpreter:
                     exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
                 raise
 
+        if env_config.get("allow_raw_sql") is False:
+            from pathlib import Path
+
+            from skifer.core.authoring_policy import AuthoringPolicyError
+            from skifer.core.rule_policy import verdict_for_callable
+            from skifer.core.schema_loader import LocalizedIssue
+
+            issues = []
+            config_path = getattr(self._context, "config_path", None)
+            project_root = Path(config_path).parent if config_path else None
+
+            def check_selected_callables(document: dict, prefix: str = "") -> None:
+                for index, rule_name in enumerate(document.get("business_rules", [])):
+                    rule = RuleRegistry.get_rule(rule_name)
+                    verdict = verdict_for_callable(
+                        rule.func,
+                        rule_name=rule_name,
+                        project_root=project_root,
+                    )
+                    if verdict.verdict != "compliant":
+                        issues.append(
+                            LocalizedIssue(
+                                code=verdict.verdict,
+                                path=f"{prefix}business_rules[{index}]",
+                                message=(
+                                    f"Selected rule '{rule_name}' at "
+                                    f"{verdict.file}:{verdict.line}: {verdict.cause}. "
+                                    "Rewrite the rule with Column operations, or run it in an "
+                                    "environment with allow_raw_sql: true."
+                                ),
+                            )
+                        )
+
+                for index, table in enumerate(document.get("tables", [])):
+                    if table.get("source_type") != "loader":
+                        continue
+                    loader_name = table["function_name"]
+                    loader = RuleRegistry.get_loader(loader_name)
+                    verdict = verdict_for_callable(
+                        loader,
+                        rule_name=loader_name,
+                        project_root=project_root,
+                    )
+                    if verdict.verdict != "compliant":
+                        issues.append(
+                            LocalizedIssue(
+                                code=verdict.verdict,
+                                path=f"{prefix}tables[{index}].function_name",
+                                message=(
+                                    f"Selected loader '{loader_name}' at "
+                                    f"{verdict.file}:{verdict.line}: {verdict.cause}. "
+                                    "Rewrite the rule with Column operations, or run it in an "
+                                    "environment with allow_raw_sql: true."
+                                ),
+                            )
+                        )
+
+                for index, partial in enumerate(document.get("partials", [])):
+                    check_selected_callables(
+                        partial["schema"],
+                        prefix=f"{prefix}partials[{index}]:",
+                    )
+
+            check_selected_callables(schema_dict)
+            if issues:
+                raise AuthoringPolicyError(tuple(issues))
+
         logger.info("Processing schema logic...")
         b = self._backend
         ctx = self._context

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import runpy
 import textwrap
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from skifer.core.rule_policy import analyze_rule_file, analyze_rule_source
+from skifer.core.rule_policy import verdict_for_callable
 
 
 def _analyze(source: str, *, project_root: Path | None = None):
@@ -410,3 +412,32 @@ def test_sql_callable_reference_is_raw_sql(reference):
         """
     )[0]
     assert verdict.verdict == "rule.raw_sql"
+
+
+def test_runtime_and_lint_share_rule_verdict():
+    from skifer.core.registry import RuleRegistry
+
+    fixture = Path("tests/fixtures/rule_policy_invalid_probe_rules.py")
+    RuleRegistry.clear()
+    try:
+        runpy.run_path(str(fixture))
+        lint_verdicts = analyze_rule_file(fixture, project_root=Path.cwd())
+        for lint_verdict in lint_verdicts:
+            runtime_verdict = verdict_for_callable(
+                RuleRegistry.get_rule(lint_verdict.rule).func,
+                rule_name=lint_verdict.rule,
+                project_root=Path.cwd(),
+            )
+            assert runtime_verdict == lint_verdict
+    finally:
+        RuleRegistry.clear()
+
+
+def test_callable_absent_from_analyzed_file_is_unverifiable():
+    def unregistered_rule(df):
+        return df
+
+    verdict = verdict_for_callable(unregistered_rule, rule_name="missing_registration")
+
+    assert verdict.verdict == "rule.unverifiable"
+    assert "absent from the analyzed source file" in verdict.cause

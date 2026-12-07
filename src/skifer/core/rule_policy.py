@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import inspect
 import sys
 import textwrap
 from dataclasses import dataclass
@@ -103,6 +104,80 @@ def analyze_rule_source(
     return tuple(
         finding.verdict
         for finding in analyzer.analyze_source_details(source, filename=filename)
+    )
+
+
+def verdict_for_callable(
+    func: object,
+    *,
+    rule_name: str,
+    project_root: str | Path | None = None,
+) -> RuleVerdict:
+    """Return the file-analysis verdict for one already-registered callable."""
+
+    function = getattr(func, "__name__", type(func).__name__)
+    try:
+        source_file = inspect.getsourcefile(func)
+    except (OSError, TypeError):
+        source_file = None
+    if source_file is None:
+        return RuleVerdict(
+            rule=rule_name,
+            kind=None,
+            verdict="rule.unverifiable",
+            cause=f"source file is not inspectable for registered callable '{function}'",
+            file="<unknown>",
+            line=1,
+            function=function,
+        )
+
+    source_path = Path(source_file)
+    function_line = getattr(getattr(func, "__code__", None), "co_firstlineno", 1)
+    try:
+        source_lines, start_line = inspect.getsourcelines(func)
+        parsed = ast.parse(textwrap.dedent("".join(source_lines)))
+        function_nodes = (
+            node
+            for node in ast.walk(parsed)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == function
+        )
+        function_node = next(function_nodes, None)
+        if function_node is not None:
+            function_line = start_line + function_node.lineno - 1
+    except (IndentationError, OSError, SyntaxError, TypeError):
+        pass
+
+    verdicts = analyze_rule_file(
+        source_path,
+        project_root=Path(project_root) if project_root else source_path.parent,
+    )
+    named_at_line = tuple(
+        verdict
+        for verdict in verdicts
+        if verdict.rule == rule_name and verdict.line == function_line
+    )
+    if len(named_at_line) == 1:
+        return named_at_line[0]
+    named = tuple(verdict for verdict in verdicts if verdict.rule == rule_name)
+    if len(named) == 1:
+        return named[0]
+    callable_at_line = tuple(
+        verdict
+        for verdict in verdicts
+        if verdict.function == function and verdict.line == function_line
+    )
+    if len(callable_at_line) == 1:
+        return callable_at_line[0]
+
+    return RuleVerdict(
+        rule=rule_name,
+        kind=None,
+        verdict="rule.unverifiable",
+        cause=f"registered callable '{function}' is absent from the analyzed source file",
+        file=str(source_path),
+        line=function_line,
+        function=function,
     )
 
 
