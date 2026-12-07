@@ -178,12 +178,11 @@ but converting them is always a manual review. In particular, `expect: 3` means 
 the SQL scalar must equal three; `max_violations: 3` accepts every count from zero
 through three, so the two declarations are not equivalent.
 
-Filter value types matter when the checked column is text. The compact form
-`"v:less_than:10"` compares text (`v < '10'`), while a record with the YAML numeric
-value `{column: v, operator: less_than, value: 10}` compares numbers (`v < 10`). On
-the text values `'9'`, `'10'`, `'-1'`, `'+1'`, the measured violation counts are two
-and three respectively. Choose the form deliberately; Skifer does not rewrite one
-meaning into the other.
+A filter compares in the column's type, whatever its form: compact string, entry, or mapping.
+The value is rendered as a text literal on compiled SQL and the Spark DataFrame path, then the
+engine converts it to the checked column's type. The definition hash of a materialized view whose
+entry-form filter carries a YAML number changes once after this rule is adopted, so that view is
+recreated once.
 
 Connector publication cannot evaluate `observability` checks, so it refuses before
 compilation or writing and names every unapplied check. `SkiferEngine` keeps its

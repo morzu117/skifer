@@ -25,6 +25,7 @@ from skifer.core.environment import (
     is_databricks_sdk_available,
 )
 from skifer.core.constants import VALID_SOURCE_TYPES, VALID_STREAMING_SOURCE_TYPES
+from skifer.core.sql_compiler import _filter_text_value
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,10 @@ def _isin_list(val):
     return out
 
 
+def _filter_lit(value):
+    return F.lit(_filter_text_value(value))
+
+
 def _between_cond(c, f, negate: bool):
     op_name = "not_between" if negate else "between"
     vals = list(f.value) if isinstance(f.value, (list, tuple)) else _isin_list(f.value)
@@ -73,7 +78,7 @@ def _between_cond(c, f, negate: bool):
             f"Filter on column '{f.column}': {op_name} operator expects exactly 2 values "
             f"(lo,hi); got {len(vals)}."
         )
-    lo, hi = vals
+    lo, hi = (_filter_lit(value) for value in vals)
     return ((c < lo) | (c > hi)) if negate else ((c >= lo) & (c <= hi))
 
 
@@ -81,20 +86,20 @@ def _between_cond(c, f, negate: bool):
 _SPARK_FILTER_DISPATCH: dict = {
     "is_not_null": lambda c, f: c.isNotNull(),
     "is_null":     lambda c, f: c.isNull(),
-    "equals":      lambda c, f: c == f.value,
-    "not_equals":  lambda c, f: c != f.value,
-    "greater_than": lambda c, f: c > f.value,
-    "less_than":    lambda c, f: c < f.value,
-    "greater_than_equal": lambda c, f: c >= f.value,
-    "less_than_equal":    lambda c, f: c <= f.value,
+    "equals":      lambda c, f: c == _filter_lit(f.value),
+    "not_equals":  lambda c, f: c != _filter_lit(f.value),
+    "greater_than": lambda c, f: c > _filter_lit(f.value),
+    "less_than":    lambda c, f: c < _filter_lit(f.value),
+    "greater_than_equal": lambda c, f: c >= _filter_lit(f.value),
+    "less_than_equal":    lambda c, f: c <= _filter_lit(f.value),
     "contains":    lambda c, f: c.like(f"%{f.value}%"),
     "not_contains": lambda c, f: ~c.like(f"%{f.value}%"),
     "starts_with": lambda c, f: c.like(f"{f.value}%"),
     "ends_with":   lambda c, f: c.like(f"%{f.value}"),
     "like":        lambda c, f: c.like(f.value),
     "not_like":    lambda c, f: ~c.like(f.value),
-    "in":          lambda c, f: c.isin(_isin_list(f.value)),
-    "not_in":      lambda c, f: ~c.isin(_isin_list(f.value)),
+    "in":          lambda c, f: c.isin(*[_filter_lit(v) for v in _isin_list(f.value)]),
+    "not_in":      lambda c, f: ~c.isin(*[_filter_lit(v) for v in _isin_list(f.value)]),
     "between":     lambda c, f: _between_cond(c, f, negate=False),
     "not_between": lambda c, f: _between_cond(c, f, negate=True),
 }

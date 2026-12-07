@@ -195,6 +195,41 @@ def test_three_way_parity(parity_spark, duck, case):
     assert_three_way(parity_spark, duck, case.yaml)
 
 
+@pytest.mark.parametrize(
+    "column,operator,compact_value,entry_value",
+    [
+        ("text_value", "less_than", "10", 10),
+        ("numeric_value", "less_than", "10", 10),
+        ("bool_value", "equals", "true", True),
+    ],
+)
+def test_filter_forms_agree_across_dialects(
+    parity_spark, duck, column, operator, compact_value, entry_value
+):
+    forms = [
+        [f"{column}:{operator}:{compact_value}"],
+        [{"column": column, "operator": operator, "value": entry_value}],
+        {column: {operator: entry_value}},
+    ]
+    outcomes = [
+        assert_three_way(
+            parity_spark,
+            duck,
+            _yaml(
+                table={"name": "filter_values", "alias": "fv", "filter": form},
+                select_final=[["id", "id"], [column, column]],
+            ),
+        )
+        for form in forms
+    ]
+
+    assert outcomes[1].rows_dataframe == outcomes[0].rows_dataframe
+    assert outcomes[2].rows_dataframe == outcomes[0].rows_dataframe
+    if column == "bool_value":
+        assert "'true'" in outcomes[1].sql_spark
+        assert "'true'" in outcomes[1].sql_duckdb
+
+
 @pytest.mark.parametrize("key,yaml_text", REFUSED_CASES, ids=[key for key, _ in REFUSED_CASES])
 def test_refused_capability_raises(key, yaml_text):
     parsed = parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))

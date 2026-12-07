@@ -15,6 +15,7 @@ import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+from skifer.core.ir import ParsedFilter
 from skifer.core.schema_loader import parse_schema
 from skifer.core.spark_backend import SparkBackend
 from skifer.observability.checks import (
@@ -398,6 +399,19 @@ class TestCheckStatusesAndViolationPredicates:
         assert UniqueCheck(table="silver.orders", columns=["id"]).scope is ContractScope.DATASET
         assert UniqueCheck(table="silver.orders", columns=["id"]).violation_predicate() is None
 
+    def test_filter_checks_share_text_literal_rendering(self):
+        invariant = FilterInvariantCheck(
+            table="silver.orders", column="amount", operator="less_than", value=10
+        )
+        violations = ViolationCountCheck(
+            table="silver.orders",
+            name="small_amount",
+            predicates=[{"column": "amount", "operator": "less_than", "value": 10}],
+        )
+
+        assert invariant.violation_predicate() == "NOT (`amount` < '10')"
+        assert violations.violation_predicate() == "(`amount` < '10')"
+
     def test_backend_exception_is_distinct_error_and_blocks_critical(self):
         class BrokenBackend:
             def sql(self, query):
@@ -753,24 +767,29 @@ observability:
     return check
 
 
-def test_negative_amount_all_filter_forms(spark):
-    backend = SparkBackend(spark=spark, is_local=True)
-    spark.createDataFrame([(-1,), (0,), (None,)], "amount long").createOrReplaceTempView(
-        "plan50_numeric_amounts"
-    )
-    spark.createDataFrame(
-        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
-    ).createOrReplaceTempView("plan50_text_amounts")
-    numeric_forms = {
-        "compact": '        - "amount:less_than:0"',
-        "record": (
-            "        - column: amount\n"
-            "          operator: less_than\n"
-            "          value: 0"
-        ),
-        "mapping": "        amount:\n          less_than: 0",
+def _filter_form_counts(backend, frame, table: str, forms: dict[str, str]):
+    checks = {form: _violation_check("amount", yaml_form) for form, yaml_form in forms.items()}
+    sql_counts = {
+        form: check.evaluate(backend, table).actual_value
+        for form, check in checks.items()
     }
-    text_forms = {
+    dataframe_counts = {}
+    for form, check in checks.items():
+        predicate = check.predicates[0]
+        parsed = ParsedFilter(
+            predicate["column"], predicate["operator"], predicate.get("value")
+        )
+        dataframe_counts[form] = frame.filter(backend.build_filter(parsed)).count()
+    return sql_counts, dataframe_counts
+
+
+def test_filter_forms_agree_on_text_column(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame(
+        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
+    )
+    frame.createOrReplaceTempView("plan50_text_amounts")
+    forms = {
         "compact": '        - "amount:less_than:10"',
         "record": (
             "        - column: amount\n"
@@ -780,24 +799,42 @@ def test_negative_amount_all_filter_forms(spark):
         "mapping": "        amount:\n          less_than: 10",
     }
 
-    numeric_counts = {
-        form: _violation_check("amount", yaml_form)
-        .evaluate(backend, "plan50_numeric_amounts")
-        .actual_value
-        for form, yaml_form in numeric_forms.items()
-    }
-    text_counts = {
-        form: _violation_check("amount", yaml_form)
-        .evaluate(backend, "plan50_text_amounts")
-        .actual_value
-        for form, yaml_form in text_forms.items()
-    }
+    sql_counts, dataframe_counts = _filter_form_counts(
+        backend, frame, "plan50_text_amounts", forms
+    )
 
-    assert numeric_counts == {"compact": 1, "record": 1, "mapping": 1}
-    # Existing filter grammar intentionally diverges here: compact values are text,
-    # while numeric YAML record values are numbers. This is declared, not fixed here;
-    # the design decision is escalated to a human.
-    assert text_counts == {"compact": 2, "record": 3, "mapping": 2}
+    expected = {"compact": 2, "record": 2, "mapping": 2}
+    assert sql_counts == expected
+    assert dataframe_counts == expected
+
+
+def test_filter_forms_agree_on_numeric_column(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame([(-1,), (0,), (None,), (10,), (9,)], "amount long")
+    frame.createOrReplaceTempView("plan50_numeric_amounts")
+    cases = [
+        ("less_than_zero", "less_than", "0", "0", 1),
+        ("less_than_ten", "less_than", "10", "10", 3),
+        ("in", "in", "0,10", "[0, 10]", 2),
+        ("between", "between", "0,9", "[0, 9]", 2),
+    ]
+
+    for case_name, operator, compact_value, yaml_value, expected_count in cases:
+        forms = {
+            "compact": f'        - "amount:{operator}:{compact_value}"',
+            "record": (
+                "        - column: amount\n"
+                f"          operator: {operator}\n"
+                f"          value: {yaml_value}"
+            ),
+            "mapping": f"        amount:\n          {operator}: {yaml_value}",
+        }
+        sql_counts, dataframe_counts = _filter_form_counts(
+            backend, frame, "plan50_numeric_amounts", forms
+        )
+        expected = {form: expected_count for form in forms}
+        assert sql_counts == expected, case_name
+        assert dataframe_counts == expected, case_name
 
 
 def test_empty_null_and_inclusive_threshold(spark):

@@ -118,6 +118,19 @@ def sql_literal(value: Any) -> str:
     return "'" + escape_sql_string(value) + "'"
 
 
+def _filter_text_value(value: Any) -> str | None:
+    """Canonical text passed to an engine so it can coerce in the column's type."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _filter_sql_literal(value: Any) -> str:
+    return sql_literal(_filter_text_value(value))
+
+
 def smart_literal(val_str: str) -> str:
     """Twin of ``spark_backend._smart_lit_spark``: numeric-looking strings stay numeric."""
     try:
@@ -136,7 +149,7 @@ def _value_list(value: Any) -> list:
 
 
 def _in_list_sql(value: Any) -> str:
-    return ", ".join(sql_literal(v) for v in _value_list(value))
+    return ", ".join(_filter_sql_literal(v) for v in _value_list(value))
 
 
 def _between_sql(c: str, f: Any, negate: bool) -> str:
@@ -147,7 +160,7 @@ def _between_sql(c: str, f: Any, negate: bool) -> str:
             f"Filter on column '{f.column}': {op_name} operator expects exactly 2 values "
             f"(lo,hi); got {len(vals)}."
         )
-    lo, hi = sql_literal(vals[0]), sql_literal(vals[1])
+    lo, hi = _filter_sql_literal(vals[0]), _filter_sql_literal(vals[1])
     return f"({c} < {lo} OR {c} > {hi})" if negate else f"({c} >= {lo} AND {c} <= {hi})"
 
 
@@ -301,12 +314,12 @@ def validate_cast_type(text: Any) -> str:
 _SQL_FILTER_DISPATCH: dict = {
     "is_not_null": lambda c, f: f"{c} IS NOT NULL",
     "is_null":     lambda c, f: f"{c} IS NULL",
-    "equals":      lambda c, f: f"{c} = {sql_literal(f.value)}",
-    "not_equals":  lambda c, f: f"{c} != {sql_literal(f.value)}",
-    "greater_than": lambda c, f: f"{c} > {sql_literal(f.value)}",
-    "less_than":    lambda c, f: f"{c} < {sql_literal(f.value)}",
-    "greater_than_equal": lambda c, f: f"{c} >= {sql_literal(f.value)}",
-    "less_than_equal":    lambda c, f: f"{c} <= {sql_literal(f.value)}",
+    "equals":      lambda c, f: f"{c} = {_filter_sql_literal(f.value)}",
+    "not_equals":  lambda c, f: f"{c} != {_filter_sql_literal(f.value)}",
+    "greater_than": lambda c, f: f"{c} > {_filter_sql_literal(f.value)}",
+    "less_than":    lambda c, f: f"{c} < {_filter_sql_literal(f.value)}",
+    "greater_than_equal": lambda c, f: f"{c} >= {_filter_sql_literal(f.value)}",
+    "less_than_equal":    lambda c, f: f"{c} <= {_filter_sql_literal(f.value)}",
     "contains":    lambda c, f: f"{c} LIKE {sql_literal('%' + str(f.value) + '%')}",
     "not_contains": lambda c, f: f"NOT ({c} LIKE {sql_literal('%' + str(f.value) + '%')})",
     "starts_with": lambda c, f: f"{c} LIKE {sql_literal(str(f.value) + '%')}",
@@ -667,7 +680,10 @@ def _value_capabilities(operator: str, value: Any) -> set[str]:
             values = _value_list(value)
         else:
             values = [value]
-        if any(isinstance(v, str) and _DECIMAL_TEXT_RE.fullmatch(v) for v in values):
+        if any(
+            text is not None and _DECIMAL_TEXT_RE.fullmatch(text)
+            for text in (_filter_text_value(v) for v in values)
+        ):
             return {"literal:decimal_text"}
     elif operator in _LIKE_FILTERS and "\\" in str(value):
         return {"literal:like_backslash"}

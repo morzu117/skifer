@@ -35,11 +35,11 @@ configuration could not be used.
 | `filter_expr` passed to `load_generic_explode_union` | Use the loader's declarative `filter` argument. It uses the normal filter grammar and still runs before array explosion. |
 | Free-text materialized-view `schedule` | Use `{every: 6, unit: hours}` or `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`. |
 
-Filter value types are significant. For a text column, compact
-`"v:less_than:10"` compares with the text value `'10'`, while
-`{column: v, operator: less_than, value: 10}` carries a YAML number. Skifer does not rewrite one
-form into the other. See [Data observability](observability.md#configurable-checks-via-observability-section) for the measured
-example and choose the form deliberately.
+A filter compares in the column's type, whatever its form: compact string, entry, or mapping.
+Skifer renders every filter value as a text literal on compiled SQL and the Spark DataFrame path,
+then the engine converts it to the column's type. The definition hash of a materialized view whose
+entry-form filter carries a YAML number changes once after this rule is adopted, so that view is
+recreated once. See [Data observability](observability.md#configurable-checks-via-observability-section).
 
 ## Temporary operator waiver
 
