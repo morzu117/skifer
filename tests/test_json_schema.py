@@ -33,6 +33,22 @@ def _load_committed_schema() -> dict:
         return json.load(f)
 
 
+def _schema_accepts(document: dict, schema: dict) -> bool:
+    try:
+        jsonschema.validate(document, schema)
+    except jsonschema.ValidationError:
+        return False
+    return True
+
+
+def _parser_accepts(document: dict) -> bool:
+    try:
+        parse_schema(yaml.safe_dump(document, sort_keys=False))
+    except ValueError:
+        return False
+    return True
+
+
 try:
     import jsonschema
     _HAS_JSONSCHEMA = True
@@ -282,6 +298,33 @@ def test_editor_schema_accepts_observability():
         invalid["tables"] = [{"name": "silver.orders"}]
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate(invalid, schema)
+
+
+@pytest.mark.skipif(not _HAS_JSONSCHEMA, reason="jsonschema not installed")
+@pytest.mark.parametrize("include_expect", [False, True])
+@pytest.mark.parametrize("include_name", [False, True])
+@pytest.mark.parametrize("include_severity", [False, True])
+def test_editor_schema_matches_parser_for_legacy_custom_checks(
+    include_expect, include_name, include_severity
+):
+    custom_check = {"sql": "SELECT 1"}
+    if include_expect:
+        custom_check["expect"] = 1
+    if include_name:
+        custom_check["name"] = "legacy_check"
+    if include_severity:
+        custom_check["severity"] = "warning"
+    document = {
+        "tables": [{"name": "silver.orders"}],
+        "observability": {"custom_checks": [custom_check]},
+    }
+    generated_schema = generate_json_schema()
+    published_schema = _load_committed_schema()
+
+    parser_verdict = _parser_accepts(document)
+    assert _schema_accepts(document, generated_schema) == parser_verdict
+    assert _schema_accepts(document, published_schema) == parser_verdict
+    assert parser_verdict
 
 
 # ---------------------------------------------------------------------------

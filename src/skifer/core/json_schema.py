@@ -395,7 +395,7 @@ def generate_json_schema() -> dict:
                 "oneOf": [
                     {
                         "type": "object",
-                        "required": ["sql", "expect", "severity"],
+                        "required": ["sql"],
                         "additionalProperties": False,
                         "properties": {
                             "sql": {"type": "string", "minLength": 1},

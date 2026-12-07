@@ -520,9 +520,7 @@
         {
           "type": "object",
           "required": [
-            "sql",
-            "expect",
-            "severity"
+            "sql"
           ],
           "additionalProperties": false,
           "properties": {
