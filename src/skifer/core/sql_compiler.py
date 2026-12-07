@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from functools import wraps
 from typing import Any, Callable
 
 from skifer.core.capability_matrix import Refused, Status, capability
@@ -27,6 +28,18 @@ from skifer.core.ir import ParsedColumnSpec, ParsedOp, ParsedSchema, _parse_op
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, resolve_filter_operator
 
 logger = logging.getLogger(__name__)
+
+
+def _authoring_run_boundary(function: Callable) -> Callable:
+    """Apply the run scope lazily to keep language-module imports minimal."""
+    @wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> Any:
+        from skifer.core.authoring_policy import authoring_run_scope
+
+        with authoring_run_scope():
+            return function(*args, **kwargs)
+
+    return scoped
 
 
 class SqlCompilationError(ValueError):
@@ -330,6 +343,7 @@ _SQL_OP_DISPATCH: dict = {
 # Expression compilation
 # ---------------------------------------------------------------------------
 
+@_authoring_run_boundary
 def compile_filter(
     f: Any,
     allow_raw_sql: bool | None = None,
@@ -362,6 +376,7 @@ def compile_filter(
     return handler(c, f)
 
 
+@_authoring_run_boundary
 def compile_op(
     c: str | None,
     op: ParsedOp,
@@ -410,6 +425,7 @@ def compile_op(
     return handler(c, op)
 
 
+@_authoring_run_boundary
 def compile_column_spec(
     spec: ParsedColumnSpec,
     allow_raw_sql: bool | None = None,
@@ -420,6 +436,14 @@ def compile_column_spec(
     from skifer.core.authoring_policy import resolve_allow_raw_sql
 
     allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+    if allow_raw_sql and _warn_legacy:
+        from skifer.core.authoring_policy import check_authoring, warn_legacy_raw_sql
+
+        issues = check_authoring(ParsedSchema(select_final=[spec]))
+        warn_legacy_raw_sql(
+            sum(issue.code == "authoring.raw_sql" for issue in issues),
+            stacklevel=3,
+        )
     c = quote_ident(spec.source) if spec.source else None
 
     if spec.is_conditional:
@@ -733,6 +757,7 @@ def _reject_star_over_renamed_join_keys(parsed: ParsedSchema) -> None:
         )
 
 
+@_authoring_run_boundary
 def compile_select(
     parsed: ParsedSchema,
     resolve_table: Callable[[str], str] | None = None,

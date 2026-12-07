@@ -1747,6 +1747,15 @@ def _normalize_schema(
         )
 
     # Normalize filters in each table
+    for table_index, table in enumerate(schema_dict.get("tables", [])):
+        arguments = table.get("arguments")
+        if isinstance(arguments, dict):
+            for key in arguments:
+                if isinstance(key, str) and key.startswith("_"):
+                    raise ValueError(
+                        f"[tables[{table_index}].arguments] private key '{key}' is not allowed"
+                    )
+
     for table in schema_dict.get("tables", []):
         if "filter" in table:
             filter_val = table["filter"]

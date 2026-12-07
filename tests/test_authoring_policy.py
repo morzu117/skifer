@@ -124,6 +124,110 @@ def test_default_strict_across_public_entries(tmp_path, monkeypatch):
     assert connector.effects == []
 
 
+def test_direct_parse_warns_once_with_distinct_gate_count():
+    from skifer.core.sql_compiler import compile_column_spec
+
+    one_gate = """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+"""
+    with pytest.warns(FutureWarning) as warnings_seen:
+        parse_schema(one_gate, allow_raw_sql=True)
+    assert len(warnings_seen) == 1
+    assert "1 author-SQL gate(s)" in str(warnings_seen[0].message)
+
+    two_gates = """
+tables:
+  - name: source.orders
+    filter: ["amount:sql:amount > 0"]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+"""
+    with pytest.warns(FutureWarning) as warnings_seen:
+        parse_schema(two_gates, allow_raw_sql=True)
+    assert len(warnings_seen) == 1
+    assert "2 author-SQL gate(s)" in str(warnings_seen[0].message)
+
+    spec = ParsedColumnSpec(
+        source="amount",
+        target="doubled",
+        ops=(
+            ParsedOp("expr", ("amount + 1",)),
+            ParsedOp("expr", ("amount * 2",)),
+        ),
+    )
+    with pytest.warns(FutureWarning) as warnings_seen:
+        compile_column_spec(spec, allow_raw_sql=True)
+    assert len(warnings_seen) == 1
+    assert "2 author-SQL gate(s)" in str(warnings_seen[0].message)
+
+
+def test_successive_direct_runs_each_warn_once():
+    raw = """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+"""
+    with pytest.warns(FutureWarning) as warnings_seen:
+        parse_schema(raw, allow_raw_sql=True)
+        parse_schema(raw, allow_raw_sql=True)
+    assert len(warnings_seen) == 2
+    assert all("1 author-SQL gate(s)" in str(item.message) for item in warnings_seen)
+
+
+def test_pipeline_execute_warns_once_for_nested_compile():
+    from skifer.core.pipeline import execute
+
+    raw = """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+"""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", FutureWarning)
+        parsed = parse_to_ir(parse_schema(raw, allow_raw_sql=True))
+
+    class Connector:
+        capabilities = SimpleNamespace(dialect="databricks")
+
+        @staticmethod
+        def resolve_fqn(name):
+            return name
+
+        @staticmethod
+        def execute_sql_with_metadata(sql):
+            return sql
+
+    with pytest.warns(FutureWarning) as warnings_seen:
+        result = execute(parsed, Connector(), allow_raw_sql=True)
+    assert result.startswith("WITH ")
+    assert len(warnings_seen) == 1
+    assert "1 author-SQL gate(s)" in str(warnings_seen[0].message)
+
+
+def test_engine_run_from_yaml_warns_once_across_load_and_compile(tmp_path):
+    from skifer.core.core import SkiferEngine
+    from skifer.core.sql_compiler import compile_select
+
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(
+        "tables: [{name: source.orders}]\n"
+        'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n',
+        encoding="utf-8",
+    )
+
+    def run_from_yaml(yaml_path, target_layer, target_table_name, params, *, run_id):
+        del target_layer, target_table_name, params, run_id
+        schema = load_schema(yaml_path, allow_raw_sql=True)
+        return compile_select(parse_to_ir(schema), allow_raw_sql=True)
+
+    engine = object.__new__(SkiferEngine)
+    engine._patterns = SimpleNamespace(run_from_yaml=run_from_yaml)
+    engine._traced_pipeline_run = lambda run_id, call: call()
+
+    with pytest.warns(FutureWarning) as warnings_seen:
+        engine.run_from_yaml(path, "gold", "orders")
+    assert len(warnings_seen) == 1
+    assert "1 author-SQL gate(s)" in str(warnings_seen[0].message)
+
+
 def test_params_cannot_enable_raw_sql(tmp_path):
     from skifer.core.config import ConfigurationManager
 

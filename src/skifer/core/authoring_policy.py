@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
 from typing import Any
 import warnings
@@ -30,6 +34,50 @@ _REMEDIES = {
 }
 
 
+@dataclass
+class _AuthoringRunState:
+    legacy_warning_emitted: bool = False
+
+
+_AUTHORING_RUN: ContextVar[_AuthoringRunState | None] = ContextVar(
+    "skifer_authoring_run",
+    default=None,
+)
+
+
+@contextmanager
+def authoring_run_scope() -> Iterator[None]:
+    """Share one warning state across nested calls in a public run."""
+    if _AUTHORING_RUN.get() is not None:
+        yield
+        return
+    token = _AUTHORING_RUN.set(_AuthoringRunState())
+    try:
+        yield
+    finally:
+        _AUTHORING_RUN.reset(token)
+
+
+def authoring_run_boundary(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Decorate a public entry so its internal calls share one run scope."""
+    @wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> Any:
+        with authoring_run_scope():
+            return function(*args, **kwargs)
+
+    return scoped
+
+
+def _claim_legacy_warning() -> bool:
+    state = _AUTHORING_RUN.get()
+    if state is None:
+        return True
+    if state.legacy_warning_emitted:
+        return False
+    state.legacy_warning_emitted = True
+    return True
+
+
 def resolve_allow_raw_sql(
     env_config: Mapping | None,
     *,
@@ -51,6 +99,8 @@ def resolve_allow_raw_sql(
 def warn_legacy_raw_sql(gate_count: int, *, stacklevel: int = 2) -> None:
     """Warn once at a public run boundary when legacy author SQL is exercised."""
     if gate_count <= 0:
+        return
+    if not _claim_legacy_warning():
         return
     warnings.warn(
         "authoring.raw_sql — legacy allow_raw_sql waiver used for "

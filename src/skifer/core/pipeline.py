@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from skifer.core.authoring_policy import authoring_run_boundary
 from skifer.core.connector import ExecutionResult
 from skifer.core.ir import ParsedSchema
 from skifer.core.sql_compiler import capability_report, compile_select
@@ -44,6 +45,7 @@ def report(parsed: ParsedSchema, connector: Any):
     return capability_report(parsed, connector.capabilities.dialect)
 
 
+@authoring_run_boundary
 def compile(
     parsed: ParsedSchema,
     connector: Any,
@@ -59,6 +61,7 @@ def compile(
     )
 
 
+@authoring_run_boundary
 def execute(
     parsed: ParsedSchema,
     connector: Any,
@@ -71,6 +74,7 @@ def execute(
     )
 
 
+@authoring_run_boundary
 def publish(
     parsed: ParsedSchema,
     connector: Any,

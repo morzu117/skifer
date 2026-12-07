@@ -869,6 +869,21 @@ tables:
     assert src["options"] == {}
 
 
+def test_loader_arguments_reject_private_keys():
+    with pytest.raises(
+        ValueError,
+        match=r"\[tables\[0\]\.arguments\] private key '_warn_legacy' is not allowed",
+    ):
+        parse_schema("""
+tables:
+  - name: raw_orders
+    source_type: loader
+    function_name: load_rows
+    arguments: {_warn_legacy: false}
+keep_all_columns: true
+""")
+
+
 def test_parse_schema_source_options_null_normalized():
     """When options is explicitly null, it should be normalized to {}."""
     yaml_str = """

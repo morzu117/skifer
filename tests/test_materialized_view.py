@@ -18,6 +18,7 @@ from skifer.core.interpreter import SchemaInterpreter
 from skifer.core.patterns import PipelinePatterns
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
+    SqlCompilationError,
     compile_materialized_view_ddl,
     definition_hash,
     render_mv_schedule,
@@ -243,6 +244,29 @@ class TestDdlCompilation:
 # ==============================================================================
 
 class TestMaterializedViewDispatch:
+    def test_legacy_schedule_requires_environment_opt_in_and_warns_once(self):
+        schema = _mv_schema(schedule="EVERY 6 HOURS")
+        strict_engine = _make_engine(
+            _backend_with_orders(),
+            params={"sql_warehouse_id": "wh-1"},
+        )
+        with pytest.raises(SqlCompilationError, match="Governance"):
+            strict_engine._create_materialized_view(schema, "gold", "fact_orders")
+
+        backend = _backend_with_orders()
+        backend._missing_tables.add("gold.fact_orders")
+        legacy_engine = _make_engine(
+            backend,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
+        with pytest.warns(FutureWarning) as warnings_seen:
+            legacy_engine._create_materialized_view(schema, "gold", "fact_orders")
+
+        assert len(warnings_seen) == 1
+        assert "1 author-SQL gate(s)" in str(warnings_seen[0].message)
+        assert [call[0] for call in backend._mv_calls] == ["create"]
+
     def test_absent_view_is_created(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
@@ -543,7 +567,7 @@ def test_e2e_materialized_view_local(spark):
 materialization:
   type: materialized_view
   comment: "Revenue per country"
-  schedule: {every: 6, unit: hours}
+  schedule: "EVERY 6 HOURS"
 
 tables:
   - name: mv_e2e_src.orders
@@ -560,9 +584,14 @@ aggregate:
     - "total_amount:greater_than:50"
 """
     engine = _make_real_engine(spark)
+    engine.config["environments"]["local"]["allow_raw_sql"] = True
     _cleanup(spark, "mv_e2e", "revenue_by_country")
     try:
-        engine.run_process_to_table(parse_schema(yaml_schema), "mv_e2e", "revenue_by_country")
+        engine.run_process_to_table(
+            parse_schema(yaml_schema, allow_raw_sql=True),
+            "mv_e2e",
+            "revenue_by_country",
+        )
 
         rows = {r["country"]: r for r in spark.table("`mv_e2e`.`revenue_by_country`").collect()}
         assert set(rows) == {"FR"}  # DE totals 30, filtered out by HAVING

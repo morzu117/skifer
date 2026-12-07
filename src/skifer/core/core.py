@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from skifer.core.authoring_policy import authoring_run_boundary
 from skifer.core.rule_analyzer import RuleAnalyzer
 from skifer.core.sandbox import SandboxResolver
 from skifer.core.schema_loader import _find_file_upwards as _find_file_upwards_fn
@@ -987,6 +988,7 @@ class SkiferEngine:
         """Delegates to SchemaInterpreter.get_select_expressions (plan17-2.3)."""
         return self._interpreter.get_select_expressions(field_list, allow_raw_sql=allow_raw_sql)
 
+    @authoring_run_boundary
     def process_schema(self, schema_dict, dataframes_in=None, intermediate_mode="inline"):
         """Delegates to SchemaInterpreter.process_schema (plan17-2.3)."""
         if isinstance(self.tracer, NoOpTracer):
@@ -1001,6 +1003,7 @@ class SkiferEngine:
                     intermediate_mode=intermediate_mode,
                 )
 
+    @authoring_run_boundary
     def run_process_and_split(self, schema_dict, split_values, target_layer, target_base_name, split_column):
         """Delegates to PipelinePatterns.run_process_and_split (plan17-2.4)."""
         return self._patterns.run_process_and_split(
@@ -1031,6 +1034,7 @@ class SkiferEngine:
             with self._trace_span("skifer.pipeline.run", attributes):
                 return business_call()
 
+    @authoring_run_boundary
     def run_process_to_table(
         self,
         schema_dict,
@@ -1056,6 +1060,7 @@ class SkiferEngine:
         )
         return run_id
 
+    @authoring_run_boundary
     def run_from_yaml(
         self,
         yaml_path,
@@ -1078,6 +1083,7 @@ class SkiferEngine:
         )
         return run_id
 
+    @authoring_run_boundary
     def run_union_sources_to_table(self, schema_dict, source_partitions, source_layer, target_layer, target_table_name, source_base_names, source_alias, dedup_after_union=True):
         """Delegates to PipelinePatterns.run_union_sources_to_table (plan17-2.4)."""
         return self._patterns.run_union_sources_to_table(

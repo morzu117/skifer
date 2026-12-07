@@ -820,8 +820,8 @@ aggregate:
             parse_schema(_single_table(body), allow_raw_sql=True)
         )
         monkeypatch.setattr(compiler, "render", unexpected_render)
-        with pytest.raises(SqlCompilationError, match="Governance"):
-            compile_select(parsed, dialect=target)
+        with pytest.raises(SqlCompilationError, match=f"{key}.*raw SQL fragments"):
+            compile_select(parsed, dialect=target, allow_raw_sql=True)
 
     def test_historical_rejections_precede_capability_preflight(self, monkeypatch):
         import skifer.core.sql_compiler as compiler
