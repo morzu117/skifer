@@ -16,11 +16,17 @@ def report(parsed: ParsedSchema, connector: Any):
     return capability_report(parsed, connector.capabilities.dialect)
 
 
-def compile(parsed: ParsedSchema, connector: Any) -> str:
+def compile(
+    parsed: ParsedSchema,
+    connector: Any,
+    *,
+    allow_raw_sql: bool = True,
+) -> str:
     """Compile a pipeline for a connector, resolving every source through it."""
     return compile_select(
         parsed,
         resolve_table=connector.resolve_fqn,
+        allow_raw_sql=allow_raw_sql,
         dialect=connector.capabilities.dialect,
     )
 

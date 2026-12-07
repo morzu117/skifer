@@ -133,6 +133,50 @@ class TestApplyBusinessRules:
 # ---------------------------------------------------------------------------
 
 class TestProcessSchema:
+    def test_runtime_strict_refuses_before_partial_expansion(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        expand_partials = MagicMock()
+        monkeypatch.setattr(interpreter, "_expand_partials", expand_partials)
+        schema = {
+            "partials": [
+                {
+                    "alias": "prepared",
+                    "resolved_path": "/tmp/child.yaml",
+                    "schema": {
+                        "tables": [{"name": "source.orders"}],
+                        "select_final": [
+                            {
+                                "source": "status",
+                                "target": "label",
+                                "ops": [
+                                    {
+                                        "when": "equals:DONE",
+                                        "then": "expr:upper(status)",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                }
+            ],
+            "tables": [{"name": "prepared"}],
+            "keep_all_columns": True,
+        }
+
+        with pytest.raises(AuthoringPolicyError):
+            interpreter.process_schema(schema)
+
+        expand_partials.assert_not_called()
+        assert mock_backend.mock_calls == []
+
     def test_no_tables_raises(self, interpreter):
         with pytest.raises(ValueError, match="No tables loaded"):
             interpreter.process_schema({"tables": []})

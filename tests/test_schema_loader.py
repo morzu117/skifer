@@ -2105,3 +2105,40 @@ business_rules:
   - some_rule
 keep_all_columns: true
 """)
+@pytest.mark.parametrize("value", ["false", 0, "no"])
+def test_allow_raw_sql_must_be_boolean(value, tmp_path):
+    yaml_text = "tables: [{name: source.orders}]\nkeep_all_columns: true\n"
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+
+    with pytest.raises(TypeError, match="boolean"):
+        parse_schema(yaml_text, allow_raw_sql=value)
+    with pytest.raises(TypeError, match="boolean"):
+        load_schema(path, allow_raw_sql=value)
+
+
+def test_allow_raw_sql_none_keeps_current_loader_behavior():
+    schema = parse_schema(
+        """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+""",
+        allow_raw_sql=None,
+    )
+
+    assert schema["select_final"][0][2] == ["expr:amount * 2"]
+
+
+def test_loader_strict_mode_enforces_localized_authoring_policy():
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    with pytest.raises(AuthoringPolicyError) as raised:
+        parse_schema(
+            """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+""",
+            allow_raw_sql=False,
+        )
+
+    assert raised.value.issues[0].path == "select_final[0].ops[0]"

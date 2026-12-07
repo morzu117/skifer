@@ -1,0 +1,495 @@
+"""Shared, Spark-free policy for author-authored executable SQL fragments."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from skifer.core.ir import ParsedColumnSpec, ParsedFilter, ParsedOp, ParsedSchema
+from skifer.core.op_catalog import (
+    COLUMN_OPS,
+    FILTER_OPERATORS,
+    resolve_column_op,
+    resolve_filter_operator,
+)
+from skifer.core.schema_loader import LocalizedIssue
+
+
+_REMEDIES = {
+    "expr": "Use a catalogue operation, or a Column rule on a Spark runtime.",
+    "sql filter": "Use a typed filter operator, e.g. amount:less_than:0.",
+    "custom SQL check": "Use custom_checks[].violations.",
+    "loader filter_expr": "Use the loader's declarative filter.",
+    "free-text schedule": (
+        "Use a structured schedule ({every, unit} or {cron, timezone})."
+    ),
+}
+
+
+class AuthoringPolicyError(ValueError):
+    """Raised when strict authoring rejects one or more localized constructs."""
+
+    def __init__(self, issues: tuple[LocalizedIssue, ...]) -> None:
+        self.issues = issues
+        super().__init__("\n".join(issue.message for issue in issues))
+
+
+def _source_label(source: str | Path | None) -> str:
+    return str(source) if source is not None else "<inline>"
+
+
+def _issue(
+    issues: list[LocalizedIssue],
+    *,
+    source: str | Path | None,
+    path: str,
+    kind: str,
+) -> None:
+    message = (
+        f"authoring.raw_sql — {_source_label(source)}, {path} — {kind} is not allowed "
+        f"in strict mode. {_REMEDIES[kind]}"
+    )
+    issues.append(LocalizedIssue(code="authoring.raw_sql", message=message, path=path))
+
+
+def _raw_filter_operator(operator: Any) -> bool:
+    canonical = resolve_filter_operator(str(operator)) if operator is not None else None
+    spec = FILTER_OPERATORS.get(canonical) if canonical else None
+    return bool(spec and spec.requires_raw_sql)
+
+
+def _filter_operator(item: Any) -> Any:
+    if isinstance(item, ParsedFilter):
+        return item.operator
+    if isinstance(item, str):
+        parts = item.split(":", 2)
+        return parts[1] if len(parts) > 1 else None
+    if not isinstance(item, dict):
+        return None
+    if "operator" in item:
+        return item.get("operator")
+    if len(item) == 1:
+        value = next(iter(item.values()))
+        if isinstance(value, dict) and len(value) == 1:
+            return next(iter(value))
+    return None
+
+
+def _check_filters(
+    values: Any,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    if isinstance(values, dict):
+        values = [{column: value} for column, value in values.items()]
+    for index, item in enumerate(values or []):
+        if _raw_filter_operator(_filter_operator(item)):
+            _issue(
+                issues,
+                source=source,
+                path=f"{path}[{index}]",
+                kind="sql filter",
+            )
+
+
+def _check_filter_groups(
+    groups: Any,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    for group_index, group in enumerate(groups or []):
+        _check_filters(
+            group,
+            path=f"{path}[{group_index}]",
+            source=source,
+            issues=issues,
+        )
+
+
+def _check_condition(
+    condition: Any,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    if isinstance(condition, ParsedOp):
+        if condition.name == "when":
+            raw = ",".join(str(arg) for arg in condition.args)
+            operator = raw.split(":", 1)[0]
+        else:
+            operator = condition.name
+    else:
+        operator = str(condition).split(":", 1)[0]
+    if _raw_filter_operator(operator):
+        _issue(issues, source=source, path=path, kind="sql filter")
+
+
+def _check_op(
+    op: Any,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    if isinstance(op, ParsedOp):
+        name = resolve_column_op(op.name) or op.name
+        if name == "when":
+            _check_condition(op, path=path, source=source, issues=issues)
+            return
+        if name in {"then", "else"}:
+            if op.args:
+                _check_op(
+                    ",".join(str(arg) for arg in op.args),
+                    path=path,
+                    source=source,
+                    issues=issues,
+                )
+            return
+        spec = COLUMN_OPS.get(name)
+        if spec and spec.requires_raw_sql:
+            _issue(issues, source=source, path=path, kind="expr")
+        return
+
+    if not isinstance(op, str):
+        return
+    name, separator, payload = op.partition(":")
+    canonical = resolve_column_op(name.strip()) or name.strip()
+    if canonical == "when":
+        _check_condition(payload, path=path, source=source, issues=issues)
+    elif canonical in {"then", "else"}:
+        if separator:
+            _check_op(payload, path=path, source=source, issues=issues)
+    else:
+        spec = COLUMN_OPS.get(canonical)
+        if spec and spec.requires_raw_sql:
+            _issue(issues, source=source, path=path, kind="expr")
+
+
+def _check_dict_column_spec(
+    spec: Any,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    if isinstance(spec, dict):
+        ops = spec.get("ops", [])
+    elif isinstance(spec, (list, tuple)) and len(spec) > 2:
+        ops = spec[2]
+    else:
+        ops = []
+    if not isinstance(ops, list):
+        ops = [ops]
+    for op_index, op in enumerate(ops):
+        op_path = f"{path}.ops[{op_index}]"
+        if isinstance(op, dict):
+            if "when" in op:
+                _check_condition(
+                    op["when"],
+                    path=f"{op_path}.when",
+                    source=source,
+                    issues=issues,
+                )
+            if "then" in op:
+                _check_op(
+                    op["then"],
+                    path=f"{op_path}.then",
+                    source=source,
+                    issues=issues,
+                )
+            if "else" in op:
+                _check_op(
+                    op["else"],
+                    path=f"{op_path}.else",
+                    source=source,
+                    issues=issues,
+                )
+            for name, value in op.items():
+                if name not in {"when", "then", "else"}:
+                    _check_op(
+                        f"{name}:{value}",
+                        path=op_path,
+                        source=source,
+                        issues=issues,
+                    )
+        else:
+            _check_op(op, path=op_path, source=source, issues=issues)
+
+
+def _check_ir_column_spec(
+    spec: ParsedColumnSpec,
+    *,
+    path: str,
+    source: str | Path | None,
+    issues: list[LocalizedIssue],
+) -> None:
+    for op_index, op in enumerate(spec.ops):
+        _check_op(
+            op,
+            path=f"{path}.ops[{op_index}]",
+            source=source,
+            issues=issues,
+        )
+    for branch_index, branch in enumerate(spec.when_chain):
+        branch_path = f"{path}.ops[{branch_index}]"
+        _check_condition(
+            branch.condition,
+            path=f"{branch_path}.when",
+            source=source,
+            issues=issues,
+        )
+        _check_op(
+            branch.then,
+            path=f"{branch_path}.then",
+            source=source,
+            issues=issues,
+        )
+    if spec.otherwise is not None:
+        _check_op(
+            spec.otherwise,
+            path=f"{path}.ops[{len(spec.when_chain)}].else",
+            source=source,
+            issues=issues,
+        )
+
+
+def _check_dict(
+    schema: dict,
+    *,
+    source: str | Path | None,
+    prefix: str,
+    issues: list[LocalizedIssue],
+) -> None:
+    def located(path: str) -> str:
+        return f"{prefix}{path}"
+
+    for partial_index, partial in enumerate(schema.get("partials", [])):
+        child = partial.get("schema") if isinstance(partial, dict) else None
+        if not isinstance(child, (dict, ParsedSchema)):
+            continue
+        child_source = partial.get("resolved_path") or partial.get("path") or source
+        _check_schema(
+            child,
+            source=child_source,
+            prefix=located(f"partials[{partial_index}]:"),
+            issues=issues,
+        )
+
+    for table_index, table in enumerate(schema.get("tables", [])):
+        table_path = located(f"tables[{table_index}]")
+        _check_filters(
+            table.get("filter", []),
+            path=f"{table_path}.filter",
+            source=source,
+            issues=issues,
+        )
+        _check_filter_groups(
+            table.get("filter_groups", []),
+            path=f"{table_path}.filter_groups",
+            source=source,
+            issues=issues,
+        )
+        for field_index, field in enumerate(table.get("fields", [])):
+            _check_dict_column_spec(
+                field,
+                path=f"{table_path}.fields[{field_index}]",
+                source=source,
+                issues=issues,
+            )
+        arguments = table.get("arguments", {})
+        if isinstance(arguments, dict) and "filter_expr" in arguments:
+            _issue(
+                issues,
+                source=source,
+                path=f"{table_path}.arguments.filter_expr",
+                kind="loader filter_expr",
+            )
+
+    for section in ("add_columns", "select_final"):
+        for index, spec in enumerate(schema.get(section, [])):
+            _check_dict_column_spec(
+                spec,
+                path=located(f"{section}[{index}]"),
+                source=source,
+                issues=issues,
+            )
+
+    _check_filters(
+        schema.get("where", []),
+        path=located("where"),
+        source=source,
+        issues=issues,
+    )
+    _check_filter_groups(
+        schema.get("where_groups", []),
+        path=located("where_groups"),
+        source=source,
+        issues=issues,
+    )
+    aggregate = schema.get("aggregate") or {}
+    _check_filters(
+        aggregate.get("having", []),
+        path=located("aggregate.having"),
+        source=source,
+        issues=issues,
+    )
+
+    observability = schema.get("observability") or {}
+    for check_index, check in enumerate(observability.get("custom_checks", [])):
+        if isinstance(check, dict) and "sql" in check:
+            _issue(
+                issues,
+                source=source,
+                path=located(f"observability.custom_checks[{check_index}].sql"),
+                kind="custom SQL check",
+            )
+
+    materialization = schema.get("materialization")
+    if isinstance(materialization, dict) and isinstance(materialization.get("schedule"), str):
+        _issue(
+            issues,
+            source=source,
+            path=located("materialization.schedule"),
+            kind="free-text schedule",
+        )
+
+
+def _check_ir(
+    schema: ParsedSchema,
+    *,
+    source: str | Path | None,
+    prefix: str,
+    issues: list[LocalizedIssue],
+) -> None:
+    def located(path: str) -> str:
+        return f"{prefix}{path}"
+
+    for partial_index, partial in enumerate(schema.partials):
+        _check_schema(
+            partial.schema,
+            source=partial.resolved_path or source,
+            prefix=located(f"partials[{partial_index}]:"),
+            issues=issues,
+        )
+
+    for table_index, table in enumerate(schema.tables):
+        table_path = located(f"tables[{table_index}]")
+        _check_filters(
+            table.filters,
+            path=f"{table_path}.filter",
+            source=source,
+            issues=issues,
+        )
+        _check_filter_groups(
+            table.filter_groups,
+            path=f"{table_path}.filter_groups",
+            source=source,
+            issues=issues,
+        )
+        for field_index, field in enumerate(table.fields):
+            _check_ir_column_spec(
+                field,
+                path=f"{table_path}.fields[{field_index}]",
+                source=source,
+                issues=issues,
+            )
+        if "filter_expr" in table.loader_args:
+            _issue(
+                issues,
+                source=source,
+                path=f"{table_path}.arguments.filter_expr",
+                kind="loader filter_expr",
+            )
+
+    for section, specs in (
+        ("add_columns", schema.add_columns),
+        ("select_final", schema.select_final),
+    ):
+        for index, spec in enumerate(specs):
+            _check_ir_column_spec(
+                spec,
+                path=located(f"{section}[{index}]"),
+                source=source,
+                issues=issues,
+            )
+
+    _check_filters(schema.where, path=located("where"), source=source, issues=issues)
+    _check_filter_groups(
+        schema.where_groups,
+        path=located("where_groups"),
+        source=source,
+        issues=issues,
+    )
+    if schema.aggregate is not None:
+        _check_filters(
+            schema.aggregate.having,
+            path=located("aggregate.having"),
+            source=source,
+            issues=issues,
+        )
+    if isinstance(schema.materialization, dict) and isinstance(
+        schema.materialization.get("schedule"), str
+    ):
+        _issue(
+            issues,
+            source=source,
+            path=located("materialization.schedule"),
+            kind="free-text schedule",
+        )
+
+    observability = schema.raw.get("observability", {}) if schema.raw else {}
+    for check_index, check in enumerate(observability.get("custom_checks", [])):
+        if isinstance(check, dict) and "sql" in check:
+            _issue(
+                issues,
+                source=source,
+                path=located(f"observability.custom_checks[{check_index}].sql"),
+                kind="custom SQL check",
+            )
+
+
+def _check_schema(
+    schema: dict | ParsedSchema,
+    *,
+    source: str | Path | None,
+    prefix: str,
+    issues: list[LocalizedIssue],
+) -> None:
+    if isinstance(schema, ParsedSchema):
+        _check_ir(schema, source=source, prefix=prefix, issues=issues)
+    elif isinstance(schema, dict):
+        _check_dict(schema, source=source, prefix=prefix, issues=issues)
+    else:
+        raise TypeError("schema must be a normalized dict or ParsedSchema")
+
+
+def check_authoring(
+    schema: dict | ParsedSchema,
+    *,
+    source: str | Path | None = None,
+) -> tuple[LocalizedIssue, ...]:
+    """Return localized strict-authoring violations without raising."""
+    issues: list[LocalizedIssue] = []
+    _check_schema(schema, source=source, prefix="", issues=issues)
+    return tuple(issues)
+
+
+def enforce_authoring(
+    schema: dict | ParsedSchema,
+    *,
+    allow_raw_sql: bool,
+    source: str | Path | None = None,
+) -> None:
+    """Enforce strict authoring when ``allow_raw_sql`` is explicitly false."""
+    if not isinstance(allow_raw_sql, bool):
+        raise TypeError("allow_raw_sql must be a boolean")
+    if allow_raw_sql:
+        return
+    issues = check_authoring(schema, source=source)
+    if issues:
+        raise AuthoringPolicyError(issues)

@@ -1720,7 +1720,14 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
     return schema_dict
 
 
-def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
+def parse_schema(
+    yaml_str,
+    params=None,
+    *,
+    base_dir=None,
+    _seen_paths=None,
+    allow_raw_sql=None,
+):
     """
     Parse a pipeline schema from an inline YAML string.
 
@@ -1730,6 +1737,8 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
         base_dir (str, optional): Directory used to resolve relative ``partials:`` paths.
         _seen_paths (list, optional): Internal — stack of resolved paths for partial
             cycle detection (propagated by ``load_schema``).
+        allow_raw_sql (bool | None): ``False`` enforces strict authoring, ``True``
+            bypasses it, and ``None`` preserves the historical loader behavior.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -1737,6 +1746,9 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
     Raises:
         ValueError: If params are missing or YAML is malformed.
     """
+    if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
+        raise TypeError("allow_raw_sql must be a boolean or None")
+
     try:
         injected = _inject_params(yaml_str, params or {})
     except ValueError:
@@ -1751,7 +1763,17 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
     if not isinstance(schema, dict):
         raise ValueError("Schema must be a YAML mapping (dict) at the top level.")
 
-    return _normalize_schema(schema, params=params, base_dir=base_dir, seen_paths=_seen_paths)
+    normalized = _normalize_schema(
+        schema,
+        params=params,
+        base_dir=base_dir,
+        seen_paths=_seen_paths,
+    )
+    if allow_raw_sql is not None:
+        from skifer.core.authoring_policy import enforce_authoring
+
+        enforce_authoring(normalized, allow_raw_sql=allow_raw_sql)
+    return normalized
 
 
 _LOCALIZED_LINE_RE = re.compile(r"^\s*\[([^]]+)]\s*(.*)$")
@@ -1878,7 +1900,7 @@ def parse_schema_localized(
     return normalized, []
 
 
-def load_schema(path, params=None, *, _seen_paths=None):
+def load_schema(path, params=None, *, _seen_paths=None, allow_raw_sql=None):
     """
     Load a pipeline schema from a YAML file.
 
@@ -1890,6 +1912,8 @@ def load_schema(path, params=None, *, _seen_paths=None):
         params (dict, optional): Template parameters to inject ({{ key }} placeholders).
         _seen_paths (list, optional): Internal — stack of already-resolved schema paths,
             used to detect cyclic ``partials:`` references. Fail-fast on a repeat.
+        allow_raw_sql (bool | None): ``False`` enforces strict authoring, ``True``
+            bypasses it, and ``None`` preserves the historical loader behavior.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -1899,6 +1923,9 @@ def load_schema(path, params=None, *, _seen_paths=None):
         ValueError: If params are missing, YAML is malformed, the file is invalid,
             or a cyclic partial reference is detected.
     """
+    if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
+        raise TypeError("allow_raw_sql must be a boolean or None")
+
     # Try direct path first
     if os.path.isabs(path) and os.path.exists(path):
         resolved_path = path
@@ -1936,9 +1963,18 @@ def load_schema(path, params=None, *, _seen_paths=None):
     except OSError as e:
         raise ValueError(f"Cannot read schema file '{resolved_path}': {e}")
 
-    return parse_schema(
+    normalized = parse_schema(
         yaml_str,
         params,
         base_dir=os.path.dirname(resolved_path),
         _seen_paths=seen_paths + [resolved_path],
     )
+    if allow_raw_sql is not None:
+        from skifer.core.authoring_policy import enforce_authoring
+
+        enforce_authoring(
+            normalized,
+            allow_raw_sql=allow_raw_sql,
+            source=resolved_path,
+        )
+    return normalized

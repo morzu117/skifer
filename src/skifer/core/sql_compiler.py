@@ -719,6 +719,27 @@ def compile_select(
         SqlCompilationError: when the schema uses a construct with no faithful
                              SQL equivalent (Python rules, loaders, file sources…).
     """
+    if allow_raw_sql is False:
+        from skifer.core.authoring_policy import AuthoringPolicyError, enforce_authoring
+
+        try:
+            enforce_authoring(parsed, allow_raw_sql=False)
+        except AuthoringPolicyError as exc:
+            first = exc.issues[0].message
+            if "sql filter is not allowed" in first:
+                message = (
+                    "[Governance] sql: filter operator is disabled in the current environment "
+                    "(allow_raw_sql: false)."
+                )
+            elif "expr is not allowed" in first:
+                message = (
+                    "[Governance] expr: operation is disabled in the current environment "
+                    "(allow_raw_sql: false)."
+                )
+            else:
+                message = f"[Governance] {first}"
+            raise SqlCompilationError(message) from exc
+
     _reject_uncompilable(parsed)
     report = capability_report(parsed, dialect)
     refused = [

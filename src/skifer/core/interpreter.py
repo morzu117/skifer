@@ -380,6 +380,25 @@ class SchemaInterpreter:
         Raises:
             ValueError: If no tables can be loaded.
         """
+        env_config = self._context.env_config()
+        if "allow_raw_sql" in env_config:
+            from skifer.core.authoring_policy import AuthoringPolicyError, enforce_authoring
+
+            try:
+                enforce_authoring(
+                    schema_dict,
+                    allow_raw_sql=env_config["allow_raw_sql"],
+                )
+            except AuthoringPolicyError as exc:
+                compatibility = []
+                if any("sql filter is not allowed" in issue.message for issue in exc.issues):
+                    compatibility.append("sql: filter operator is disabled")
+                if any("expr is not allowed" in issue.message for issue in exc.issues):
+                    compatibility.append("expr: operation is disabled")
+                if compatibility:
+                    exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
+                raise
+
         logger.info("Processing schema logic...")
         b = self._backend
         ctx = self._context
@@ -392,7 +411,7 @@ class SchemaInterpreter:
         # 0. PARTIALS — execute nested sub-transformations, expose them under their alias.
         self._expand_partials(schema_dict, intermediate_mode, dfs)
 
-        allow_raw_sql = ctx.env_config().get("allow_raw_sql", True)
+        allow_raw_sql = env_config.get("allow_raw_sql", True)
 
         # 1. LOADERS & SOURCES
         for t in schema_dict.get("tables", []):

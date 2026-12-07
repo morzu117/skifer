@@ -171,9 +171,10 @@ include_external_packages = true
 exclude_type_checking_imports = true
 
 [[tool.importlinter.contracts]]
-name = "Language core (12 modules) stays free of the governed layer, the engine and Spark"
+name = "Language core (13 modules) stays free of the governed layer, the engine and Spark"
 type = "forbidden"
 source_modules = [
+    "skifer.core.authoring_policy",
     "skifer.core.op_catalog",
     "skifer.core.constants",
     "skifer.core.ir",

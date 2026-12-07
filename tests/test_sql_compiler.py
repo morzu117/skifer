@@ -7,6 +7,8 @@ Part 3: PARITY — the compiled SQL and the DataFrame path must return the same
         rows for the same schema, on a real local Spark session. This is the
         primary mitigation for semantic drift between the two execution paths.
 """
+from unittest.mock import MagicMock
+
 import pytest
 
 from skifer.core.context import ExecutionContext
@@ -14,6 +16,7 @@ from skifer.core.core import SkiferEngine
 from skifer.core.interpreter import SchemaInterpreter
 from skifer.core.ir import parse_to_ir
 from skifer.core.patterns import PipelinePatterns
+from skifer.core.pipeline import compile as compile_pipeline
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
     SqlCompilationError,
@@ -88,6 +91,30 @@ class TestTableCompilation:
 keep_all_columns: true
 """))
         assert "WHERE `status` = 'DONE' AND `amount` > '100'" in sql
+
+    def test_strict_policy_error_is_compiler_cause(self):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        parsed = parse_to_ir(parse_schema(_single_table(
+            'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
+        )))
+
+        with pytest.raises(SqlCompilationError, match="Governance") as raised:
+            compile_select(parsed, allow_raw_sql=False)
+
+        assert isinstance(raised.value.__cause__, AuthoringPolicyError)
+        assert raised.value.__cause__.issues[0].path == "select_final[0].ops[0]"
+
+    def test_connector_pipeline_compile_inherits_strict_policy(self):
+        connector = MagicMock()
+        connector.resolve_fqn.side_effect = lambda name: name
+        connector.capabilities.dialect = "databricks"
+        parsed = parse_to_ir(parse_schema(_single_table(
+            'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
+        )))
+
+        with pytest.raises(SqlCompilationError, match="Governance"):
+            compile_pipeline(parsed, connector, allow_raw_sql=False)
 
     def test_drop_nulls_in_becomes_is_not_null(self):
         sql = _compile(_single_table("""    quality_checks:

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- **Plan 50.2 (part A) — shared authoring policy (`skifer.core.authoring_policy`) with
+  localized `authoring.raw_sql` issues; opt-in through `allow_raw_sql=` on the loader,
+  compiler, and runtime, with the default unchanged.**
 - **Plan 50.0 (part B) — authoring campaign runner, frozen condition template, and evaluation
   protocol.** Installed-wheel preparation, no-effect dry runs, isolated agent trials, archives,
   and threshold reports make condition A reproducible (aucune campagne jouée).
