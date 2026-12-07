@@ -303,7 +303,7 @@ def test_measurement_script_separates_intentionally_invalid_cases(tmp_path):
     ],
 )
 def test_redev_probe_verdicts(rule, expected):
-    fixture = Path("tests/fixtures/rule_policy_50_4a_probe_rules.py")
+    fixture = Path("tests/fixtures/rule_policy_invalid_probe_rules.py")
     verdicts = {
         verdict.rule: verdict
         for verdict in analyze_rule_file(fixture, project_root=Path.cwd())

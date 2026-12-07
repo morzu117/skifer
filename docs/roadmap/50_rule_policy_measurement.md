@@ -51,20 +51,20 @@ d'enregistrement supplémentaires.
 | Corpus | Dénominateur | Règles décorées | Règles par appel | Loaders décorés / par appel | Fermetures résolues | Sans source | Légitimes C / SQL / U | Invalides C / SQL / U |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `examples/` | 8 | 6 | 1 | 1 / 0 | 0 | 1 | 6 / 0 / 1 | 1 / 0 / 0 |
-| `tests/` | 58 | 47 | 8 | 3 / 0 | 1 | 2 | 36 / 9 / 1 | 4 / 3 / 5 |
+| `tests/` | 58 | 47 | 8 | 3 / 0 | 1 | 2 | 35 / 0 / 1 | 5 / 12 / 5 |
 | `demo_sts/rules` | 15 | 14 | 0 | 1 / 0 | 0 | 0 | 14 / 0 / 0 | 1 / 0 / 0 |
-| **Total** | **81** | **67** | **9** | **5 / 0** | **1** | **3** | **56 / 9 / 2** | **6 / 3 / 5** |
+| **Total** | **81** | **67** | **9** | **5 / 0** | **1** | **3** | **55 / 0 / 2** | **7 / 12 / 5** |
 
 `C` signifie `compliant`, `SQL` signifie `rule.raw_sql` et `U` signifie
 `rule.unverifiable`.
 
-Re-mesure après durcissement de l'analyseur : `examples/` et `demo_sts/rules` sont
-inchangés ; dans `tests/`, le dénominateur passe de 45 à 58 avec la copie des dix sondes et
-trois fixtures littérales supplémentaires, et les verdicts légitimes passent de `34 / 0 / 0`
-à `36 / 9 / 1` tandis que les cas invalides passent de `4 / 2 / 5` à `4 / 3 / 5`. Les neuf
-nouveaux verdicts SQL légitimes ferment les chemins `getattr` littéral, référence à `expr`,
-constante texte et méthode en milieu de chaîne ; le nouveau cas invérifiable est le sondage
-explicite de `getattr` dynamique.
+Re-mesure après classement des dix sondes adversariales par la règle de séparation existante :
+`examples/` et `demo_sts/rules` sont inchangés. Dans `tests/`, le dénominateur reste à 58 ;
+avant le renommage, les verdicts légitimes étaient `36 / 9 / 1` et les cas invalides
+`4 / 3 / 5`, contre respectivement `35 / 0 / 1` et `5 / 12 / 5` après le renommage. Les neuf
+sondes SQL sont désormais volontairement invalides. La sonde `clean`, conforme, passe elle
+aussi dans les invalides conformes, comme l'exemple mécanique déjà documenté. Les règles
+légitimes de `tests/` ne comprennent donc plus ces sondes.
 
 ### Motifs agrégés
 
@@ -73,14 +73,12 @@ explicite de `getattr` dynamique.
 | Légitime, examples | `compliant` | corps inspectable | 6 |
 | Légitime, examples | `rule.unverifiable` | source non inspectable pour le callable enregistré | 1 |
 | Invalide, examples | `compliant` | corps inspectable | 1 |
-| Légitime, tests | `compliant` | corps inspectable | 35 |
+| Légitime, tests | `compliant` | corps inspectable | 34 |
 | Légitime, tests | `compliant` | fermeture produite et inspectable | 1 |
-| Invalide, tests | `compliant` | corps inspectable | 4 |
-| Légitime, tests | `rule.raw_sql` | référence à l'appelable SQL `expr` | 5 |
-| Légitime, tests | `rule.raw_sql` | référence à un appelable `selectExpr` ou `sql` | 2 |
-| Invalide, tests | `rule.raw_sql` | prédicat texte passé à `filter` ou `where` | 2 |
-| Légitime, tests | `rule.raw_sql` | prédicat texte passé à `filter` ou `where` | 2 |
-| Invalide, tests | `rule.raw_sql` | référence à l'appelable SQL `expr` | 1 |
+| Invalide, tests | `compliant` | corps inspectable | 5 |
+| Invalide, tests | `rule.raw_sql` | référence à l'appelable SQL `expr` | 6 |
+| Invalide, tests | `rule.raw_sql` | référence à un appelable `selectExpr` ou `sql` | 2 |
+| Invalide, tests | `rule.raw_sql` | prédicat texte passé à `filter` ou `where` | 4 |
 | Invalide, tests | `rule.unverifiable` | source non inspectable pour le callable enregistré | 2 |
 | Invalide, tests | `rule.unverifiable` | appel tiers sans source inspectable | 2 |
 | Invalide, tests | `rule.unverifiable` | cycle en suivant une chaîne de helpers du projet | 1 |
