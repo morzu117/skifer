@@ -6,6 +6,7 @@ from skifer.core.connector import ConnectorCapabilities, ExecutionResult
 from skifer.core.ir import parse_to_ir
 from skifer.core.pipeline import PublicationRefused, compile, execute, publish, report
 from skifer.core.schema_loader import parse_schema
+from skifer.core.sql_compiler import SqlCompilationError
 
 
 PIPELINE_YAML = """
@@ -49,6 +50,14 @@ tables:
     alias: ord
 select_final:
   - [amount, amount, [cast:double]]
+"""
+
+RAW_EXPR_PIPELINE_YAML = """
+tables:
+  - name: orders
+    alias: ord
+select_final:
+  - [amount, amount_plus_one, ["expr:amount + 1"]]
 """
 
 DELTA_SINK_YAML = PIPELINE_YAML + """
@@ -235,5 +244,21 @@ def test_publish_refuses_a_non_mapping_sink_before_calling_connector():
 
     with pytest.raises(PublicationRefused, match="'sink' to be a mapping or null"):
         publish(parsed, connector, "analytics.orders", "overwrite")
+
+    assert connector.calls == []
+
+
+def test_raw_sql_waiver_does_not_grant_duckdb_expr_capability():
+    connector = MemoryConnector()
+
+    with pytest.warns(FutureWarning, match="legacy allow_raw_sql waiver"):
+        with pytest.raises(SqlCompilationError, match="'op:expr'"):
+            publish(
+                _parsed(RAW_EXPR_PIPELINE_YAML, allow_raw_sql=True),
+                connector,
+                "analytics.orders",
+                "overwrite",
+                allow_raw_sql=True,
+            )
 
     assert connector.calls == []

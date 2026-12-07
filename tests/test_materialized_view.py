@@ -18,7 +18,6 @@ from skifer.core.interpreter import SchemaInterpreter
 from skifer.core.patterns import PipelinePatterns
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
-    SqlCompilationError,
     compile_materialized_view_ddl,
     definition_hash,
     render_mv_schedule,
@@ -245,12 +244,14 @@ class TestDdlCompilation:
 
 class TestMaterializedViewDispatch:
     def test_legacy_schedule_requires_environment_opt_in_and_warns_once(self):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
         schema = _mv_schema(schedule="EVERY 6 HOURS")
         strict_engine = _make_engine(
             _backend_with_orders(),
             params={"sql_warehouse_id": "wh-1"},
         )
-        with pytest.raises(SqlCompilationError, match="Governance"):
+        with pytest.raises(AuthoringPolicyError, match="free-text schedule"):
             strict_engine._create_materialized_view(schema, "gold", "fact_orders")
 
         backend = _backend_with_orders()
@@ -354,15 +355,14 @@ class TestMaterializedViewDispatch:
         assert b._materialized_views["gold.fact_orders"].startswith("CREATE OR REPLACE")
 
     def test_uncompilable_schema_raises(self):
-        """business_rules reach the compiler only via hand-built dicts — still refused."""
-        from skifer.core.sql_compiler import SqlCompilationError
+        """A hand-built MV with an unavailable selected rule is refused before DDL."""
 
         b = _backend_with_orders()
         engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
         schema = _mv_schema()
         schema["business_rules"] = ["flag_high_value"]
 
-        with pytest.raises(SqlCompilationError):
+        with pytest.raises(ValueError, match="Business Rule 'flag_high_value' not found"):
             engine._create_materialized_view(schema, "gold", "fact_orders")
         assert b._mv_calls == []
 

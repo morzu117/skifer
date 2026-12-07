@@ -1,0 +1,61 @@
+# Strict authoring and migration
+
+Skifer is strict by default. When `allow_raw_sql` is absent or `false`, author-authored
+executable SQL is rejected before the engine creates a namespace, resolves or clones a sandbox
+table, reads a source, stages certified data, writes a table, or issues DDL. This applies to every
+engine entry, including split and union patterns, materialized and streaming tables, preloaded
+DataFrames, selected Python rules and loaders, and direct monitor calls.
+
+## Diagnose and inventory
+
+A refusal identifies the policy code, file, grammar path, reason, and migration. For example:
+
+```text
+authoring.raw_sql — schemas/silver/orders.yaml, select_final[1].ops[0] — expr is not allowed in strict mode. Use a catalogue operation, or a Column rule on a Spark runtime.
+```
+
+Inventory a project before changing it:
+
+```bash
+skifer lint
+skifer lint --json
+```
+
+`skifer lint [ROOT]` does not import project code, start Spark, or connect to a platform. Exit code
+`0` means the inventory is clean, `1` reports findings, and `2` means the invocation or project
+configuration could not be used.
+
+## Migrate each author-SQL gate
+
+| Legacy gate | Strict migration |
+|---|---|
+| `expr:` in `select_final`, `fields`, or an operation branch | Use the equivalent operation from the closed catalogue. If the transformation genuinely needs Spark, use a statically verifiable Python rule that returns `Column` expressions. |
+| Filter operator `sql` | Use a typed filter operator such as `equals`, `less_than`, `between`, `in`, or `is_null`. The same rule applies to `filter_groups`, post-join `where`, and `having`. |
+| `observability.custom_checks[].sql` | Declare the violating rows with `violations` and an inclusive `max_violations`. Review the migration manually: an old `expect: 3` means exact scalar equality and must never be converted automatically to `max_violations: 3`. |
+| `filter_expr` passed to `load_generic_explode_union` | Use the loader's declarative `filter` argument. It uses the normal filter grammar and still runs before array explosion. |
+| Free-text materialized-view `schedule` | Use `{every: 6, unit: hours}` or `{cron: "0 0 6 * * ?", timezone: Europe/Paris}`. |
+
+Filter value types are significant. For a text column, compact
+`"v:less_than:10"` compares with the text value `'10'`, while
+`{column: v, operator: less_than, value: 10}` carries a YAML number. Skifer does not rewrite one
+form into the other. See [Data observability](observability.md#configurable-checks-via-observability-section) for the measured
+example and choose the form deliberately.
+
+## Temporary operator waiver
+
+The migration escape hatch is the boolean `allow_raw_sql: true` at the root of the active
+operator-controlled environment in `config.yaml`:
+
+```yaml
+environments:
+  dev:
+    allow_raw_sql: true
+```
+
+The key must be a boolean. Pipeline YAML, `params`, widgets, and API requests cannot grant the
+waiver. Every affected run emits one `FutureWarning` with the number of author-SQL gates it used.
+Pure functions expose their own explicit `allow_raw_sql=True` keyword where documented.
+
+The waiver restores only legacy authoring syntax. It never grants a target capability: for
+example, DuckDB still refuses a pipeline requiring `'op:expr'` before resolving a source or
+publishing a table.

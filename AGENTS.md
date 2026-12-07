@@ -399,6 +399,14 @@ def flag_high_value(df):
 ```
 Rules must be imported before calling any `engine.run_*` method.
 
+### Strict authoring governance
+Authoring is strict by default: absent or boolean `allow_raw_sql: false` rejects `expr:`, the
+`sql` filter operator, legacy custom SQL checks, loader `filter_expr`, and free-text MV schedules
+before any namespace, sandbox clone, read, staging write, table write, or DDL. Only boolean
+`allow_raw_sql: true` on the operator-controlled environment restores legacy syntax, with one
+warning per affected run; it grants no connector capability. Inventory with `skifer lint [--json]`
+and follow `docs/strict_authoring.md`.
+
 ### SemanticEngine: catalog-first, lazy loading
 Only `semantic_catalog.yaml` loads at startup. Individual model YAMLs load on-demand and cache. **Never pre-load all models.**
 

@@ -187,8 +187,10 @@ meaning into the other.
 
 Connector publication cannot evaluate `observability` checks, so it refuses before
 compilation or writing and names every unapplied check. `SkiferEngine` keeps its
-historical non-strict default: on a non-certified batch path without a monitor it
-names the checks in one warning before writing and continues unchanged. Pass
+strict default: a legacy custom SQL check is refused before processing unless the
+operator's environment explicitly sets boolean `allow_raw_sql: true`. On a non-certified
+batch path without a monitor, supported declarative checks are named in one warning before
+writing and processing continues. Pass
 `monitor=DataMonitor(...)` to `SkiferEngine` to evaluate them. Certified publication
 already requires a monitor and evaluates the checks on staging before promotion.
 

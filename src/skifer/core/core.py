@@ -730,6 +730,7 @@ class SkiferEngine:
             handle.write(ddl + "\n")
         return path
 
+    @authoring_run_boundary
     def _create_materialized_view(
         self, schema_dict: dict, actual_schema: str, target_table_name: str
     ) -> bool:
@@ -747,6 +748,7 @@ class SkiferEngine:
             nothing to check.
         """
         from skifer.core.constants import MV_DEFINITION_HASH_PROPERTY
+        from skifer.core.interpreter import authoring_preflight
         from skifer.core.ir import parse_to_ir
         from skifer.core.sql_compiler import (
             compile_materialized_view_ddl,
@@ -754,6 +756,7 @@ class SkiferEngine:
             definition_hash,
         )
 
+        authoring_preflight(schema_dict, context=self._context)
         materialization = schema_dict.get("materialization") or {}
         # Fail-fast BEFORE compiling: a job without a warehouse must not do work
         # it cannot finish.

@@ -269,10 +269,11 @@ tables:
 ```
 
 The mapping form (`filter: {region: {equals: EMEA}}`) is equivalent. `filter`
-and the legacy SQL `filter_expr` are mutually exclusive. `filter_expr` remains
-accepted while raw SQL is allowed until Plan 50.7; strict authoring points to
-the declarative `filter` replacement. A declarative `sql` operator is still raw
-SQL and remains subject to `allow_raw_sql`.
+and the legacy SQL `filter_expr` are mutually exclusive. Authoring is strict by
+default, so `filter_expr` and a declarative `sql` operator are refused before the
+loader reads anything. The operator may temporarily set boolean
+`allow_raw_sql: true` on the active environment; migrate to the declarative
+`filter` replacement as described in [Strict authoring and migration](strict_authoring.md).
 
 ---
 

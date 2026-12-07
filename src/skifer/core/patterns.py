@@ -103,7 +103,10 @@ class PipelinePatterns:
         intermediate_mode: str = "inline",
         run_id: str | None = None,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         uses_jdbc_sink = bool(sink_config and sink_config.get("type") in ("postgres", "jdbc"))
         actual_schema = e.get_target_schema(target_layer)
@@ -289,7 +292,10 @@ class PipelinePatterns:
         target_base_name: str,
         split_column: str,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         if sink_config and sink_config.get("type") in ("postgres", "jdbc"):
             raise NotImplementedError(
@@ -365,7 +371,10 @@ class PipelinePatterns:
         source_alias: str,
         dedup_after_union: bool = True,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         if sink_config and sink_config.get("type") in ("postgres", "jdbc"):
             raise NotImplementedError(

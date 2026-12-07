@@ -31,6 +31,106 @@ logger = logging.getLogger(__name__)
 _LEFT_ONLY_JOIN_TYPES = {"left_anti", "left_semi"}
 
 
+def authoring_preflight(
+    schema_dict: dict,
+    *,
+    context: "ExecutionContext",
+    allow_raw_sql: bool | None = None,
+) -> None:
+    """Reject authoring-policy violations before any runtime effect."""
+    from pathlib import Path
+
+    from skifer.core.authoring_policy import (
+        AuthoringPolicyError,
+        enforce_authoring,
+        resolve_allow_raw_sql,
+    )
+    from skifer.core.rule_policy import verdict_for_callable
+    from skifer.core.schema_loader import LocalizedIssue
+
+    resolved_allow_raw_sql = resolve_allow_raw_sql(
+        context.env_config() if allow_raw_sql is None else None,
+        explicit=allow_raw_sql,
+    )
+    try:
+        enforce_authoring(
+            schema_dict,
+            allow_raw_sql=resolved_allow_raw_sql,
+        )
+    except AuthoringPolicyError as exc:
+        compatibility = []
+        if any("sql filter is not allowed" in issue.message for issue in exc.issues):
+            compatibility.append("sql: filter operator is disabled")
+        if any("expr is not allowed" in issue.message for issue in exc.issues):
+            compatibility.append("expr: operation is disabled")
+        if compatibility:
+            exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
+        raise
+
+    if resolved_allow_raw_sql:
+        return
+
+    issues = []
+    config_path = getattr(context, "config_path", None)
+    project_root = Path(config_path).parent if config_path else None
+
+    def check_selected_callables(document: dict, prefix: str = "") -> None:
+        for index, rule_name in enumerate(document.get("business_rules", [])):
+            rule = RuleRegistry.get_rule(rule_name)
+            verdict = verdict_for_callable(
+                rule.func,
+                rule_name=rule_name,
+                project_root=project_root,
+            )
+            if verdict.verdict != "compliant":
+                issues.append(
+                    LocalizedIssue(
+                        code=verdict.verdict,
+                        path=f"{prefix}business_rules[{index}]",
+                        message=(
+                            f"Selected rule '{rule_name}' at "
+                            f"{verdict.file}:{verdict.line}: {verdict.cause}. "
+                            "Rewrite the rule with Column operations, or run it in an "
+                            "environment with allow_raw_sql: true."
+                        ),
+                    )
+                )
+
+        for index, table in enumerate(document.get("tables", [])):
+            if table.get("source_type") != "loader":
+                continue
+            loader_name = table["function_name"]
+            loader = RuleRegistry.get_loader(loader_name)
+            verdict = verdict_for_callable(
+                loader,
+                rule_name=loader_name,
+                project_root=project_root,
+            )
+            if verdict.verdict != "compliant":
+                issues.append(
+                    LocalizedIssue(
+                        code=verdict.verdict,
+                        path=f"{prefix}tables[{index}].function_name",
+                        message=(
+                            f"Selected loader '{loader_name}' at "
+                            f"{verdict.file}:{verdict.line}: {verdict.cause}. "
+                            "Rewrite the rule with Column operations, or run it in an "
+                            "environment with allow_raw_sql: true."
+                        ),
+                    )
+                )
+
+        for index, partial in enumerate(document.get("partials", [])):
+            check_selected_callables(
+                partial["schema"],
+                prefix=f"{prefix}partials[{index}]:",
+            )
+
+    check_selected_callables(schema_dict)
+    if issues:
+        raise AuthoringPolicyError(tuple(issues))
+
+
 class SchemaInterpreter:
     """
     Translates a normalized schema dict into DataFrame operations.
@@ -427,92 +527,10 @@ class SchemaInterpreter:
         Raises:
             ValueError: If no tables can be loaded.
         """
-        env_config = self._context.env_config()
-        from skifer.core.authoring_policy import (
-            AuthoringPolicyError,
-            enforce_authoring,
-            resolve_allow_raw_sql,
-        )
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
 
-        allow_raw_sql = resolve_allow_raw_sql(env_config)
-        try:
-            enforce_authoring(schema_dict, allow_raw_sql=allow_raw_sql)
-        except AuthoringPolicyError as exc:
-            compatibility = []
-            if any("sql filter is not allowed" in issue.message for issue in exc.issues):
-                compatibility.append("sql: filter operator is disabled")
-            if any("expr is not allowed" in issue.message for issue in exc.issues):
-                compatibility.append("expr: operation is disabled")
-            if compatibility:
-                exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
-            raise
-
-        if not allow_raw_sql:
-            from pathlib import Path
-
-            from skifer.core.authoring_policy import AuthoringPolicyError
-            from skifer.core.rule_policy import verdict_for_callable
-            from skifer.core.schema_loader import LocalizedIssue
-
-            issues = []
-            config_path = getattr(self._context, "config_path", None)
-            project_root = Path(config_path).parent if config_path else None
-
-            def check_selected_callables(document: dict, prefix: str = "") -> None:
-                for index, rule_name in enumerate(document.get("business_rules", [])):
-                    rule = RuleRegistry.get_rule(rule_name)
-                    verdict = verdict_for_callable(
-                        rule.func,
-                        rule_name=rule_name,
-                        project_root=project_root,
-                    )
-                    if verdict.verdict != "compliant":
-                        issues.append(
-                            LocalizedIssue(
-                                code=verdict.verdict,
-                                path=f"{prefix}business_rules[{index}]",
-                                message=(
-                                    f"Selected rule '{rule_name}' at "
-                                    f"{verdict.file}:{verdict.line}: {verdict.cause}. "
-                                    "Rewrite the rule with Column operations, or run it in an "
-                                    "environment with allow_raw_sql: true."
-                                ),
-                            )
-                        )
-
-                for index, table in enumerate(document.get("tables", [])):
-                    if table.get("source_type") != "loader":
-                        continue
-                    loader_name = table["function_name"]
-                    loader = RuleRegistry.get_loader(loader_name)
-                    verdict = verdict_for_callable(
-                        loader,
-                        rule_name=loader_name,
-                        project_root=project_root,
-                    )
-                    if verdict.verdict != "compliant":
-                        issues.append(
-                            LocalizedIssue(
-                                code=verdict.verdict,
-                                path=f"{prefix}tables[{index}].function_name",
-                                message=(
-                                    f"Selected loader '{loader_name}' at "
-                                    f"{verdict.file}:{verdict.line}: {verdict.cause}. "
-                                    "Rewrite the rule with Column operations, or run it in an "
-                                    "environment with allow_raw_sql: true."
-                                ),
-                            )
-                        )
-
-                for index, partial in enumerate(document.get("partials", [])):
-                    check_selected_callables(
-                        partial["schema"],
-                        prefix=f"{prefix}partials[{index}]:",
-                    )
-
-            check_selected_callables(schema_dict)
-            if issues:
-                raise AuthoringPolicyError(tuple(issues))
+        authoring_preflight(schema_dict, context=self._context)
+        allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
 
         logger.info("Processing schema logic...")
         b = self._backend

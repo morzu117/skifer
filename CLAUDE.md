@@ -844,7 +844,12 @@ RuleRegistry.list_loaders()  # list registered loaders
 - `engine.explain_rules(schema_dict)` prints a static redundancy report (OVERWRITE, SHARED_READ, DUPLICATE_EXPR, PHOTON_BREAKING, COMPLEXITY_HIGH) without executing anything.
 
 ### Governance
-`allow_raw_sql: false` on an environment in `config.yaml` disables `expr:` operations and the `sql` filter operator in that environment.
+Authoring is strict by default: absent or boolean `allow_raw_sql: false` rejects `expr:`, the
+`sql` filter operator, legacy custom SQL checks, loader `filter_expr`, and free-text MV schedules
+before any namespace, sandbox clone, read, staging write, table write, or DDL. Only boolean
+`allow_raw_sql: true` on the operator-controlled environment restores legacy syntax, with one
+warning per affected run; it grants no connector capability. Inventory with `skifer lint [--json]`
+and follow `docs/strict_authoring.md`.
 
 ### QueryResolver (agentic layer)
 Builds SQL **only from names defined in semantic YAML models** — never raw SQL. Unknown names raise `SemanticQueryError` with Levenshtein suggestions.
