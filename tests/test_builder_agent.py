@@ -153,6 +153,55 @@ def test_ask_success(tmp_path):
     assert os.path.exists(result.output_path)
 
 
+def test_builder_checks_policy_before_save(tmp_path):
+    raw_cases = (
+        (
+            {
+                **_SIMPLE_ETL,
+                "select_final": [
+                    {
+                        "source": "amount",
+                        "target": "doubled",
+                        "ops": ["expr:amount * 2"],
+                    }
+                ],
+            },
+            "select_final[0].ops[0]",
+        ),
+        (
+            {
+                **_SIMPLE_ETL,
+                "tables": [
+                    {
+                        "fqn": "silver.orders",
+                        "alias": "ord",
+                        "filters": ["region:sql:region = 'EMEA'"],
+                    }
+                ],
+            },
+            "tables[0].filter[0]",
+        ),
+    )
+    for index, (etl, location) in enumerate(raw_cases):
+        output_dir = tmp_path / f"refused-{index}"
+        result = _make_agent(exists=True, llm=_make_llm_response(etl)).ask(
+            "Crée un pipeline", output_dir=str(output_dir)
+        )
+        assert result.success is False
+        assert result.error is not None
+        assert "authoring.raw_sql" in result.error
+        assert location in result.error
+        assert not output_dir.exists()
+
+    clean_dir = tmp_path / "clean"
+    clean = _make_agent(exists=True, llm=_make_llm_response(_SIMPLE_ETL)).ask(
+        "Crée un pipeline", output_dir=str(clean_dir)
+    )
+    assert clean.success is True
+    assert clean.output_path == str(clean_dir / "pipeline.yaml")
+    assert (clean_dir / "pipeline.yaml").read_text(encoding="utf-8") == clean.yaml_content
+
+
 def test_ask_no_llm_raises():
     agent = _make_agent()
     with pytest.raises(ValueError, match="LLM provider"):

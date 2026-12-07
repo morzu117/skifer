@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
+
 ### Fixed
 - Plan 50.3 (part B re-dev 1) — legacy observability custom checks require only `sql` in the published JSON Schema, matching `parse_schema`.
 - **Plan 50.3 (part A re-dev 1) — legacy `custom_checks[].sql` entries remain

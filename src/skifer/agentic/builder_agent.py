@@ -597,7 +597,7 @@ class BuilderAgent:
     def _save_yaml(self, yaml_content: str, output_path: str) -> str:
         """Validate via parse_schema() then write to output_path."""
         from skifer.core.schema_loader import parse_schema
-        parse_schema(yaml_content)  # raises ValueError if schema is invalid
+        parse_schema(yaml_content, allow_raw_sql=False)  # raises ValueError if invalid
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         with open(output_path, "w", encoding="utf-8") as fh:
             fh.write(yaml_content)

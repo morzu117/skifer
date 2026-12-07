@@ -13,6 +13,7 @@ import yaml
 from skifer.core.ir import parse_to_ir
 from skifer.core.json_schema import generate_json_schema
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, COLUMN_OPS, FILTER_OPERATORS
+from skifer.core.authoring_policy import check_authoring
 from skifer.core.schema_loader import parse_schema_localized
 from skifer.lineage.tracker import LineageTracker
 from skifer.observability.audit import AuditReport, audit_project
@@ -295,6 +296,13 @@ class ProjectService:
         normalized, issues = parse_schema_localized(text, base_dir=str(target.parent))
         if normalized is None or issues:
             raise InvalidRequest("Pipeline schema is invalid.")
+        if self._default_environment_disallows_raw_sql():
+            authoring_issues = check_authoring(normalized, source=path)
+            if authoring_issues:
+                raise InvalidRequest(
+                    f"Pipeline '{path}' uses raw SQL or cannot be verified: "
+                    f"{authoring_issues[0].message}"
+                )
 
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = None
@@ -318,6 +326,28 @@ class ProjectService:
                     pass
             raise
         return str(target)
+
+    def _default_environment_disallows_raw_sql(self) -> bool:
+        config_path = self._root / "config.yaml"
+        if not config_path.is_file():
+            return False
+        try:
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return False
+        if not isinstance(config, dict) or not isinstance(config.get("default_env"), str):
+            return False
+        environments = config.get("environments")
+        if not isinstance(environments, dict):
+            return False
+        default_env = config["default_env"].casefold()
+        for name, environment in environments.items():
+            if isinstance(name, str) and name.casefold() == default_env:
+                return (
+                    isinstance(environment, dict)
+                    and environment.get("allow_raw_sql") is False
+                )
+        return False
 
     def _valid_pipeline(self, ctx: RequestContext, path: str) -> PipelineView:
         pipeline = self.get_pipeline(ctx, path)

@@ -198,6 +198,45 @@ keep_all_columns: true
     assert Path(written).read_text(encoding="utf-8") == VALID_PIPELINE
 
 
+def test_write_pipeline_strict_policy_refuses_before_write(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "default_env: dev\nenvironments:\n  DEV:\n    allow_raw_sql: false\n",
+        encoding="utf-8",
+    )
+    service = ProjectService(str(tmp_path))
+    context = _context(SCOPE_PIPELINES_WRITE)
+    target = tmp_path / "schemas" / "gold" / "strict.yaml"
+    target.parent.mkdir(parents=True)
+    target.write_text(VALID_PIPELINE, encoding="utf-8")
+    original_mtime = target.stat().st_mtime_ns
+    raw_pipeline = VALID_PIPELINE.replace(
+        "  - [amount, amount]", '  - [amount, doubled, ["expr:amount * 2"]]'
+    )
+
+    with pytest.raises(
+        InvalidRequest,
+        match=r"Pipeline 'schemas/gold/strict.yaml'.*select_final\[0\]\.ops\[0\]",
+    ):
+        service.write_pipeline(context, "schemas/gold/strict.yaml", raw_pipeline)
+
+    assert target.read_text(encoding="utf-8") == VALID_PIPELINE
+    assert target.stat().st_mtime_ns == original_mtime
+    assert list(target.parent.glob(".strict.*.tmp")) == []
+
+
+def test_write_pipeline_without_policy_key_preserves_historical_write(tmp_path):
+    service = _project(tmp_path)
+    raw_pipeline = VALID_PIPELINE.replace(
+        "  - [amount, amount]", '  - [amount, doubled, ["expr:amount * 2"]]'
+    )
+
+    written = service.write_pipeline(
+        _context(SCOPE_PIPELINES_WRITE), "schemas/gold/legacy.yaml", raw_pipeline
+    )
+
+    assert Path(written).read_text(encoding="utf-8") == raw_pipeline
+
+
 def test_write_pipeline_requires_scope(tmp_path):
     service = _project(tmp_path)
     with pytest.raises(ScopeDenied):

@@ -13,9 +13,12 @@ import sys
 import tempfile
 from typing import Any
 
+import yaml
+
 from skifer.core.op_catalog import resolve_filter_operator
 from skifer.core.registry import RuleRegistry
 from skifer.core.rule_analyzer import RuleAnalyzer, RuleProfile
+from skifer.core.rule_policy import analyze_rule_source
 from skifer.services.context import (
     InvalidRequest,
     RequestContext,
@@ -228,11 +231,20 @@ class RuleService:
             except SyntaxError as exc:
                 raise InvalidRequest("with_column expression is invalid Python.") from exc
             self._validate_expression_columns(expression_tree)
+            snippet = (
+                f"def {name}(df):\n"
+                f'    return df.withColumn("{spec.target}", {spec.expression})\n'
+            )
+            self._validate_snippet(snippet)
             return (
                 f"def {name}(df):\n"
                 f'    return df.withColumn("{spec.target}", {spec.expression})\n'
             )
 
+        snippet = (
+            f"def {name}(df):\n    return {{\"{spec.target}\": {expression}}}\n"
+        )
+        self._validate_snippet(snippet)
         return f"def {name}(df):\n    return {{\"{spec.target}\": {expression}}}\n"
 
     def write_rule(self, ctx: RequestContext, file: str, code: str) -> str:
@@ -249,6 +261,21 @@ class RuleService:
             ast.parse(code)
         except (SyntaxError, IndentationError) as exc:
             raise InvalidRequest("Rule code is invalid Python.") from exc
+        if self._default_environment_disallows_raw_sql():
+            verdicts = analyze_rule_source(
+                code,
+                filename=self._display_path(target),
+                project_root=self._root,
+            )
+            refused = next(
+                (verdict for verdict in verdicts if verdict.verdict != "compliant"),
+                None,
+            )
+            if refused is not None:
+                raise InvalidRequest(
+                    f"Rule '{refused.rule}' at {refused.file}:{refused.line} uses raw SQL "
+                    f"or cannot be verified: {refused.cause}"
+                )
 
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = None
@@ -272,6 +299,46 @@ class RuleService:
                     pass
             raise
         return str(target)
+
+    def _validate_snippet(self, snippet: str) -> None:
+        wrapped = (
+            "from pyspark.sql import functions as F\n"
+            "from skifer.core.registry import RuleRegistry\n\n"
+            "@RuleRegistry.register_rule()\n"
+            f"{snippet}"
+        )
+        verdicts = analyze_rule_source(wrapped, filename="<generated snippet>")
+        refused = next(
+            (verdict for verdict in verdicts if verdict.verdict != "compliant"),
+            None,
+        )
+        if refused is not None:
+            raise InvalidRequest(
+                "Rule snippet uses raw SQL or cannot be verified: "
+                f"{refused.cause} (rule {refused.rule}, line {refused.line})."
+            )
+
+    def _default_environment_disallows_raw_sql(self) -> bool:
+        config_path = self._root / "config.yaml"
+        if not config_path.is_file():
+            return False
+        try:
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return False
+        if not isinstance(config, dict) or not isinstance(config.get("default_env"), str):
+            return False
+        environments = config.get("environments")
+        if not isinstance(environments, dict):
+            return False
+        default_env = config["default_env"].casefold()
+        for name, environment in environments.items():
+            if isinstance(name, str) and name.casefold() == default_env:
+                return (
+                    isinstance(environment, dict)
+                    and environment.get("allow_raw_sql") is False
+                )
+        return False
 
     def _module_paths(self, paths: tuple[str, ...]) -> tuple[Path, ...]:
         candidates: list[Path] = []

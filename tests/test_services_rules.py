@@ -148,6 +148,22 @@ def test_generate_snippet_when_otherwise_byte_for_byte(tmp_path):
     assert service.generate_snippet(context, spec) == expected
 
 
+def test_generate_snippet_rejects_raw_sql_expression(tmp_path):
+    service = RuleService(str(tmp_path))
+    spec = SnippetSpec(
+        kind="with_column",
+        target="doubled",
+        source="amount",
+        expression='F.expr("amount * 2")',
+    )
+
+    with pytest.raises(
+        InvalidRequest,
+        match="Rule snippet uses raw SQL or cannot be verified: raw SQL expression",
+    ):
+        service.generate_snippet(_context(SCOPE_PROJECT_READ), spec)
+
+
 def test_generate_snippet_rejects_bad_identifier(tmp_path):
     with pytest.raises(InvalidRequest):
         RuleService(str(tmp_path)).generate_snippet(
@@ -181,6 +197,56 @@ def test_write_rule_atomic_ok(tmp_path):
     content = Path(written).read_text(encoding="utf-8")
     assert content == code
     ast.parse(content)
+
+
+def test_write_rule_strict_policy_refuses_before_write(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "default_env: dev\nenvironments:\n  DEV:\n    allow_raw_sql: false\n",
+        encoding="utf-8",
+    )
+    target = _write_rule(tmp_path, "strict.py", "# existing\n")
+    original_mtime = target.stat().st_mtime_ns
+    code = """\
+from pyspark.sql import functions as F
+from skifer.core.registry import RuleRegistry
+
+@RuleRegistry.register_rule()
+def raw_rule(df):
+    return {"doubled": F.expr("amount * 2")}
+"""
+
+    with pytest.raises(
+        InvalidRequest,
+        match=r"Rule 'raw_rule' at rules/strict.py:5 .*raw SQL expression",
+    ):
+        RuleService(str(tmp_path)).write_rule(
+            _context(SCOPE_RULES_WRITE), "rules/strict.py", code
+        )
+
+    assert target.read_text(encoding="utf-8") == "# existing\n"
+    assert target.stat().st_mtime_ns == original_mtime
+    assert list(target.parent.glob(".strict.*.tmp")) == []
+
+
+def test_write_rule_without_policy_key_preserves_historical_write(tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "default_env: DEV\nenvironments:\n  DEV:\n    catalog: dev\n",
+        encoding="utf-8",
+    )
+    code = """\
+from pyspark.sql import functions as F
+from skifer.core.registry import RuleRegistry
+
+@RuleRegistry.register_rule()
+def raw_rule(df):
+    return {"doubled": F.expr("amount * 2")}
+"""
+
+    written = RuleService(str(tmp_path)).write_rule(
+        _context(SCOPE_RULES_WRITE), "rules/legacy.py", code
+    )
+
+    assert Path(written).read_text(encoding="utf-8") == code
 
 
 @pytest.mark.parametrize("file", ("config.yaml", "../x", "rules/foo.yaml"))
