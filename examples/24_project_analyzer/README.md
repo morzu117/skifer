@@ -28,15 +28,15 @@ split units: 4, kinds present: ['intermediate_table', 'partial']
 exit code: 2 (2 = emitted, with residue reported — expected on this corpus)
 artifacts written:
   rules/_generated/country.py
-  schemas/.drafts/gold/margin_v1.yaml
-  schemas/.drafts/gold/margin_v2.yaml
-  schemas/.drafts/silver/orders_enriched.yaml
   schemas/.drafts/silver/orders_enriched_agg_sum_amount.yaml
   schemas/.drafts/silver/stg_customers.yaml
   schemas/.drafts/silver/stg_orders.yaml
   schemas/.drafts/silver/stg_refunds.yaml
-skipped (partials + non-materialized SELECTs, by design — see emitter.py):
+skipped (partials + non-materialized SELECTs + needs_curation, by design — see emitter.py):
+  examples/24_project_analyzer/legacy_sql/04_silver_orders_enriched.sql
   examples/24_project_analyzer/legacy_sql/05_silver_customers_geo.sql
+  examples/24_project_analyzer/legacy_sql/06_gold_margin_v1.sql
+  examples/24_project_analyzer/legacy_sql/07_gold_margin_v2.sql
   examples/24_project_analyzer/legacy_sql/08_kpi_monthly.sql
   cleaned_customers_branch1
   cleaned_customers_branch2
@@ -54,18 +54,21 @@ skifer analyze "examples/24_project_analyzer/legacy_sql/*.sql" --emit --out /som
 ```
 
 `--dry-run` maps every statement to a draft schema and round-trip-verifies it against the source
-SQL (`skifer/analyzer/report.py`); 6 of the 8 statements in this corpus verify cleanly, the other
-2 are reported `needs_curation` (a `UNION` and a `ROW_NUMBER() OVER (...)` — both named, neither
-silently dropped). `--split` additionally classifies every script-level CTE/subquery into a
+SQL (`skifer/analyzer/report.py`); 3 of the 8 statements in this corpus round-trip verify, one
+with an informational nullable-`NOT IN` residue, and the other 5 are reported `needs_curation`.
+That report names every unsupported construct and, for untranslatable projections, the expected
+column, its `select_final[i]` position and the remaining Column-rule/catalogue work. `--split`
+additionally classifies every script-level CTE/subquery into a
 partial, a proposed intermediate table, or an inlined fragment, and appends a Mermaid dependency
 graph.
 
 `--emit` finds expressions recurring across the corpus (`UPPER(TRIM(country))`, found 3 times
-across 2+ scripts) and promotes them to a shared rule — `rules/_generated/country.py` — wired
-into every draft that used to inline it via `business_rules:`, never left duplicated in
-`select_final:`. It never arbitrates a genuine conflict: `06_gold_margin_v1.sql` and
-`07_gold_margin_v2.sql` compute `net_margin` with two different formulas, so neither is promoted —
-both stay a `DivergenceFinding` in the report, named side by side, for a human to resolve. Every
+across 2+ scripts) and promotes them to a strict-policy-compliant shared Column rule —
+`rules/_generated/country.py` — wired into every emitted draft that used to inline it via
+`business_rules:`, never left duplicated in `select_final:`. It never arbitrates a genuine
+conflict: `06_gold_margin_v1.sql` and `07_gold_margin_v2.sql` compute `net_margin` with two
+different formulas, so neither is promoted and neither draft is emitted; both stay a
+`DivergenceFinding` in the report, named side by side, for a human to resolve. Every
 draft and stub carries a `_generated_by: project_analyzer` marker and a source hash: re-running
 `--emit` against an unchanged corpus is a byte-for-byte no-op (`unchanged`), a hand-edited file
 without the marker is never overwritten (`refused_exists`, exit 4), and `--strict` refuses to

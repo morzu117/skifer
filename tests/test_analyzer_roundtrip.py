@@ -4,12 +4,14 @@ draft back to SQL and compare it structurally against the source statement.
 from __future__ import annotations
 
 import glob
+import inspect
 from dataclasses import replace
 
 import pytest
 
 from skifer.analyzer.mapper import map_statement
 from skifer.analyzer.parser import parse_script
+from skifer.analyzer import roundtrip
 from skifer.analyzer.roundtrip import DIVERGENT, SKIPPED, UNVERIFIED, VERIFIED, verify
 
 CORPUS_DIR = "examples/24_project_analyzer/legacy_sql"
@@ -18,9 +20,9 @@ EXPECTED_STATUS = {
     "01_stg_orders.sql": VERIFIED,
     "02_stg_customers.sql": VERIFIED,
     "03_stg_refunds.sql": VERIFIED,
-    "04_silver_orders_enriched.sql": VERIFIED,
+    "04_silver_orders_enriched.sql": SKIPPED,
     "05_silver_customers_geo.sql": SKIPPED,
-    "06_gold_margin_v1.sql": VERIFIED,
+    "06_gold_margin_v1.sql": SKIPPED,
     "07_gold_margin_v2.sql": SKIPPED,
     "08_kpi_monthly.sql": SKIPPED,
 }
@@ -124,6 +126,27 @@ class TestUnverifiedCases:
 
         assert not mapped.needs_curation
         assert result.status == UNVERIFIED
+
+    def test_roundtrip_policy_is_not_a_yaml_param(self, tmp_path):
+        path = tmp_path / "a.sql"
+        path.write_text("SELECT amount * 1.2 AS amount_with_vat FROM t;")
+        stmt = parse_script(path)[0]
+        needs_curation = map_statement(stmt)
+        raw_sql_mapping = replace(
+            needs_curation,
+            schema_dict={
+                "tables": [{"name": "t", "alias": "t"}],
+                "select_final": [[None, "amount_with_vat", ["expr:amount * 1.2"]]],
+            },
+            residues=[],
+        )
+
+        strict = verify(raw_sql_mapping, stmt, allow_raw_sql=False)
+        permissive = verify(raw_sql_mapping, stmt, allow_raw_sql=True)
+
+        assert strict.status == UNVERIFIED
+        assert permissive.status == VERIFIED
+        assert 'params={"allow_raw_sql": True}' not in inspect.getsource(roundtrip)
 
 
 class TestSkippedCases:

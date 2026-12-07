@@ -262,14 +262,17 @@ class TestSelectFinal:
             {"else": "lit:Unknown"},
         ]
 
-    def test_unmapped_expression_falls_back_to_expr_non_blocking(self, tmp_path):
-        mapped = _map("SELECT amount * 1.2 AS amount_vat FROM t;", tmp_path)
+    def test_unmapped_projection_requires_curation(self, tmp_path):
+        mapped = _map("SELECT amount * 1.2 AS amount_with_vat FROM t;", tmp_path)
 
-        assert not mapped.needs_curation
-        entry = mapped.schema_dict["select_final"][0]
-        assert entry[0] is None
-        assert entry[2][0].startswith("expr:")
-        assert any(r.code == "expr_fallback" for r in mapped.residues)
+        assert mapped.needs_curation
+        assert mapped.schema_dict is None
+        residue = next(r for r in mapped.blocking_residues
+                       if r.code == "expression_needs_curation")
+        assert "amount_with_vat" in residue.message
+        assert "select_final[0]" in residue.message
+        assert "amount * 1.2" in residue.message
+        assert "map it with catalogue operations, or write a Column rule" in residue.message
 
 
 class TestDistinct:

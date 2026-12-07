@@ -42,16 +42,21 @@ class RoundTripResult:
     compiled_sql: str | None = None
 
 
-def verify(mapped: MappedStatement, source: Statement) -> RoundTripResult:
+def verify(
+    mapped: MappedStatement,
+    source: Statement,
+    *,
+    allow_raw_sql: bool = False,
+) -> RoundTripResult:
     """Compile *mapped*'s schema draft and compare it to *source*'s own SQL."""
     if mapped.needs_curation:
         return RoundTripResult(status=SKIPPED, detail="needs_curation — not emitted")
 
     try:
         yaml_str = yaml.safe_dump(mapped.schema_dict, sort_keys=False)
-        normalized = parse_schema(yaml_str, params={"allow_raw_sql": True})
+        normalized = parse_schema(yaml_str)
         parsed = parse_to_ir(normalized)
-        compiled_sql = compile_select(parsed)
+        compiled_sql = compile_select(parsed, allow_raw_sql=allow_raw_sql)
     except SqlCompilationError as exc:
         return RoundTripResult(status=UNVERIFIED, detail=f"SqlCompilationError: {exc}")
     except Exception as exc:  # defensive: the oracle must never crash the analyzer

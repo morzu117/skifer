@@ -5,8 +5,8 @@ Structural decisions only — no LLM here. A statement either maps cleanly (with
 zero or more non-blocking, informational residues) or is marked
 ``needs_curation`` and is not emitted at all: CTEs, set operations and
 subqueries in SELECT require the DAG/splitting work of 43.3 and are explicitly
-out of this module's scope. A construct the catalog cannot express falls back
-to an ``expr:`` escape hatch per D7, rather than blocking the whole statement.
+out of this module's scope. A construct the catalog cannot express is a
+localized, blocking migration residue rather than executable author SQL.
 """
 from __future__ import annotations
 
@@ -168,9 +168,11 @@ def map_statement(stmt: Statement) -> MappedStatement:
         )
 
     select_final = []
-    for item in select_items:
-        target_name, mapped = _map_select_item(item, residues)
+    for select_index, item in enumerate(select_items):
+        target_name, mapped = _map_select_item(item, residues, select_index=select_index)
         if mapped is None:
+            if residues and residues[-1].blocking:
+                return _curation()
             return _curation(Residue(
                 code="unsupported_select_expression",
                 message=f"Could not map SELECT expression for '{target_name}'.",
@@ -595,7 +597,7 @@ def _is_star_only(items) -> bool:
     return len(items) == 1 and isinstance(items[0], exp.Star)
 
 
-def _map_select_item(item, residues: list[Residue]):
+def _map_select_item(item, residues: list[Residue], *, select_index: int):
     """Return (target_name, select_final_entry) or (best_effort_name, None)."""
     from sqlglot import exp
 
@@ -615,7 +617,7 @@ def _map_select_item(item, residues: list[Residue]):
         mapped = _map_case(expr, target_name)
         if mapped is not None:
             return target_name, mapped
-        return _expr_fallback(expr, target_name, residues)
+        return _expr_fallback(expr, target_name, residues, select_index=select_index)
 
     chain = _map_scalar_chain(expr)
     if chain is not None:
@@ -625,17 +627,27 @@ def _map_select_item(item, residues: list[Residue]):
     if isinstance(expr, exp.Literal):
         return target_name, [None, target_name, [f"lit:{_literal_text(expr)}"]]
 
-    return _expr_fallback(expr, target_name, residues)
+    return _expr_fallback(expr, target_name, residues, select_index=select_index)
 
 
-def _expr_fallback(expr, target_name: str, residues: list[Residue]):
-    text = _strip_qualifiers_sql(expr)
+def _expr_fallback(
+    expr,
+    target_name: str,
+    residues: list[Residue],
+    *,
+    select_index: int,
+):
+    text = expr.sql(dialect="databricks")
     residues.append(Residue(
-        code="expr_fallback",
-        message=f"'{target_name}' has no catalog equivalent; mapped via expr:{text}.",
-        blocking=False,
+        code="expression_needs_curation",
+        message=(
+            f"Expected column '{target_name}' at select_final[{select_index}] needs curation: "
+            f"legacy expression '{text}' has no faithful catalogue translation; "
+            "map it with catalogue operations, or write a Column rule."
+        ),
+        blocking=True,
     ))
-    return target_name, [None, target_name, [f"expr:{text}"]]
+    return target_name, None
 
 
 def _strip_qualifiers_sql(expr) -> str:

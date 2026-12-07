@@ -73,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicitly tested guard-only refusal pending a rewrite-or-refuse decision.
 
 ### Changed
+- Plan 50.5 (part A) — `skifer analyze` no longer emits author SQL: an untranslatable expression is a blocking `needs_curation` residue naming the expected column, generated rule stubs are Column rules or inert, every written draft passes the strict authoring policy, and the round-trip oracle takes its policy as an argument.
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the
   development dependency supports the tested `>=1.5.6,<3` range.

@@ -6,7 +6,7 @@ Calls the same ``run_analyze_command`` the ``skifer analyze`` CLI uses, so the
 exit codes and report shapes are exactly the ones CI sees. Three passes over
 the same corpus: ``--dry-run`` (maps + round-trip-verifies, writes nothing),
 ``--dry-run --split`` (adds the CTE/subquery dependency graph), and ``--emit``
-(writes validated pipeline drafts and a shared-rule stub to a temporary
+(writes strict-policy-valid pipeline drafts and a shared Column-rule stub to a temporary
 directory). The CLI's own per-file/JSON output is captured rather than
 printed verbatim — it is exercised, just not dumped in full here.
 """
@@ -71,7 +71,7 @@ def main() -> None:
 
         written = sorted(a["path"] for a in report["artifacts"] if a["status"] == "written")
         print("artifacts written:\n  " + "\n  ".join(written))
-        print("skipped (partials + non-materialized SELECTs, by design — see emitter.py):")
+        print("skipped (partials + non-materialized SELECTs + needs_curation, by design — see emitter.py):")
         for name in sorted({s["name"] for s in report["skipped"]}):
             shown = os.path.relpath(name) if name.endswith(".sql") else name
             print(f"  {shown}")

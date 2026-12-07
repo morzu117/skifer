@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import glob
 
+import pytest
 import yaml
 
-from skifer.analyzer.emitter import emit_corpus
+from skifer.analyzer.emitter import _rule_stub_source, emit_corpus
 from skifer.analyzer.parser import parse_script
+from skifer.analyzer.patterns import RuleOccurrence, SharedRuleCandidate
+from skifer.core.authoring_policy import check_authoring
+from skifer.core.rule_policy import analyze_rule_file
 
 CORPUS_DIR = "examples/24_project_analyzer/legacy_sql"
 
@@ -21,8 +25,40 @@ def _corpus_statements():
     return statements
 
 
+@pytest.mark.parametrize(("sql_text", "expected"), [
+    ("UPPER(TRIM(country))", "F.upper(F.trim(F.col('country')))"),
+    ("LOWER(country)", "F.lower(F.col('country'))"),
+    (
+        "ROUND(ABS(CAST(amount AS DOUBLE)), 2)",
+        "F.round(F.abs(F.col('amount').cast('double')), 2)",
+    ),
+    (
+        "COALESCE(country, 'unknown')",
+        "F.coalesce(F.col('country'), F.lit('unknown'))",
+    ),
+])
+def test_catalogue_scalar_chains_become_active_column_rules(sql_text, expected):
+    candidate = SharedRuleCandidate(
+        name="derived",
+        kind="projection",
+        fingerprint="fp",
+        occurrences=(RuleOccurrence(
+            source_path="legacy.sql",
+            line=1,
+            output_alias="derived",
+            sql_text=sql_text,
+        ),),
+    )
+
+    source, active = _rule_stub_source(candidate)
+
+    assert active is True
+    assert expected in source
+    assert "expr(" not in source
+
+
 class TestCorpusEmission:
-    def test_six_mains_and_one_intermediate_table_are_drafted(self, tmp_path):
+    def test_only_fully_translated_mains_and_intermediate_table_are_drafted(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
 
         drafts = {a.path for a in report.artifacts if a.kind == "draft"}
@@ -30,19 +66,18 @@ class TestCorpusEmission:
             "schemas/.drafts/silver/stg_orders.yaml",
             "schemas/.drafts/silver/stg_customers.yaml",
             "schemas/.drafts/silver/stg_refunds.yaml",
-            "schemas/.drafts/silver/orders_enriched.yaml",
             "schemas/.drafts/silver/orders_enriched_agg_sum_amount.yaml",
-            "schemas/.drafts/gold/margin_v1.yaml",
-            "schemas/.drafts/gold/margin_v2.yaml",
         }
         assert all(a.status == "written" for a in report.artifacts if a.kind == "draft")
-        margin = yaml.safe_load((tmp_path / "schemas/.drafts/gold/margin_v2.yaml").read_text())
-        cross_joins = [join for join in margin["join"] if join["type"] == "cross"]
-        assert cross_joins
-        for join in cross_joins:
-            assert isinstance(join["table_from"], str)
-            assert isinstance(join["table_to"], str)
-            assert "on_from" not in join and "on_to" not in join
+        assert all(
+            "needs_curation" in skipped.reason
+            for skipped in report.skipped
+            if skipped.name and skipped.name.endswith((
+                "04_silver_orders_enriched.sql",
+                "06_gold_margin_v1.sql",
+                "07_gold_margin_v2.sql",
+            ))
+        )
 
     def test_bare_select_scripts_are_skipped_with_a_reason(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
@@ -50,8 +85,14 @@ class TestCorpusEmission:
         skipped_names = {s.name for s in report.skipped}
         assert f"{CORPUS_DIR}/05_silver_customers_geo.sql" in skipped_names
         assert f"{CORPUS_DIR}/08_kpi_monthly.sql" in skipped_names
-        assert all("no CREATE/INSERT target" in s.reason for s in report.skipped
-                    if s.name and s.name.endswith(".sql"))
+        assert all(
+            "no CREATE/INSERT target" in s.reason
+            for s in report.skipped
+            if s.name in {
+                f"{CORPUS_DIR}/05_silver_customers_geo.sql",
+                f"{CORPUS_DIR}/08_kpi_monthly.sql",
+            }
+        )
 
     def test_partials_are_skipped_not_silently_attached(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
@@ -61,7 +102,7 @@ class TestCorpusEmission:
         )}
         assert partial_names == {"cleaned_customers_branch1", "cleaned_customers_branch2", "monthly"}
 
-    def test_country_rule_stub_is_generated_and_wired_into_its_users(self, tmp_path):
+    def test_emitter_has_no_active_sql_stub(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
 
         stub = next(a for a in report.artifacts if a.kind == "rule_stub")
@@ -69,16 +110,31 @@ class TestCorpusEmission:
         assert stub.status == "written"
         source = (tmp_path / stub.path).read_text()
         assert "def country(df):" in source
-        assert 'F.expr("UPPER(TRIM(country))")' in source
+        assert 'F.upper(F.trim(F.col(\'country\')))' in source
         assert "# project_analyzer:marker" in source
+        verdicts = analyze_rule_file(tmp_path / stub.path, project_root=tmp_path)
+        assert len(verdicts) == 1
+        assert verdicts[0].verdict == "compliant"
 
-        for draft_name in ("stg_customers", "orders_enriched"):
+        for draft_name in ("stg_customers",):
             draft = yaml.safe_load((tmp_path / f"schemas/.drafts/silver/{draft_name}.yaml").read_text())
             assert "country" in draft.get("business_rules", [])
             assert all(
                 (entry[1] if isinstance(entry, list) else entry.get("target")) != "country"
                 for entry in draft.get("select_final", [])
             )
+
+        for artifact in report.artifacts:
+            if artifact.status != "written":
+                continue
+            text = (tmp_path / artifact.path).read_text()
+            assert "expr(" not in text
+            assert "expr:" not in text
+            assert "selectExpr" not in text
+            assert ".sql(" not in text
+            if artifact.kind == "draft":
+                draft = yaml.safe_load(text)
+                assert check_authoring(draft, source=artifact.path) == ()
 
     def test_every_draft_carries_the_marker_and_metadata(self, tmp_path):
         report = emit_corpus(_corpus_statements(), out_dir=tmp_path)
@@ -177,3 +233,27 @@ class TestGenericBehavior:
         assert report.artifacts == ()
         assert len(report.skipped) == 1
         assert "needs_curation" in report.skipped[0].reason
+
+    def test_untranslatable_recurring_projection_emits_only_an_inert_stub(self, tmp_path):
+        src_dir = tmp_path / "src"
+        src_dir.mkdir()
+        statements = []
+        for index in range(3):
+            statements.extend(self._write(
+                src_dir,
+                f"source_{index}.sql",
+                f"CREATE TABLE silver.t{index} AS "
+                "SELECT amount * 1.2 AS amount_with_vat FROM bronze.orders;",
+            ))
+
+        out_dir = tmp_path / "out"
+        report = emit_corpus(statements, out_dir=out_dir)
+
+        assert not any(artifact.kind == "draft" for artifact in report.artifacts)
+        stub = next(artifact for artifact in report.artifacts if artifact.kind == "rule_stub")
+        source = (out_dir / stub.path).read_text()
+        assert "@RuleRegistry.register_rule" not in source
+        assert "NotImplementedError" in source
+        assert "Expected column 'amount_with_vat' requires curation" in source
+        assert "# Original legacy SQL: amount * 1.2" in source
+        assert analyze_rule_file(out_dir / stub.path, project_root=out_dir) == ()
