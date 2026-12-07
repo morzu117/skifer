@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+- Plan 50.6 (re-dev 1) — `skifer lint` converts every pipeline, policy, Python-analysis, and unreadable-notebook failure into a diagnostic and localizes partial violations from structured policy metadata.
 - Plan 50.3 (part B re-dev 1) — legacy observability custom checks require only `sql` in the published JSON Schema, matching `parse_schema`.
 - **Plan 50.3 (part A re-dev 1) — legacy `custom_checks[].sql` entries remain
   valid without a `name`, and strict raw-SQL refusal is propagated by monitors.**

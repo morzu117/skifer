@@ -14,7 +14,7 @@ from typing import Literal
 
 import yaml
 
-from skifer.core.authoring_policy import check_authoring
+from skifer.core.authoring_policy import check_authoring_details as check_authoring
 from skifer.core.rule_policy import analyze_rule_file
 from skifer.core.schema_loader import load_schema
 
@@ -276,7 +276,7 @@ def _lint_pipeline(
             str(path),
             params=lint_params,
         )
-    except (OSError, TypeError, ValueError) as exc:
+    except Exception as exc:
         return [
             LintDiagnostic(
                 code="lint.invalid_pipeline",
@@ -289,21 +289,33 @@ def _lint_pipeline(
         ]
 
     diagnostics = []
-    for issue in check_authoring(schema, source=path):
-        issue_source = _authoring_issue_source(issue.message, path)
+    try:
+        issues = check_authoring(schema, source=path)
+    except Exception as exc:
+        return [
+            LintDiagnostic(
+                code="lint.invalid_pipeline",
+                severity="error",
+                file=relative,
+                location="pipeline",
+                message=f"Pipeline policy check failed: {type(exc).__name__}: {exc}",
+                remedy="Fix the pipeline so skifer lint can inspect its authoring policy.",
+            )
+        ]
+    for issue in issues:
+        issue_source = Path(issue.file).resolve()
         issue_file = _relative(issue_source, root)
         location = issue.path
         if issue_source != path.resolve() and ":" in location:
             location = location.rsplit(":", 1)[-1]
-        message, remedy = _split_policy_message(issue.message)
         diagnostics.append(
             LintDiagnostic(
                 code=issue.code,
                 severity="error",
                 file=issue_file,
                 location=location or "pipeline",
-                message=message,
-                remedy=remedy,
+                message=issue.message,
+                remedy=issue.remedy,
             )
         )
     diagnostics.append(
@@ -320,27 +332,6 @@ def _lint_pipeline(
         )
     )
     return diagnostics
-
-
-def _authoring_issue_source(message: str, default: Path) -> Path:
-    _prefix, separator, remainder = message.partition(" — ")
-    if not separator:
-        return default.resolve()
-    source, separator, _detail = remainder.partition(", ")
-    if not separator:
-        return default.resolve()
-    try:
-        return Path(source).resolve()
-    except (OSError, RuntimeError):
-        return default.resolve()
-
-
-def _split_policy_message(message: str) -> tuple[str, str]:
-    detail = message.rsplit(" — ", 1)[-1]
-    first, separator, remedy = detail.partition(". ")
-    if not separator:
-        return detail, "Replace the author-authored SQL with the declarative dialect."
-    return f"{first}.", remedy
 
 
 def _lint_python_file(path: Path, root: Path) -> list[LintDiagnostic]:
@@ -360,8 +351,23 @@ def _lint_python_file(path: Path, root: Path) -> list[LintDiagnostic]:
             )
         ]
 
-    verdicts = analyze_rule_file(path, project_root=root)
-    diagnostics = _rule_diagnostics(verdicts, path, root)
+    try:
+        verdicts = analyze_rule_file(path, project_root=root)
+    except Exception as exc:
+        verdicts = ()
+        diagnostics = [
+            LintDiagnostic(
+                code="rule.unverifiable",
+                severity="error",
+                file=relative,
+                location="line 1",
+                message=f"Python analysis failed: {type(exc).__name__}: {exc}",
+                remedy="Make the source statically inspectable without importing it.",
+                _line=1,
+            )
+        ]
+    else:
+        diagnostics = _rule_diagnostics(verdicts, path, root)
     registered_functions = {verdict.function for verdict in verdicts}
     if source.startswith(_DATABRICKS_HEADER) or _DATABRICKS_SEPARATOR in source:
         diagnostics.extend(
@@ -465,11 +471,24 @@ def _lint_notebook(path: Path, root: Path) -> list[LintDiagnostic]:
     relative = _relative(path, root)
     try:
         notebook = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return []
+        if not isinstance(notebook, dict):
+            raise TypeError("notebook root must be a JSON object")
+        cells = notebook.get("cells") or []
+    except Exception as exc:
+        return [
+            LintDiagnostic(
+                code="rule.unverifiable",
+                severity="error",
+                file=relative,
+                location="cell 1, line 1",
+                message=f"Notebook analysis failed: {type(exc).__name__}: {exc}",
+                remedy="Make the notebook readable valid JSON for static analysis.",
+                _line=1,
+            )
+        ]
     diagnostics = []
     code_cell_number = 0
-    for cell in notebook.get("cells") or []:
+    for cell in cells:
         if not isinstance(cell, dict) or cell.get("cell_type") != "code":
             continue
         code_cell_number += 1

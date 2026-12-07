@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,23 @@ class AuthoringPolicyError(ValueError):
         super().__init__("\n".join(issue.message for issue in issues))
 
 
+@dataclass(frozen=True)
+class AuthoringIssue:
+    """One strict-authoring issue with structured presentation metadata."""
+
+    code: str
+    message: str
+    path: str
+    file: str
+    remedy: str
+
+
+class _AuthoringIssueCollector(list[LocalizedIssue]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.details: list[AuthoringIssue] = []
+
+
 def _source_label(source: str | Path | None) -> str:
     return str(source) if source is not None else "<inline>"
 
@@ -46,11 +64,22 @@ def _issue(
     path: str,
     kind: str,
 ) -> None:
+    detail = f"{kind} is not allowed in strict mode."
     message = (
-        f"authoring.raw_sql — {_source_label(source)}, {path} — {kind} is not allowed "
-        f"in strict mode. {_REMEDIES[kind]}"
+        f"authoring.raw_sql — {_source_label(source)}, {path} — {detail} "
+        f"{_REMEDIES[kind]}"
     )
     issues.append(LocalizedIssue(code="authoring.raw_sql", message=message, path=path))
+    if isinstance(issues, _AuthoringIssueCollector):
+        issues.details.append(
+            AuthoringIssue(
+                code="authoring.raw_sql",
+                message=detail,
+                path=path,
+                file=_source_label(source),
+                remedy=_REMEDIES[kind],
+            )
+        )
 
 
 def _raw_filter_operator(operator: Any) -> bool:
@@ -541,6 +570,17 @@ def check_authoring(
     issues: list[LocalizedIssue] = []
     _check_schema(schema, source=source, prefix="", issues=issues)
     return tuple(issues)
+
+
+def check_authoring_details(
+    schema: dict | ParsedSchema,
+    *,
+    source: str | Path | None = None,
+) -> tuple[AuthoringIssue, ...]:
+    """Return strict-authoring issues with file and remedy kept structured."""
+    issues = _AuthoringIssueCollector()
+    _check_schema(schema, source=source, prefix="", issues=issues)
+    return tuple(issues.details)
 
 
 def enforce_authoring(

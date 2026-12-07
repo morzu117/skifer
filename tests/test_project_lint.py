@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
+import skifer.project_lint as project_lint
 from skifer.cli import run_lint
 from skifer.project_lint import lint_project
 
@@ -122,7 +127,7 @@ def safe(df):
     source = (Path(__file__).parents[1] / "src/skifer/project_lint.py").read_text(
         encoding="utf-8"
     )
-    for forbidden in ("importlib", "exec(", "__import__", "pyspark"):
+    for forbidden in ("importlib", "exec(", "eval(", "__import__", "pyspark"):
         assert forbidden not in source
 
 
@@ -230,8 +235,8 @@ def test_semantic_catalog_marks_listed_document(tmp_path):
 
 
 def test_tracked_dotenv_is_reported(tmp_path):
-    root = _project(tmp_path, "SKIFER_PROVIDER=fabric\n")
-    _write(root / ".env", "TOKEN=secret\n")
+    root = _project(tmp_path)
+    _write(root / ".env", "SKIFER_PROVIDER=x\n")
     _write(root / ".env.template", "SKIFER_PROVIDER=\n")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(
@@ -244,7 +249,7 @@ def test_tracked_dotenv_is_reported(tmp_path):
     assert "secrets.tracked_dotenv" in _codes(report)
     providers = [item for item in report.diagnostics if item.code == "provider.committed"]
     assert [(item.file, item.location) for item in providers] == [
-        ("config.yaml", "line 1")
+        (".env", "line 1")
     ]
 
 
@@ -269,8 +274,22 @@ def test_exit_codes_and_stable_json(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert list(payload) == ["root", "diagnostics", "summary"]
     assert list(payload["summary"]) == ["error", "warning", "info"]
-    assert run_lint(argparse.Namespace(root=str(invalid), json=False)) == 1
-    capsys.readouterr()
+    _write(invalid / "z.py", 'engine.spark.table("gold.orders")\n')
+    _write(invalid / "a.py", 'cursor.execute("SELECT 1")\n')
+    assert run_lint(argparse.Namespace(root=str(invalid), json=True)) == 1
+    invalid_payload = json.loads(capsys.readouterr().out)
+    assert "lint.invalid_pipeline" in {
+        item["code"] for item in invalid_payload["diagnostics"]
+    }
+    assert invalid_payload["summary"] == dict(
+        Counter(item["severity"] for item in invalid_payload["diagnostics"])
+    )
+    positions = [
+        (item["file"], int(item["location"].rsplit(" ", 1)[-1]))
+        for item in invalid_payload["diagnostics"]
+        if item["location"].startswith("line ")
+    ]
+    assert positions == sorted(positions)
     assert run_lint(
         argparse.Namespace(root=str(tmp_path / "missing"), json=False)
     ) == 2
@@ -339,3 +358,127 @@ select_final:
     assert len(authoring) == 1
     assert authoring[0].file == "scripts/partials/prepared.yaml"
     assert authoring[0].location == "select_final[0].ops[0]"
+
+
+def test_partial_localization_does_not_depend_on_message_format(tmp_path, monkeypatch):
+    root = _project(tmp_path)
+    _write(
+        root / "parent.yaml",
+        "partials:\n  - alias: child\n    path: child.yaml\n",
+    )
+    _write(
+        root / "child.yaml",
+        'tables:\n  - name: raw.lines\nwhere:\n  - "amount:sql:amount > 0"\n',
+    )
+    original = project_lint.check_authoring
+
+    def changed_message(*args, **kwargs):
+        return tuple(
+            replace(issue, message="message format changed")
+            for issue in original(*args, **kwargs)
+        )
+
+    monkeypatch.setattr(project_lint, "check_authoring", changed_message)
+
+    diagnostic = next(
+        item for item in lint_project(root).diagnostics if item.code == "authoring.raw_sql"
+    )
+
+    assert diagnostic.file == "child.yaml"
+    assert diagnostic.location == "where[0]"
+    assert diagnostic.message == "message format changed"
+
+
+@pytest.mark.parametrize("exception", [KeyError("missing"), AttributeError("broken")])
+def test_pipeline_loader_exception_is_diagnostic_and_lint_continues(
+    tmp_path, monkeypatch, exception
+):
+    root = _project(tmp_path)
+    broken = _write(root / "broken.yaml", "tables:\n  - name: raw.broken\n")
+    _write(
+        root / "other.yaml",
+        'tables:\n  - name: raw.other\nwhere:\n  - "amount:sql:amount > 0"\n',
+    )
+    original = project_lint.load_schema
+
+    def failing_loader(path, **kwargs):
+        if Path(path) == broken:
+            raise exception
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(project_lint, "load_schema", failing_loader)
+
+    report = lint_project(root)
+
+    invalid = next(item for item in report.diagnostics if item.file == "broken.yaml")
+    assert invalid.code == "lint.invalid_pipeline"
+    assert type(exception).__name__ in invalid.message
+    assert "authoring.raw_sql" in _codes(report)
+    assert report.exit_code == 1
+
+
+def test_pipeline_policy_exception_is_diagnostic_and_lint_continues(
+    tmp_path, monkeypatch
+):
+    root = _project(tmp_path)
+    broken = _write(root / "broken.yaml", "tables:\n  - name: raw.broken\n")
+    _write(
+        root / "other.yaml",
+        'tables:\n  - name: raw.other\nwhere:\n  - "amount:sql:amount > 0"\n',
+    )
+    original = project_lint.check_authoring
+
+    def failing_policy(schema, *, source=None):
+        if source == broken:
+            raise RuntimeError("policy failed")
+        return original(schema, source=source)
+
+    monkeypatch.setattr(project_lint, "check_authoring", failing_policy)
+
+    report = lint_project(root)
+
+    invalid = next(item for item in report.diagnostics if item.file == "broken.yaml")
+    assert invalid.code == "lint.invalid_pipeline"
+    assert "RuntimeError" in invalid.message
+    assert "authoring.raw_sql" in _codes(report)
+    assert report.exit_code == 1
+
+
+def test_python_analysis_exception_is_diagnostic_and_lint_continues(
+    tmp_path, monkeypatch
+):
+    root = _project(tmp_path)
+    broken = _write(root / "broken.py", "value = 1\n")
+    _write(root / "other.py", 'cursor.execute("SELECT 1")\n')
+    original = project_lint.analyze_rule_file
+
+    def failing_analysis(path, **kwargs):
+        if Path(path) == broken:
+            raise LookupError("analysis failed")
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(project_lint, "analyze_rule_file", failing_analysis)
+
+    report = lint_project(root)
+
+    invalid = next(item for item in report.diagnostics if item.file == "broken.py")
+    assert invalid.code == "rule.unverifiable"
+    assert "LookupError" in invalid.message
+    assert "script.raw_sql" in _codes(report)
+    assert report.exit_code == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "exception_name"),
+    [("{not-json", "JSONDecodeError"), ("[]", "TypeError")],
+)
+def test_invalid_notebook_json_is_diagnostic(tmp_path, source, exception_name):
+    root = _project(tmp_path)
+    _write(root / "broken.ipynb", source)
+
+    report = lint_project(root)
+
+    diagnostic = next(item for item in report.diagnostics if item.file == "broken.ipynb")
+    assert diagnostic.code == "rule.unverifiable"
+    assert exception_name in diagnostic.message
+    assert report.exit_code == 1
