@@ -288,6 +288,62 @@ def test_run_process_to_table_legacy_schema_keeps_write_and_monitor_flow():
     )
 
 
+def test_batch_write_names_unmonitored_observability_checks_before_write():
+    engine, _, patterns = _make_patterns_engine()
+    written_df = engine.process_schema.return_value
+    events = []
+    engine._write_dataframe.side_effect = lambda *args, **kwargs: events.append("write")
+    schema = {
+        "tables": [{"name": "silver.orders", "alias": "ord"}],
+        "observability": {
+            "freshness": {"max_delay": "2h"},
+            "volume": {"min_rows": 1, "variation_threshold": 0.3},
+            "schema_drift": {"enabled": True},
+            "custom_checks": [
+                {"sql": "SELECT 1", "expect": 1, "severity": "warning"},
+                {"name": "negative_amount", "violations": ["amount:less_than:0"]},
+            ],
+        },
+    }
+    message = (
+        "Observability checks will not run without a monitor: CustomSqlCheck, "
+        "FreshnessCheck, SchemaDriftCheck, VolumeCheck, VolumeVariationCheck, "
+        "negative_amount; pass monitor=DataMonitor(...) to SkiferEngine"
+    )
+
+    with patch("skifer.core.patterns.warn_best_effort") as warn:
+        warn.side_effect = lambda *args, **kwargs: events.append("warning")
+        patterns.run_process_to_table(schema, "gold", "fact_orders")
+
+    assert warn.call_args.args == (message,)
+    assert warn.call_count == 1
+    assert events == ["warning", "write"]
+    assert engine._write_dataframe.call_args.args[0] is written_df
+
+
+def test_batch_write_with_monitor_does_not_warn_about_observability():
+    engine, _, patterns = _make_patterns_engine()
+    written_df = engine.process_schema.return_value
+    report = MagicMock()
+    report.summary.return_value = {"status": "PASS", "passed": 1, "total_checks": 1}
+    engine.monitor = MagicMock()
+    engine.monitor.check_from_schema.return_value = report
+    schema = {
+        "tables": [{"name": "silver.orders", "alias": "ord"}],
+        "observability": {
+            "custom_checks": [
+                {"name": "negative_amount", "violations": ["amount:less_than:0"]},
+            ],
+        },
+    }
+
+    with patch("skifer.core.patterns.warn_best_effort") as warn:
+        patterns.run_process_to_table(schema, "gold", "fact_orders")
+
+    warn.assert_not_called()
+    assert engine._write_dataframe.call_args.args[0] is written_df
+
+
 def test_run_process_to_table_certified_schema_requires_store_and_monitor_before_processing():
     engine, _, patterns = _make_patterns_engine()
     engine.monitor = MagicMock()

@@ -10,6 +10,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from skifer.core.pipeline import declared_observability_checks
 from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.metadata_index import _inherit_registry_classifications
 
@@ -232,6 +233,17 @@ class PipelinePatterns:
             if result.state == "PROMOTED":
                 _index_promoted_metadata(e, schema_dict, fqn, result.run.run_id)
         else:
+            observability_checks = declared_observability_checks(schema_dict)
+            if (
+                observability_checks
+                and getattr(e, "monitor", None) is None
+                and not is_streaming
+            ):
+                warn_best_effort(
+                    "Observability checks will not run without a monitor: "
+                    f"{', '.join(observability_checks)}; pass "
+                    "monitor=DataMonitor(...) to SkiferEngine"
+                )
             e._write_dataframe(
                 df,
                 fqn,

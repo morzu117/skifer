@@ -13,10 +13,12 @@ import json
 import pathlib
 
 import pytest
+import yaml
 
 from skifer.core.json_schema import generate_json_schema
 from skifer.core.constants import CLASSIFICATION_LEVELS, VALID_CONTRACT_STATUSES
 from skifer.core.op_catalog import FILTER_OPERATORS, COLUMN_OPS
+from skifer.core.schema_loader import parse_schema
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +210,78 @@ class TestNonDrift:
             "schemas/skifer-pipeline.schema.json is stale. "
             "Regenerate it by running generate_json_schema() and writing the output."
         )
+
+
+@pytest.mark.skipif(not _HAS_JSONSCHEMA, reason="jsonschema not installed")
+def test_editor_schema_accepts_observability():
+    schema = generate_json_schema()
+    published_schema = _load_committed_schema()
+    assert published_schema == schema
+    violation_forms = [
+        ["amount:less_than:0"],
+        [{"column": "amount", "operator": "less_than", "value": 0}],
+        {"amount": {"less_than": 0}},
+    ]
+
+    for index, violations in enumerate(violation_forms):
+        document = {
+            "tables": [{"name": "silver.orders"}],
+            "select_final": [["amount", "amount"]],
+            "observability": {
+                "freshness": {
+                    "max_delay": "2h",
+                    "timestamp_column": "updated_at",
+                },
+                "volume": {
+                    "min_rows": 1,
+                    "max_rows": 100,
+                    "variation_threshold": 0.3,
+                },
+                "schema_drift": {"enabled": True},
+                "custom_checks": [
+                    {
+                        "sql": "SELECT COUNT(*) FROM {table}",
+                        "expect": 0,
+                        "severity": "critical",
+                    },
+                    {
+                        "name": f"negative_amount_{index}",
+                        "violations": violations,
+                        "max_violations": 0,
+                        "severity": "critical",
+                    },
+                ],
+            },
+        }
+        jsonschema.validate(document, schema)
+        jsonschema.validate(document, published_schema)
+        assert "observability" in parse_schema(yaml.safe_dump(document, sort_keys=False))
+
+    invalid_documents = [
+        {
+            "observability": {"unknown": True},
+        },
+        {
+            "observability": {
+                "custom_checks": [{"name": "missing_violations"}],
+            },
+        },
+        {
+            "observability": {
+                "custom_checks": [
+                    {
+                        "name": "mixed",
+                        "sql": "SELECT 1",
+                        "violations": ["amount:less_than:0"],
+                    }
+                ],
+            },
+        },
+    ]
+    for invalid in invalid_documents:
+        invalid["tables"] = [{"name": "silver.orders"}]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(invalid, schema)
 
 
 # ---------------------------------------------------------------------------

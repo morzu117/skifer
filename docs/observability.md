@@ -158,8 +158,10 @@ observability:
   schema_drift:
     enabled: true               # detect columns added or removed vs select_final
   custom_checks:
-    - sql: "SELECT COUNT(*) AS result FROM {table} WHERE amount < 0"
-      expect: 0
+    - name: negative_amount
+      violations:
+        - "amount:less_than:0"
+      max_violations: 0
       severity: critical
 ```
 
@@ -169,7 +171,26 @@ observability:
 | `volume.min_rows` / `max_rows` | `VolumeCheck` | Either bound is optional |
 | `volume.variation_threshold` | `VolumeVariationCheck` | Skipped silently if no history yet |
 | `schema_drift.enabled` | `SchemaDriftCheck` | Expected columns derived from `select_final` |
-| `custom_checks` | `CustomSqlCheck` | `{table}` placeholder replaced with actual FQN at runtime |
+| `custom_checks[].violations` | `ViolationCountCheck` | Filter grammar; the inclusive default is `max_violations: 0` |
+
+Legacy `custom_checks` with `sql` and `expect` remain loadable during the migration,
+but converting them is always a manual review. In particular, `expect: 3` means that
+the SQL scalar must equal three; `max_violations: 3` accepts every count from zero
+through three, so the two declarations are not equivalent.
+
+Filter value types matter when the checked column is text. The compact form
+`"v:less_than:10"` compares text (`v < '10'`), while a record with the YAML numeric
+value `{column: v, operator: less_than, value: 10}` compares numbers (`v < 10`). On
+the text values `'9'`, `'10'`, `'-1'`, `'+1'`, the measured violation counts are two
+and three respectively. Choose the form deliberately; Skifer does not rewrite one
+meaning into the other.
+
+Connector publication cannot evaluate `observability` checks, so it refuses before
+compilation or writing and names every unapplied check. `SkiferEngine` keeps its
+historical non-strict default: on a non-certified batch path without a monitor it
+names the checks in one warning before writing and continues unchanged. Pass
+`monitor=DataMonitor(...)` to `SkiferEngine` to evaluate them. Certified publication
+already requires a monitor and evaluates the checks on staging before promotion.
 
 ---
 

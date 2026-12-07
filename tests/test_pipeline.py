@@ -72,6 +72,24 @@ TABLE_MATERIALIZATION_YAML = PIPELINE_YAML + """
 materialization: table
 """
 
+OBSERVABILITY_YAML = PIPELINE_YAML + """
+observability:
+  freshness:
+    max_delay: 2h
+  volume:
+    min_rows: 1
+    variation_threshold: 0.3
+  schema_drift:
+    enabled: true
+  custom_checks:
+    - sql: SELECT COUNT(*) FROM {table}
+      expect: 0
+      severity: critical
+    - name: negative_amount
+      violations:
+        - id:less_than:0
+"""
+
 
 class MemoryConnector:
     def __init__(self, *, writes=("overwrite", "append")):
@@ -148,6 +166,22 @@ def test_publish_compiles_then_writes_the_requested_target():
     assert connector.calls[1][0:2] == ("write_table", "analytics.orders")
     assert 'FROM "main"."orders"' in connector.calls[1][2]
     assert connector.calls[1][3] == "overwrite"
+
+
+def test_publish_names_observability_checks_before_calling_connector():
+    connector = MemoryConnector()
+    message = (
+        "Connector publication cannot evaluate observability checks: "
+        "CustomSqlCheck, FreshnessCheck, SchemaDriftCheck, VolumeCheck, "
+        "VolumeVariationCheck, negative_amount; publish through SkiferEngine with a "
+        "monitor, or remove them"
+    )
+
+    with pytest.raises(PublicationRefused) as caught:
+        publish(_parsed(OBSERVABILITY_YAML), connector, "analytics.orders", "overwrite")
+
+    assert str(caught.value) == message
+    assert connector.calls == []
 
 
 @pytest.mark.parametrize(

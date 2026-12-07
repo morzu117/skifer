@@ -11,6 +11,34 @@ class PublicationRefused(ValueError):
     """Raised when a pipeline requires publication outside connector scope."""
 
 
+def declared_observability_checks(raw: dict) -> list[str]:
+    """Return sorted names or types for checks declared by ``observability``."""
+    observability = raw.get("observability")
+    if not isinstance(observability, dict):
+        return []
+
+    checks = []
+    if observability.get("freshness"):
+        checks.append("FreshnessCheck")
+    volume = observability.get("volume")
+    if volume:
+        checks.append("VolumeCheck")
+        if volume.get("variation_threshold") is not None:
+            checks.append("VolumeVariationCheck")
+    schema_drift = observability.get("schema_drift")
+    if schema_drift and schema_drift.get("enabled", False):
+        checks.append("SchemaDriftCheck")
+    for custom in observability.get("custom_checks", []):
+        name = custom.get("name")
+        if isinstance(name, str) and name.strip():
+            checks.append(name)
+        elif "violations" in custom:
+            checks.append("ViolationCountCheck")
+        else:
+            checks.append("CustomSqlCheck")
+    return sorted(checks)
+
+
 def report(parsed: ParsedSchema, connector: Any):
     """Return the capability report for the connector's declared dialect."""
     return capability_report(parsed, connector.capabilities.dialect)
@@ -39,6 +67,13 @@ def execute(parsed: ParsedSchema, connector: Any) -> ExecutionResult:
 def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
     """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
     raw = parsed.raw
+    observability_checks = declared_observability_checks(raw)
+    if observability_checks:
+        raise PublicationRefused(
+            "Connector publication cannot evaluate observability checks: "
+            f"{', '.join(observability_checks)}; publish through SkiferEngine with a "
+            "monitor, or remove them"
+        )
     if raw.get("data_product") is not None:
         raise PublicationRefused(
             "A pipeline declaring 'data_product' must be published through SkiferEngine."
