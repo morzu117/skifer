@@ -625,7 +625,7 @@ class ViolationCountCheck(DataContract):
 
 
 # ---------------------------------------------------------------------------
-# CustomSqlCheck
+# CustomSqlCheck  (Phase 2)
 # ---------------------------------------------------------------------------
 
 @dataclass

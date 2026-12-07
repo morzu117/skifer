@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 50.3 (part A re-dev 1) — legacy `custom_checks[].sql` entries remain
+  valid without a `name`, and strict raw-SQL refusal is propagated by monitors.**
 - **Plan 50.2 (part B re-dev 1) — structured `cron` schedules now reject every
   foreign key, with regression coverage for literal safety and canonical rendering.**
 - **Plan 50.2 (part A re-dev 1) — strict authoring now preserves author-visible

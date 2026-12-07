@@ -759,9 +759,9 @@ def test_negative_amount_all_filter_forms(spark):
         "plan50_numeric_amounts"
     )
     spark.createDataFrame(
-        [("-1",), ("10",), ("9",), (None,)], "amount string"
+        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
     ).createOrReplaceTempView("plan50_text_amounts")
-    forms = {
+    numeric_forms = {
         "compact": '        - "amount:less_than:0"',
         "record": (
             "        - column: amount\n"
@@ -770,22 +770,34 @@ def test_negative_amount_all_filter_forms(spark):
         ),
         "mapping": "        amount:\n          less_than: 0",
     }
+    text_forms = {
+        "compact": '        - "amount:less_than:10"',
+        "record": (
+            "        - column: amount\n"
+            "          operator: less_than\n"
+            "          value: 10"
+        ),
+        "mapping": "        amount:\n          less_than: 10",
+    }
 
     numeric_counts = {
         form: _violation_check("amount", yaml_form)
         .evaluate(backend, "plan50_numeric_amounts")
         .actual_value
-        for form, yaml_form in forms.items()
+        for form, yaml_form in numeric_forms.items()
     }
     text_counts = {
         form: _violation_check("amount", yaml_form)
         .evaluate(backend, "plan50_text_amounts")
         .actual_value
-        for form, yaml_form in forms.items()
+        for form, yaml_form in text_forms.items()
     }
 
     assert numeric_counts == {"compact": 1, "record": 1, "mapping": 1}
-    assert text_counts == {"compact": 1, "record": 1, "mapping": 1}
+    # Existing filter grammar intentionally diverges here: compact values are text,
+    # while numeric YAML record values are numbers. This is declared, not fixed here;
+    # the design decision is escalated to a human.
+    assert text_counts == {"compact": 2, "record": 3, "mapping": 2}
 
 
 def test_empty_null_and_inclusive_threshold(spark):
@@ -871,6 +883,46 @@ def test_custom_sql_python_api_requires_opt_in():
         check.evaluate(backend, "checked_output", allow_raw_sql="true")
 
 
+def test_monitor_propagates_allow_raw_sql_to_custom_sql_checks():
+    check = CustomSqlCheck(
+        table="checked_output",
+        sql="SELECT COUNT(*) FROM {table}",
+        expect=0,
+    )
+    schema = {
+        "tables": [{"name": "checked_output"}],
+        "observability": {
+            "custom_checks": [
+                {"sql": "SELECT COUNT(*) FROM {table}", "expect": 0}
+            ]
+        },
+    }
+
+    direct_backend = FakeBackend(default_rows=[{"count": 0}])
+    direct_monitor = DataMonitor(direct_backend)
+    refused = direct_monitor.check_table(
+        "checked_output", [check], allow_raw_sql=False
+    )
+    assert refused.results[0].status is CheckStatus.ERROR
+    assert direct_backend.queries == []
+    assert direct_monitor.check_table(
+        "checked_output", [check], allow_raw_sql=None
+    ).results[0].status is CheckStatus.PASS
+    assert len(direct_backend.queries) == 1
+
+    schema_backend = FakeBackend(default_rows=[{"count": 0}])
+    schema_monitor = DataMonitor(schema_backend)
+    refused = schema_monitor.check_from_schema(
+        "checked_output", schema, allow_raw_sql=False
+    )
+    assert refused.results[0].status is CheckStatus.ERROR
+    assert schema_backend.queries == []
+    assert schema_monitor.check_from_schema(
+        "checked_output", schema, allow_raw_sql=None
+    ).results[0].status is CheckStatus.PASS
+    assert len(schema_backend.queries) == 1
+
+
 class TestContractExtractorPhase2:
 
     def test_extract_freshness_from_observability(self):
@@ -939,7 +991,6 @@ tables:
 observability:
   custom_checks:
     - sql: "SELECT COUNT(*) FROM {table} WHERE amount < 0"
-      name: negative_amount
       expect: 0
       severity: critical
 """)

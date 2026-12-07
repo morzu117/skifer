@@ -1,8 +1,13 @@
 """Tests for observability contract extraction."""
-from skifer.core.schema_loader import parse_schema
+import pytest
+
+from skifer.core.schema_loader import (
+    _known_observability_output_columns,
+    parse_schema,
+)
 from skifer.observability.checks import LoadFreshnessCheck
 from skifer.observability.checks import CustomSqlCheck, ViolationCountCheck
-from skifer.observability.contracts import ContractExtractor
+from skifer.observability.contracts import ContractExtractor, _output_columns
 
 
 def test_sla_derives_load_freshness_check():
@@ -59,3 +64,42 @@ observability:
     assert contracts[0].severity == "critical"
     assert isinstance(contracts[1], CustomSqlCheck)
     assert contracts[1].expect == 0
+
+
+def test_legacy_custom_sql_entry_without_name_still_loads():
+    schema = parse_schema(
+        """
+tables:
+  - name: silver.orders
+observability:
+  custom_checks:
+    - sql: SELECT COUNT(*) FROM {table} WHERE amount < 0
+      expect: 0
+"""
+    )
+
+    contracts = ContractExtractor().extract(schema)
+
+    assert len(contracts) == 1
+    assert isinstance(contracts[0], CustomSqlCheck)
+    assert contracts[0].sql == "SELECT COUNT(*) FROM {table} WHERE amount < 0"
+    assert contracts[0].expect == 0
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"select_final": [["source", "renamed"]]},
+        {"select_final": [{"source": "source", "target": "renamed"}]},
+        {"select_final": ["published"]},
+        {"select_final": [["source", "renamed"]], "keep_all_columns": True},
+        {
+            "aggregate": {
+                "group_by": ["country"],
+                "measures": [{"source": "amount", "target": "total", "func": "sum"}],
+            }
+        },
+    ],
+)
+def test_observability_output_column_call_points_match(schema):
+    assert _output_columns(schema) == _known_observability_output_columns(schema)

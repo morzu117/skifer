@@ -97,22 +97,22 @@ class DataMonitor:
         """
         if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
             raise TypeError("allow_raw_sql must be a boolean or None")
-        if isinstance(self.tracer, NoOpTracer):
+
+        def run_check_table() -> MonitorReport:
             if allow_raw_sql is None:
                 return self._check_table(fqn, contracts, raise_on_critical)
             return self._check_table(
                 fqn, contracts, raise_on_critical, allow_raw_sql
             )
+
+        if isinstance(self.tracer, NoOpTracer):
+            return run_check_table()
         with configured_span_scope(
             self.tracer,
             "skifer.contract.evaluate",
             required=self.tracing_required,
         ):
-            if allow_raw_sql is None:
-                return self._check_table(fqn, contracts, raise_on_critical)
-            return self._check_table(
-                fqn, contracts, raise_on_critical, allow_raw_sql
-            )
+            return run_check_table()
 
     def _check_table(
         self,

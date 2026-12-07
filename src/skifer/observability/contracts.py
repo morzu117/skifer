@@ -19,6 +19,7 @@ Mapping rules (Phase 2 — observability: section):
 """
 from __future__ import annotations
 
+from skifer.core.schema_loader import _known_observability_output_columns
 from skifer.observability.checks import (
     DataContract,
     NullCheck,
@@ -215,22 +216,4 @@ class ContractExtractor:
 
 def _output_columns(schema_dict: dict) -> set[str] | None:
     """Names the published table carries, or ``None`` when the schema does not say."""
-    aggregate = schema_dict.get("aggregate")
-    if isinstance(aggregate, dict):
-        columns = set(aggregate.get("group_by") or [])
-        for measure in aggregate.get("measures") or []:
-            if isinstance(measure, dict) and measure.get("target"):
-                columns.add(measure["target"])
-        return columns
-    select_final = schema_dict.get("select_final")
-    if not select_final or schema_dict.get("keep_all_columns"):
-        return None
-    columns = set()
-    for entry in select_final:
-        if isinstance(entry, str):
-            columns.add(entry)
-        elif isinstance(entry, list) and entry:
-            columns.add(entry[1] if len(entry) >= 2 else entry[0])
-        elif isinstance(entry, dict):
-            columns.add(entry.get("target") or entry.get("source"))
-    return columns
+    return _known_observability_output_columns(schema_dict)

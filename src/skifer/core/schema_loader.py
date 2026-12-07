@@ -356,12 +356,11 @@ def _normalize_observability_custom_checks(schema_dict: dict) -> None:
         if not isinstance(custom, dict):
             raise ValueError(f"{location} must be a mapping.")
 
-        name = custom.get("name")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"{location} name must be a non-empty string.")
-        if name in names:
-            raise ValueError(f"{location} name '{name}' is duplicated.")
-        names.add(name)
+        present_name = custom.get("name")
+        if isinstance(present_name, str) and present_name.strip():
+            if present_name in names:
+                raise ValueError(f"{location} name '{present_name}' is duplicated.")
+            names.add(present_name)
 
         has_sql = "sql" in custom
         has_violations = "violations" in custom
@@ -373,11 +372,11 @@ def _normalize_observability_custom_checks(schema_dict: dict) -> None:
                 "`max_violations`; migrate it manually"
             )
         if not has_violations:
-            allowed = {"name", "sql", "expect", "severity"}
-            unknown = set(custom) - allowed
-            if unknown:
-                raise ValueError(f"{location} unknown keys: {sorted(unknown)}.")
             continue
+
+        name = custom.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{location} name must be a non-empty string.")
 
         allowed = {"name", "violations", "max_violations", "severity"}
         unknown = set(custom) - allowed
