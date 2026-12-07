@@ -117,6 +117,9 @@ precedence. The payload allows 512 characters and 32 nested parentheses or unary
 minuses. The arithmetic tree also allows up to 32 operator levels. A trailing decimal point, exponent, quoted name or function call fails
 validation. A null operand produces a null result.
 
+In a flat chain such as `a+b+c`, each operator counts as one level of nested
+operations. A sum of 33 operands reaches the 32-level limit.
+
 Division preserves fractions for integer inputs on Spark, DuckDB and Snowflake.
 With a zero divisor, Spark ANSI raises `DIVIDE_BY_ZERO` (ANSI off returns null).
 DuckDB returns signed infinity for a nonzero dividend and NaN for zero over zero.

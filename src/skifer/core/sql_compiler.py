@@ -19,8 +19,10 @@ import hashlib
 import json
 import logging
 import re
+from contextvars import ContextVar
 from functools import wraps
 from typing import Any, Callable
+from uuid import uuid4
 
 from skifer.core.capability_matrix import Refused, Status, capability
 from skifer.core.dialect import TARGETS, DialectError, render
@@ -335,6 +337,9 @@ _SQL_FILTER_DISPATCH: dict = {
     "not_between": lambda c, f: _between_sql(c, f, negate=True),
 }
 
+_calc_division_marker: ContextVar[str | None] = ContextVar("calc_division_marker", default=None)
+
+
 def _calc_sql(node):
     if node.kind == "column":
         return quote_ident(node.value)
@@ -343,6 +348,8 @@ def _calc_sql(node):
     if node.kind == "neg":
         return f"(-{_calc_sql(node.children[0])})"
     left, right = node.children
+    if node.kind == "/" and (marker := _calc_division_marker.get()):
+        return f"({marker}({_calc_sql(left)}, {_calc_sql(right)}))"
     return f"({_calc_sql(left)} {node.kind} {_calc_sql(right)})"
 
 
@@ -850,6 +857,17 @@ def compile_select(
     ]
     if refused:
         raise SqlCompilationError(f"Capabilities refused for {dialect!r}: " + "; ".join(refused))
+    marker = None
+    if "calc:division" in report and dialect in ("duckdb", "snowflake"):
+        marker = f"_skifer_calc_div_{uuid4().hex}"
+    token = _calc_division_marker.set(marker)
+    try:
+        return _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker)
+    finally:
+        _calc_division_marker.reset(token)
+
+
+def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     resolve = resolve_table or (lambda name: name)
 
     ctes = ",\n".join(
@@ -891,10 +909,10 @@ def compile_select(
         body = f"SELECT {projection}\nFROM {join_tree}{where_clause}"
 
     try:
-        if "calc:division" in report and dialect in ("duckdb", "snowflake"):
+        if marker:
             from skifer.core.dialect import _render
 
-            return _render(f"WITH {ctes}\n{body}", dialect, native_division=True)
+            return _render(f"WITH {ctes}\n{body}", dialect, division_marker=marker)
         return render(f"WITH {ctes}\n{body}", dialect)
     except DialectError as exc:
         raise SqlCompilationError(str(exc)) from exc

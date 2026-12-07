@@ -170,6 +170,9 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
         ),
     }
     conditional = {
+        "op:bool": Conditional(
+            "T-SQL has no BOOLEAN type; boolean literals render as CAST(1 AS BIT) or CAST(0 AS BIT)"
+        ),
         "op:cast": Conditional(
             "TRY_CAST returns NULL where Spark ANSI raises; sqlglot maps type names, and the Fabric guard "
             "refuses DECIMAL or BINARY without parameters"

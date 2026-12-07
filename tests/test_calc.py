@@ -154,3 +154,60 @@ def test_calc_bool_strict_authoring_and_lint(tmp_path):
     scripts.mkdir(parents=True)
     (scripts / "calc.yaml").write_text(source)
     assert run_lint(argparse.Namespace(root=str(tmp_path), json=False)) == 0
+
+
+def test_calc_flat_chain_depth_limit(monkeypatch):
+    from unittest.mock import Mock
+    from skifer.core import authoring_policy
+
+    policy = Mock(wraps=authoring_policy.enforce_authoring)
+    monkeypatch.setattr(authoring_policy, "enforce_authoring", policy)
+    parse_schema(pipeline("calc:" + "+".join(["a"] * 33)))
+    policy.assert_called_once()
+    policy.reset_mock()
+    with pytest.raises(ValueError, match=(
+        r"\[select_final\[0\]\.ops\[0\]\] calc:.*"
+        r"limited to 32 levels of nested operations; a flat a\+b\+\.\.\. chain counts one level per operator"
+    )):
+        parse_schema(pipeline("calc:" + "+".join(["a"] * 34)))
+    policy.assert_not_called()
+
+
+def _mixed_division_schema():
+    source = yaml.safe_load(pipeline("expr:a / b"))
+    source["select_final"][0][1] = "legacy"
+    source["select_final"].append(["a", "native", ["calc:a / b"]])
+    return parse_to_ir(parse_schema(yaml.safe_dump(source), allow_raw_sql=True))
+
+
+@pytest.mark.parametrize("target", ["duckdb", "snowflake"])
+def test_mixed_division_refused_before_resolving_tables(target):
+    from unittest.mock import Mock
+
+    resolve = Mock()
+    with pytest.raises(SqlCompilationError, match="op:expr"):
+        compile_select(_mixed_division_schema(), resolve, allow_raw_sql=True, dialect=target)
+    resolve.assert_not_called()
+
+
+def test_duckdb_native_division_is_scoped_to_calc(monkeypatch):
+    from skifer.core import sql_compiler
+    from skifer.core.capability_matrix import Supported
+
+    # Both historical revisions refuse op:expr on DuckDB. Isolate rendering
+    # beneath that gate and compare the two projections to their historical SQL.
+    capability = sql_compiler.capability
+    monkeypatch.setattr(sql_compiler, "capability", lambda target, key: (
+        Supported() if (target, key) == ("duckdb", "op:expr") else capability(target, key)
+    ))
+    sql = compile_select(_mixed_division_schema(), allow_raw_sql=True, dialect="duckdb")
+    assert sql == (
+        'WITH "c" AS (SELECT * FROM "calc_inputs") SELECT '
+        '(a / NULLIF(b, 0)) AS "legacy", ("a" / "b") AS "native" FROM "c"'
+    )
+
+
+@pytest.mark.parametrize("target", ["duckdb", "snowflake"])
+def test_nested_calc_divisions_render_from_the_leaves(target):
+    parsed = parse_to_ir(parse_schema(pipeline("calc:(a / b) / (b / a)")))
+    assert '(("a" / "b") / ("b" / "a")) AS "out"' in compile_select(parsed, dialect=target)

@@ -90,7 +90,10 @@ def parse_calc(source: str) -> CalcNode:
     if current is not None:
         raise ValueError(f"unexpected token {current!r}")
     if node.depth() > 32:
-        raise ValueError("arithmetic tree exceeds 32 levels")
+        raise ValueError(
+            "expression is limited to 32 levels of nested operations; "
+            "a flat a+b+... chain counts one level per operator"
+        )
     return node
 
 

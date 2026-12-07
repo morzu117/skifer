@@ -152,6 +152,9 @@ for _key in ("filter:sql", "op:expr"):
     _matrix["fabric"][_key] = Refused(
         "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
     )
+_matrix["fabric"]["op:bool"] = Conditional(
+    "T-SQL has no BOOLEAN type; boolean literals render as CAST(1 AS BIT) or CAST(0 AS BIT)"
+)
 _matrix["fabric"]["calc:division"] = Refused("T-SQL integer division truncates when both operands are integers")
 _matrix["fabric"]["op:split"] = Refused(
     "T-SQL has no indexable SPLIT scalar function; STRING_SPLIT is a table-valued function"

@@ -396,10 +396,10 @@ def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
 
 def render(sql: str, target: str) -> str:
     """Render one statement; Databricks preserves the source byte for byte."""
-    return _render(sql, target, native_division=False)
+    return _render(sql, target, division_marker=None)
 
 
-def _render(sql: str, target: str, *, native_division: bool) -> str:
+def _render(sql: str, target: str, *, division_marker: str | None) -> str:
     if target not in TARGETS:
         raise DialectError(f"Unknown SQL dialect {target!r}; expected one of {TARGETS}.")
     if target == "databricks":
@@ -430,14 +430,17 @@ def _render(sql: str, target: str, *, native_division: bool) -> str:
             pass
         raise DialectError("SQL cannot be rendered for 'fabric'.") from None
     try:
-        if native_division:
-            # Compiled portable pipelines only emit division for calc nodes.
-            # Keep the Spark reader for every other expression in the statement.
+        if division_marker:
+            # Only calc emits this per-compilation function. Nested calls are
+            # replaced from the leaves up, preserving the surrounding Spark AST.
             parsed = sqlglot.parse(source, read="spark")
             if len(parsed) != 1 or parsed[0] is None:
                 raise DialectError("SQL must render to exactly one statement.")
-            for division in parsed[0].find_all(exp.Div):
-                division.set("safe", False)
+            calls = list(parsed[0].find_all(exp.Anonymous))
+            for call in reversed(calls):
+                if call.name.lower() == division_marker:
+                    left, right = call.expressions
+                    call.replace(exp.Div(this=left, expression=right, typed=False, safe=False))
             return parsed[0].sql(target, unsupported_level=ErrorLevel.RAISE, identify=target == "snowflake")
         statements = sqlglot.transpile(
             source, read="spark", write=target, unsupported_level=ErrorLevel.RAISE,

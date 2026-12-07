@@ -54,6 +54,10 @@ def _yaml(*, table=None, **parts):
 
 
 CALC_CASES = [
+    ParityCase("calc_large_integer", _yaml(
+        table={"name": "orders", "alias": "ord", "fields": [["order_id", "a"]]},
+        select_final=[["a", "out", ["calc:a + 9223372036854775808"]]],
+    )),
     ParityCase("calc_product", _yaml(select_final=[["order_id", "out", ["calc:-(amount + 1) * 2"]]])),
     ParityCase("calc_quotient", _yaml(select_final=[["order_id", "out", ["calc:order_id / 2"]]]), {
         "calc:division": "fractional parity for nonzero divisors; DuckDB uses IEEE infinity/NaN at zero and Spark ANSI raises",
