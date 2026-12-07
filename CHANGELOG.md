@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Plan 50.13 (part B, analyzer) — simple arithmetic projections translate to verified `calc:` operations. The emission report identifies divergent formulas for the same output.
+  Divisions marked typed or safe by the source dialect require curation.
 - Plan 50.12 (D8) — the three filter forms (compact string, entry, mapping) now give the same result: filter values are rendered as text literals and compared in the column's type, on compiled SQL and the Spark DataFrame path; materialized views whose entry-form filter carries a YAML number are recreated once.
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 

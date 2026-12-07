@@ -515,3 +515,34 @@ def test_calc_refusal_has_no_schema(tmp_path, expression, reason):
     residue, = mapped.blocking_residues
     assert residue.code == "expression_needs_curation"
     assert reason in residue.message
+
+
+def test_databricks_division_verifies_as_calc(tmp_path):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    stmt = parse_script(path, dialect="databricks")[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", ["calc:a / b"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "tsql", "spark"])
+def test_dialect_division_refusal_has_no_schema(tmp_path, dialect):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    mapped = map_statement(parse_script(path, dialect=dialect)[0])
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"
+    assert "division" in residue.message
+    assert dialect in residue.message
+
+
+@pytest.mark.parametrize("expression", ["1e3 * a", "0x10 + a"])
+def test_exotic_numeric_literal_refusal_has_no_schema(tmp_path, expression):
+    path = tmp_path / "literal.sql"
+    path.write_text(f"SELECT {expression} AS result FROM orders")
+    mapped = map_statement(parse_script(path, dialect="databricks")[0])
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"

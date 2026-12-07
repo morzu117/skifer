@@ -645,8 +645,13 @@ def _render_calc(expr) -> str:
     qualifiers = {}
 
     def render(node, depth):
-        if depth > 64:  # parse_calc allows 32 operator levels and 32 parentheses.
+        # Only guard Python recursion on pathological ASTs here. After rendering,
+        # parse_calc enforces the 32-level authoring limit.
+        if depth > 64:
             raise ValueError("calc nesting exceeds 32 levels")
+        if isinstance(node, exp.Div) and (node.args.get("typed") or node.args.get("safe")):
+            dialect = node.meta.get("source_dialect", "unknown")
+            raise ValueError(f"division in source dialect '{dialect}' has typed or safe semantics")
         if type(node) in operators:
             return f"{render(node.this, depth + 1)} {operators[type(node)]} {render(node.expression, depth + 1)}"
         if isinstance(node, exp.Paren):

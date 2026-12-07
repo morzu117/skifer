@@ -65,6 +65,9 @@ def _parse_raw_statements(raws: list[RawStatement], *, dialect: str) -> list[Sta
             ast = sqlglot.parse_one(raw.text, dialect=dialect)
         except Exception as exc:  # sqlglot's own ParseError/TokenizeError
             raise StatementParseError(raw, exc) from exc
+        # Keep the source dialect with each division when the splitter copies subtrees.
+        for division in ast.find_all(sqlglot.exp.Div):
+            division.meta["source_dialect"] = dialect
         statements.append(Statement(source_path=raw.source_path, line=raw.line, text=raw.text, ast=ast))
     return statements
 
