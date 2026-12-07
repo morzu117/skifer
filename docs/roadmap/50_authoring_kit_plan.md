@@ -270,6 +270,9 @@ et **D4, D5, D6**, recommandations retenues.
 | **D5** ✔ | Étendue du check déclaratif en v1 | **Arbitré.** `violations` en ET, compte et borne inclusive, qualifié sur Spark ; le OU est reporté. | Livrer `violation_groups` dès la v1 si un cas métier exige un compte unique sur des groupes qui se chevauchent. | 50.3 |
 | **D6** ✔ | Périmètre du kit | **Arbitré.** Guide livré dans le wheel `skifer`, `skifer guide`, `skifer init`, un même bloc court dans `AGENTS.md` et `CLAUDE.md`, schéma JSON branché à l'éditeur, `skifer lint`. Pas de skill propre à un client, pas de `skifer doctor`. | Faire dépendre la réussite d'une skill d'un seul client. | 50.6, 50.9 |
 | **D7** ✔ | Recette d'usage | **Arbitré.** Seuils fixés **avant** la mesure A : zéro violation critique livrée comme succès, au moins 16 réussites autonomes sur 18 pour **chaque** agent, deux essais humains sur les tâches 1 et 3. | Une campagne plus petite, effectifs et critère révisés publiés avant la mesure. Le coût en appels d'agents n'est pas chiffré. | 50.0, 50.11 |
+| **D8** ✔ | Même résultat quelle que soit la forme d'un filtre | **Arbitré le 7 décembre 2026.** La comparaison se fait **dans le type de la colonne** : la valeur d'un filtre est rendue en littéral texte dans les trois formes (chaîne compacte, fiche, mapping), sur les deux chemins (SQL compilé et Spark DataFrame), et le moteur la convertit au type de la colonne. | Typer par la valeur (une valeur numérique devient un nombre) : faux sur les codes à zéro initial, erreurs en mode ANSI de Spark 4 sur une colonne texte. Conséquence assumée : le hash de définition des MV dont un filtre en fiche porte un nombre YAML change une fois. | 50.12 |
+| **D9** ✔ | Arithmétique sans SQL | **Arbitré le 7 décembre 2026.** Une opération `calc:` à grammaire **fermée** : nombres, noms de colonnes, `+ - * /`, parenthèses, moins unaire — analysée et compilée par Skifer, jamais transmise telle quelle au moteur. Exemple : `[amount, net, ["calc:amount * (1 - margin_rate)"]]`. | Opérations chaînées (`mul:1.2`, `sub:col:cost`) : une expression imbriquée exige des colonnes intermédiaires. | 50.13 |
+| **D10** ✔ | Littéral booléen | **Arbitré le 7 décembre 2026.** Une nouvelle opération `bool:true` / `bool:false` (aussi en `then:` / `else:`). `lit:` ne change pas de sens. | Typer `lit:` : changerait le sens de YAML existants où `lit:true` produit le texte `'true'`. | 50.13 |
 
 ### 6.1 D1 — où vit `SKIFER_PROVIDER`
 
@@ -488,6 +491,39 @@ diagnostic, la commande d'inventaire (`skifer lint`) et les migrations.
 
 **Terminé quand** les wheels seuls ont le défaut strict et que le mode historique reste testé.
 
+### Jalon J2 bis — Suites arbitrées le 7 décembre 2026
+
+Issues de la mesure : la divergence des formes de filtre sur colonne texte a été **mesurée** en
+50.3 (compacte `v < '10'` → 2 lignes, fiche `v < 10` → 3, sur `'9','10','-1','+1'`) ; la campagne A
+(50.0) a montré les agents recourant à `expr:` faute d'arithmétique et de littéral booléen
+(`then:expr:true`, `expr:coalesce(amount < 0, false)`, `amount * 1.2`).
+
+#### 50.12 ⚖ D8 — Un filtre donne le même résultat quelle que soit sa forme (M, 4 à 6 h) · après 50.7
+
+**Spécification.** Les trois formes d'un même filtre (chaîne, fiche, mapping) produisent le même
+prédicat et le même résultat, sur le SQL compilé (tous dialectes) et sur le chemin Spark DataFrame,
+dans `filter`, `filter_groups`, `where`, `where_groups`, `having`, les conditions `when`, le filtre
+déclaratif du loader et `custom_checks[].violations`. La valeur est comparée dans le type de la
+colonne (D8). Le hash de définition des MV concernées change une fois : c'est documenté.
+
+**Tests.** `test_filter_forms_agree_on_text_column`, `test_filter_forms_agree_on_numeric_column`,
+`test_filter_forms_agree_across_dialects` (parité exécutée sur Spark et DuckDB),
+`test_dataframe_and_sql_paths_agree`.
+
+#### 50.13 ⚖ D9, D10 — Arithmétique `calc:` et littéral `bool:` (M, 6 à 9 h) · après 50.12
+
+**Spécification.** `calc:` (D9) et `bool:` (D10) entrent dans le catalogue (`op_catalog.py`), le
+compilateur SQL, le backend Spark, l'IR, le JSON Schema, la politique d'auteur (ce ne sont pas du
+SQL d'auteur), le lint, l'analyseur de SQL historique (qui traduit désormais l'arithmétique simple
+au lieu de la laisser en `needs_curation`) et la doc. Refus localisés d'une expression hors
+grammaire (fonction, chaîne, opérateur inconnu, identifiant non conforme).
+
+**Tests.** `test_calc_grammar_is_closed`, `test_calc_matches_on_spark_and_sql`,
+`test_bool_literal_is_boolean`, `test_analyzer_translates_simple_arithmetic`.
+
+**Condition B (50.11), arbitré le 7 décembre 2026** : l'installation évaluée inclut
+`skifer-duckdb`, pour que le cas 04 soit notable sur sa liaison SQL.
+
 ### Jalon J3 — Le même notebook écrit et montre son résultat sur deux liaisons
 
 #### 50.8 ⚖ D1 — `open_project()`, `run_from_yaml()` et `preview()` (L, 8 à 12 h) · après 50.7, 49.5, 49.7 amendé
@@ -691,7 +727,9 @@ Page mémoire de la phase : `skifer/plan/plan50-authoring-kit`. Leçons transver
 |---|---|
 | Décisions D1 – D7 | Arbitrées les 4 et 5 décembre 2026 ; D1 = `SKIFER_PROVIDER` non commité + bloc `providers:` (§6.1) |
 | Amendement de 49.7 | Appliqué au document du Plan 49 |
-| 50.0 – 50.11 | Non commencés |
+| 50.0 – 50.7 | Livrés (PR #72 et #73) ; condition A jouée et consignée dans `50_authoring_evaluation.md` |
+| 50.12 – 50.13 | Arbitrés le 7 décembre 2026 (D8 – D10) ; en cours |
+| 50.8 – 50.11 | Non commencés |
 
 **Reprise par les agents de la chaîne.** Premier point : **50.1** (documentation et test, aucun
 comportement de bibliothèque modifié), puis 50.0 ; ensuite 50.2 – 50.7 et, sans dépendance
