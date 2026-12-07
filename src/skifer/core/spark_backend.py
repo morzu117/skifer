@@ -3,6 +3,8 @@ SparkBackend — the PySpark/Databricks runtime backend of Skifer.
 Encapsulates all PySpark-specific code for use with SkiferEngine.
 """
 from __future__ import annotations
+from operator import add, mul, sub, truediv
+from decimal import Decimal
 import logging
 import time
 from functools import reduce
@@ -131,6 +133,20 @@ def _check_op_arity(name: str, op: Any) -> None:
         "[substring:1,7] is two items."
     )
 
+def _calc_column(node):
+    if node.kind == "column":
+        return F.col(node.value)
+    if node.kind == "number":
+        if "." in node.value or int(node.value) > 2**63 - 1:
+            return F.lit(Decimal(node.value))
+        return F.lit(int(node.value))
+    if node.kind == "neg":
+        return -_calc_column(node.children[0])
+    left, right = node.children
+    operation = {"+": add, "-": sub, "*": mul, "/": truediv}
+    return operation[node.kind](_calc_column(left), _calc_column(right))
+
+
 # Op dispatch: (c: Column, op: ParsedOp) -> Column (value)
 _SPARK_OP_DISPATCH: dict = {
     "cast":      lambda c, op: c.cast("timestamp") if op.args[0].lower() in ("datetime", "timestamp") else c.cast(op.args[0]),
@@ -149,6 +165,8 @@ _SPARK_OP_DISPATCH: dict = {
     "coalesce":  lambda c, op: F.coalesce(c, _smart_lit_spark(",".join(map(str, op.args)))),
     "nvl":       lambda c, op: F.coalesce(c, _smart_lit_spark(",".join(map(str, op.args)))),
     "col":       lambda c, op: F.col(f"`{op.args[0]}`") if op.args else c,
+    "calc":      lambda c, op: _calc_column(op.calc),
+    "bool":      lambda c, op: F.lit(op.boolean),
     "lit":       lambda c, op: _smart_lit_spark(",".join(map(str, op.args))),
 }
 

@@ -335,6 +335,17 @@ _SQL_FILTER_DISPATCH: dict = {
     "not_between": lambda c, f: _between_sql(c, f, negate=True),
 }
 
+def _calc_sql(node):
+    if node.kind == "column":
+        return quote_ident(node.value)
+    if node.kind == "number":
+        return "0" + node.value if node.value.startswith(".") else node.value
+    if node.kind == "neg":
+        return f"(-{_calc_sql(node.children[0])})"
+    left, right = node.children
+    return f"({_calc_sql(left)} {node.kind} {_calc_sql(right)})"
+
+
 # Op dispatch: (c: str, op: ParsedOp) -> str (value SQL)
 _SQL_OP_DISPATCH: dict = {
     "cast":      lambda c, op: f"CAST({c} AS {validate_cast_type(','.join(map(str, op.args)))})",
@@ -351,6 +362,8 @@ _SQL_OP_DISPATCH: dict = {
     "coalesce":  lambda c, op: f"COALESCE({c}, {smart_literal(','.join(map(str, op.args)))})",
     "nvl":       lambda c, op: f"COALESCE({c}, {smart_literal(','.join(map(str, op.args)))})",
     "col":       lambda c, op: quote_ident(op.args[0]) if op.args else c,
+    "calc":      lambda c, op: _calc_sql(op.calc),
+    "bool":      lambda c, op: "TRUE" if op.boolean else "FALSE",
     "lit":       lambda c, op: smart_literal(",".join(map(str, op.args))),
 }
 
@@ -704,6 +717,8 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
             keys.update(_value_capabilities(canonical, item.value))
 
     def operation(op):
+        if op.name == "calc" and op.calc.contains_division():
+            keys.add("calc:division")
         keys.add(f"op:{op.name}")
         raw_arg = ",".join(str(arg) for arg in op.args)
         if op.name == "when":
@@ -876,6 +891,10 @@ def compile_select(
         body = f"SELECT {projection}\nFROM {join_tree}{where_clause}"
 
     try:
+        if "calc:division" in report and dialect in ("duckdb", "snowflake"):
+            from skifer.core.dialect import _render
+
+            return _render(f"WITH {ctes}\n{body}", dialect, native_division=True)
         return render(f"WITH {ctes}\n{body}", dialect)
     except DialectError as exc:
         raise SqlCompilationError(str(exc)) from exc

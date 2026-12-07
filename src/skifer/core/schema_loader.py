@@ -32,6 +32,8 @@ from skifer.core.op_catalog import (
     COLUMN_OPS,
     resolve_aggregate_function,
     resolve_filter_operator,
+    parse_bool,
+    parse_calc,
     resolve_column_op,
     suggest,
 )
@@ -615,23 +617,54 @@ def _validate_compact_when_chain(ops: list, context: str, errors: list) -> None:
         )
 
 
+def _validate_value_payload(value, location: str, errors: list) -> None:
+    if isinstance(value, dict):
+        for key in ("then", "else"):
+            if key in value:
+                _validate_value_payload(value[key], location, errors)
+        return
+    if not isinstance(value, str):
+        return
+    name, _, arg = value.partition(":")
+    while name.strip() in ("then", "else"):
+        name, _, arg = arg.partition(":")
+    name = name.strip().lower()
+    if name not in ("calc", "bool"):
+        return
+    try:
+        if name == "calc":
+            parse_calc(arg)
+        else:
+            parse_bool(arg)
+    except ValueError as exc:
+        errors.append(f"  [{location}] {name}: {exc}")
+
+
 def _validate_ops_in_select_list(select_list: list, section_name: str, errors: list) -> None:
     """Validate all op-strings within a select_final / add_columns list."""
     if not select_list:
         return
+    row_index = -1
     for row in select_list:
+        row_index += 1
+        op_index = -1
         if isinstance(row, list):
             ops = row[2] if len(row) > 2 else []
             context = f"{section_name}[target={row[1] if len(row) > 1 else '?'}]"
             # Compact when/then/else structural check (before per-op validation)
             _validate_compact_when_chain(ops if isinstance(ops, list) else [], context, errors)
             for op_str in (ops if isinstance(ops, list) else [ops]):
+                op_index += 1
+                _validate_value_payload(op_str, f"{section_name}[{row_index}].ops[{op_index}]", errors)
                 _validate_col_op_str(op_str, context, errors)
         elif isinstance(row, dict):
             target = row.get("target", "?")
             context = f"{section_name}[target={target}]"
             for op_entry in row.get("ops", []):
+                op_index += 1
+                location = f"{section_name}[{row_index}].ops[{op_index}]"
                 if isinstance(op_entry, str):
+                    _validate_value_payload(op_entry, location, errors)
                     _validate_col_op_str(op_entry, context, errors)
                 elif isinstance(op_entry, dict):
                     # Dict form: {when: "equals:DONE", then: "lit:Paid"} or {else: "lit:Unknown"}
@@ -648,6 +681,7 @@ def _validate_ops_in_select_list(select_list: list, section_name: str, errors: l
                                     f"  Valid condition operators: {sorted(FILTER_OPERATORS.keys())}"
                                 )
                         elif key in ("then", "else"):
+                            _validate_value_payload(val, location, errors)
                             _validate_col_op_str(str(val), f"{context}/{key}", errors)
 
 

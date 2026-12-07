@@ -53,6 +53,20 @@ def _yaml(*, table=None, **parts):
     return yaml.safe_dump({"tables": [table or {"name": "orders", "alias": "ord"}], **parts})
 
 
+CALC_CASES = [
+    ParityCase("calc_product", _yaml(select_final=[["order_id", "out", ["calc:-(amount + 1) * 2"]]])),
+    ParityCase("calc_quotient", _yaml(select_final=[["order_id", "out", ["calc:order_id / 2"]]]), {
+        "calc:division": "fractional parity for nonzero divisors; DuckDB uses IEEE infinity/NaN at zero and Spark ANSI raises",
+    }),
+    ParityCase("bool_literal", _yaml(select_final=[["order_id", "out", ["bool:true"]]])),
+]
+
+
+@pytest.mark.parametrize("case", CALC_CASES, ids=lambda case: case.id)
+def test_calc_bool_three_way_parity(parity_spark, duck, case):
+    assert_three_way(parity_spark, duck, case.yaml)
+
+
 CASES = [
     ParityCase("comparison_filters", _yaml(
         table={"name": "orders", "alias": "ord", "filter": [
@@ -278,6 +292,15 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
                 assert key not in case.condition, (case.id, key)
         exercised.update(keys)
         conditioned.update(case.condition)
+    for case in CALC_CASES:
+        keys = used_capabilities(parse_to_ir(parse_schema(case.yaml)))
+        assert case.condition == {
+            key: capability("duckdb", key).reason for key in keys
+            if isinstance(capability("duckdb", key), Conditional)
+        }
+        assert all(not isinstance(capability("duckdb", key), Refused) for key in keys)
+        exercised.update(keys)
+        conditioned.update(case.condition)
     refused = {key for key, _ in REFUSED_CASES}
     supported = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Supported)}
     conditional = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Conditional)}
@@ -287,4 +310,4 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 59
+    assert len(MATRIX["duckdb"]) == 62

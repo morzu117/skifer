@@ -34,6 +34,7 @@ Status = Supported | Conditional | Refused
 # Deliberately enumerated, not generated from op_catalog: adding a language
 # operation must fail the drift guard until its capability is declared here.
 _KEYS = frozenset({
+    "op:calc", "op:bool", "calc:division",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
     "filter:less_than_equal", "filter:in", "filter:not_in", "filter:between",
@@ -54,6 +55,7 @@ _KEYS = frozenset({
 
 # Only these explicitly named keys have unconditional executed parity evidence.
 _DUCKDB_PROVEN = frozenset({
+    "op:calc", "op:bool",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
     "filter:less_than_equal", "filter:in", "filter:not_in", "filter:between",
@@ -105,6 +107,9 @@ for _key in ("agg:first", "agg:last"):
 for _key in ("join:left_semi", "join:left_anti"):
     _matrix["snowflake"][_key] = Refused("no SEMI/ANTI JOIN syntax on this target")
 
+_matrix["duckdb"]["calc:division"] = Conditional(
+    "fractional parity for nonzero divisors; DuckDB uses IEEE infinity/NaN at zero and Spark ANSI raises"
+)
 _matrix["duckdb"]["op:cast"] = Conditional(
     'TRY_CAST on DuckDB: a double->int cast truncates on Spark but rounds on DuckDB, and an '
     'unconvertible value raises on Spark (ANSI) but yields NULL on DuckDB; parity proven for '
@@ -147,6 +152,7 @@ for _key in ("filter:sql", "op:expr"):
     _matrix["fabric"][_key] = Refused(
         "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
     )
+_matrix["fabric"]["calc:division"] = Refused("T-SQL integer division truncates when both operands are integers")
 _matrix["fabric"]["op:split"] = Refused(
     "T-SQL has no indexable SPLIT scalar function; STRING_SPLIT is a table-valued function"
 )

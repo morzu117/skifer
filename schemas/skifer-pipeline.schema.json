@@ -602,7 +602,7 @@
       ]
     },
     "ColumnOpString": {
-      "description": "Column operation string \u2014 e.g. 'cast:double', 'round:2', 'upper'. Known op names: ['abs', 'cast', 'ceil', 'coalesce', 'col', 'else', 'expr', 'length', 'lit', 'lower', 'nvl', 'round', 'split', 'substring', 'then', 'to_date', 'trim', 'upper', 'when'].",
+      "description": "Column operation string \u2014 e.g. 'cast:double', 'round:2', 'upper'. Known op names: ['abs', 'bool', 'calc', 'cast', 'ceil', 'coalesce', 'col', 'else', 'expr', 'length', 'lit', 'lower', 'nvl', 'round', 'split', 'substring', 'then', 'to_date', 'trim', 'upper', 'when'].",
       "type": "string"
     },
     "ColumnOpDict": {

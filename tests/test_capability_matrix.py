@@ -17,6 +17,7 @@ from tests.parity.test_three_way_parity import CASES, _yaml
 
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
+    | {"calc:division"}
     | {f"op:{key}" for key in COLUMN_OPS}
     | {f"agg:{key}" for key in AGGREGATE_FUNCTIONS}
     | {f"join:{key}" for key in VALID_JOIN_TYPES | set(_JOIN_TYPE_ALIASES.values())}
@@ -145,6 +146,7 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
     expected = Conditional("parity not executed against a Fabric Warehouse")
     base = expected
     refused = {
+        "calc:division": Refused("T-SQL integer division truncates when both operands are integers"),
         "filter:sql": Refused(
             "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
         ),

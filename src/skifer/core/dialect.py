@@ -12,6 +12,7 @@ TARGETS = ("databricks", "duckdb", "snowflake", "fabric")
 # remain lazily imported. This is the complete AST surface accepted on both sides of
 # the Fabric render. A valid T-SQL construct absent here is refused until reviewed.
 FABRIC_ALLOWED_NODE_CLASSES = frozenset({
+    "Add", "Sub", "Mul", "Neg", "Boolean",
     "Abs", "Alias", "And", "Anonymous", "ApproxDistinct", "Avg", "Between",
     "CTE", "Case", "Cast", "Ceil", "Coalesce", "Column", "Count", "DataType",
     "DataTypeParam", "Distinct", "EQ", "Except", "Exists", "From", "GT", "GTE",
@@ -372,6 +373,8 @@ def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
     _guard_fabric_rendered(statement, exp, rendered=False)
 
     def correct_function_name(node):
+        if isinstance(node, exp.Boolean):
+            return exp.cast(exp.Literal.number(int(node.this)), "BIT", dialect="fabric")
         if isinstance(node, exp.Variance):
             return exp.Anonymous(this="VAR", expressions=[node.this.copy()])
         if isinstance(node, exp.ApproxDistinct):
@@ -393,6 +396,10 @@ def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
 
 def render(sql: str, target: str) -> str:
     """Render one statement; Databricks preserves the source byte for byte."""
+    return _render(sql, target, native_division=False)
+
+
+def _render(sql: str, target: str, *, native_division: bool) -> str:
     if target not in TARGETS:
         raise DialectError(f"Unknown SQL dialect {target!r}; expected one of {TARGETS}.")
     if target == "databricks":
@@ -423,6 +430,15 @@ def render(sql: str, target: str) -> str:
             pass
         raise DialectError("SQL cannot be rendered for 'fabric'.") from None
     try:
+        if native_division:
+            # Compiled portable pipelines only emit division for calc nodes.
+            # Keep the Spark reader for every other expression in the statement.
+            parsed = sqlglot.parse(source, read="spark")
+            if len(parsed) != 1 or parsed[0] is None:
+                raise DialectError("SQL must render to exactly one statement.")
+            for division in parsed[0].find_all(exp.Div):
+                division.set("safe", False)
+            return parsed[0].sql(target, unsupported_level=ErrorLevel.RAISE, identify=target == "snowflake")
         statements = sqlglot.transpile(
             source, read="spark", write=target, unsupported_level=ErrorLevel.RAISE,
             identify=target == "snowflake",

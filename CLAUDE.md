@@ -809,6 +809,8 @@ avec seuil CI optionnel).
 `is_null`, `is_not_null`, `like`, `not_like`, `sql`
 
 ### `select_final` operations
+
+`calc:arithmetic` and `bool:true|false` are value operations.
 `cast:type`, `upper`, `lower`, `trim`, `round:N`, `abs`, `length`, `to_date:fmt`,  
 `ceil`,  
 `nvl:val`, `coalesce:val`, `lit:val`, `expr:sql`, `split:sep,idx`, `substring:start,len`,  

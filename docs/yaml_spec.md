@@ -98,6 +98,35 @@ incident management, and the governance coverage audit.
 
 ---
 
+## Arithmetic and boolean column values
+
+`calc:` and `bool:` replace the current column value. A calculation reads the
+columns it names, including when a previous operation changed the current value.
+
+```yaml
+select_final:
+  - [amount, net, ["calc:amount * (1 - margin_rate)"]]
+  - [amount, has_amount, ["when:is_not_null", "then:bool:true", "else:bool:false"]]
+```
+
+Skifer parses `calc:` at load time. Use ASCII identifiers matching
+`[A-Za-z_][A-Za-z0-9_]*`, unsigned decimal tokens such as `12`, `1.2`, or
+`.5`, and spaces between tokens. Unary minus binds first, then `*` and `/`,
+then `+` and `-`. Binary operators associate to the left. Parentheses override
+precedence. The payload allows 512 characters and 32 nested parentheses or unary
+minuses. The arithmetic tree also allows up to 32 operator levels. A trailing decimal point, exponent, quoted name or function call fails
+validation. A null operand produces a null result.
+
+Division preserves fractions for integer inputs on Spark, DuckDB and Snowflake.
+With a zero divisor, Spark ANSI raises `DIVIDE_BY_ZERO` (ANSI off returns null).
+DuckDB returns signed infinity for a nonzero dividend and NaN for zero over zero.
+Snowflake documents error 22012. Fabric refuses any calculation containing division
+because T-SQL truncates integer quotients. [Snowflake division examples](https://docs.snowflake.com/en/sql-reference/functions/div0)
+
+`bool:true` and `bool:false` produce typed booleans. The argument is
+case-insensitive and works in `then:` and `else:`. Use `lit:true` for the
+string `true`.
+
 ## Pipeline SQL compilation guardrails
 
 The SQL compiler accepts a closed grammar for the type argument of a
