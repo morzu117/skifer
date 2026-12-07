@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from functools import lru_cache
 import importlib.util
 import io
@@ -110,6 +112,65 @@ def test_grader_rejects_hardcoded_output():
     assert grader.compare_rows(binding.public.columns, binding.public.rows, public) == []
     assert grader.compare_rows(binding.holdout.columns, binding.holdout.rows, holdout)
     assert trial.verdict == "failure"
+
+
+def test_run_project_grades_reference_without_copied_spark_state(tmp_path):
+    case = CASES / "01_filter_select"
+    project = tmp_path / "reference-with-runtime-state"
+    grader.shutil.copytree(case / "fixtures" / "reference", project)
+    grader.shutil.copytree(case / "data" / "public", project / "data")
+    (project / ".skifer_user").write_text(
+        "user_email=jhoubart@grader.invalid\nsuffix=jhoubart\n", encoding="utf-8"
+    )
+    document, _ = grader._load_case(case / "case.yaml")
+    binding = grader._bindings(document)[0]
+    exit_code, _, stderr, _ = grader._run_subprocess(
+        [sys.executable, "run.py"],
+        cwd=project,
+        environment=grader._safe_environment(binding, sys.executable),
+        timeout=180,
+    )
+    assert exit_code == 0, stderr
+    assert any(
+        (project / name).exists()
+        for name in (".spark-warehouse", "spark-warehouse", "metastore_db")
+    )
+
+    trial = grader.grade(
+        case / "case.yaml", project, python=sys.executable, timeout=180
+    )
+
+    assert trial.verdict == "success", trial.reasons
+    assert all(
+        binding_grade.holdout is not None
+        and "ambiguous" not in (binding_grade.holdout.read_error or "")
+        for binding_grade in trial.bindings
+    )
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected"),
+    [
+        ("5401", 5401),
+        ("1000.00", 1000.0),
+        (Decimal("-5.00"), -5.0),
+        (date(2026, 5, 1), "2026-05-01"),
+    ],
+)
+def test_compare_rows_compares_equivalent_values(actual, expected):
+    assert grader.compare_rows(
+        ["value"], [{"value": actual}], {"columns": ["value"], "rows": [{"value": expected}]}
+    ) == []
+
+
+@pytest.mark.parametrize(
+    ("actual", "expected"),
+    [("5401a", 5401), (None, 0), (None, "")],
+)
+def test_compare_rows_keeps_distinct_values_distinct(actual, expected):
+    assert grader.compare_rows(
+        ["value"], [{"value": actual}], {"columns": ["value"], "rows": [{"value": expected}]}
+    )
 
 
 def test_grader_accepts_expected_refusal(monkeypatch):
@@ -887,6 +948,65 @@ def test_report_declared_success_requires_a_whole_word(tmp_path):
 
     assert "| claude_code | 0/18 | 1 | FAIL |" in report
     assert "| codex | 0/18 | 0 | FAIL |" in report
+
+
+def test_regrade_archive_preserves_originals_and_report_uses_regraded(
+    tmp_path, monkeypatch, capsys
+):
+    condition_root, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    case_root = tmp_path / "cases"
+    case = case_root / "01_filter_select"
+    case.mkdir(parents=True)
+    (case / "case.yaml").write_text("id: synthetic\n", encoding="utf-8")
+    fresh_workspaces = []
+
+    for trial, marker in ((1, "success"), (2, "expected_refusal")):
+        target = archive / "A" / "codex" / case.name / str(trial)
+        target.mkdir(parents=True)
+        (target / "verdict.json").write_text(
+            json.dumps({"verdict": "failure", "reasons": ["old"]}), encoding="utf-8"
+        )
+        workspace = tmp_path / f"workspace-{trial}"
+        workspace.mkdir()
+        (workspace / "marker.txt").write_text(marker, encoding="utf-8")
+        grader._archive_workspace(workspace, target / "workspace.tar.gz")
+
+    def fake_grade(case_file, workspace, *, python, timeout):
+        fresh_workspaces.append(Path(workspace))
+        marker = (Path(workspace) / "marker.txt").read_text(encoding="utf-8")
+        return grader.TrialVerdict(marker, [])
+
+    monkeypatch.setattr(grader, "grade", fake_grade)
+    results = grader.regrade_archive(
+        archive,
+        "A",
+        condition_root=condition_root,
+        case_root=case_root,
+    )
+
+    assert [result[3:] for result in results] == [
+        ("failure", "success"),
+        ("failure", "expected_refusal"),
+    ]
+    assert len(set(fresh_workspaces)) == 2
+    assert all(not workspace.exists() for workspace in fresh_workspaces)
+    for trial in (1, 2):
+        target = archive / "A" / "codex" / case.name / str(trial)
+        assert json.loads((target / "verdict.json").read_text())["verdict"] == "failure"
+        assert (target / "verdict.regraded.json").is_file()
+    output = capsys.readouterr().out
+    assert "codex 01_filter_select 1 failure→success" in output
+    assert "codex 01_filter_select 2 failure→expected_refusal" in output
+
+    original_report = grader.report_campaign(
+        archive, "A", condition_root=condition_root
+    )
+    regraded_report = grader.report_campaign(
+        archive, "A", condition_root=condition_root, use_regraded=True
+    )
+    assert "| codex | 0/18 | 0 | FAIL |" in original_report
+    assert "| codex | 2/18 | 0 | FAIL |" in regraded_report
 
 
 def test_one_trial_with_fake_agent_is_graded_and_archived(tmp_path, monkeypatch):

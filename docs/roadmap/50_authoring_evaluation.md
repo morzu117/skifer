@@ -100,6 +100,25 @@ Claude Code reçoit une configuration MCP explicitement vide ; Codex désactive 
 serveur de la configuration utilisateur ainsi que les plugins qui contribuent des serveurs dans
 l'environnement de campagne.
 
+## Correctifs du correcteur après la campagne A
+
+La campagne A complète a révélé deux défauts du correcteur. D'abord, un agent qui exécutait lui-même
+son projet laissait un entrepôt Spark et un metastore dans son répertoire. La copie de correction
+emportait cet état et pouvait alors voir deux tables candidates, bien que le projet ait produit la
+bonne sortie. La copie notée exclut désormais les entrepôts, le metastore, `derby.log`, les
+environnements virtuels et les dossiers cachés des clients, comme le scan et l'archive.
+
+Ensuite, certaines sorties sérialisaient des nombres en texte ou en décimal alors qu'aucun énoncé
+n'impose un type. Le correcteur compare donc les valeurs, pas leurs types : `NULL` reste distinct,
+les nombres sont comparés à 1e-9 près, les dates et horodatages sous forme ISO, puis les autres
+valeurs sous forme textuelle. Les noms et l'ordre des colonnes ainsi que la multiplicité des lignes
+restent inchangés.
+
+La commande `regrade --archive <dir> --condition A` renote chaque espace archivé dans un répertoire
+temporaire neuf avec l'interpréteur figé, sans relancer aucun agent et sans écraser le verdict
+original. Elle écrit `verdict.regraded.json`; `report --use-regraded` utilise ce fichier lorsqu'il
+existe.
+
 ## Décisions d'outillage de l'orchestrateur
 
 La partie A du brief a imposé les choix suivants ; ils ne sont pas des décisions prises après lecture

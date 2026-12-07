@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 50.0 — post-campaign grader fixes.** Regrading uses clean project copies and value-based comparisons without rerunning agents.
 - **Plan 50.0 — campaign pilot harness fixes.** Claude Code keeps its `aid` authentication while
   both trial agents start without MCP servers, and Python prose/docstrings no longer trigger the
   authored-SQL detector.
