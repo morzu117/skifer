@@ -328,3 +328,325 @@ def test_enforce_true_bypasses_check_and_false_raises():
     with pytest.raises(AuthoringPolicyError) as raised:
         enforce_authoring(schema, allow_raw_sql=False)
     assert raised.value.issues[0].path == "select_final[0].ops[0]"
+
+
+def test_dict_else_expr_reports_document_path():
+    issues = _issues(
+        """
+        tables: [{name: source.orders}]
+        select_final:
+          - source: status
+            target: label
+            ops:
+              - when: "equals:DONE"
+                then: "lit:Done"
+              - else: "expr:upper(status)"
+        """
+    )
+
+    assert [(issue.code, issue.path) for issue in issues] == [
+        ("authoring.raw_sql", "select_final[0].ops[1].else")
+    ]
+
+
+def test_two_level_partial_reports_grandchild_path_and_source(tmp_path):
+    grandchild = tmp_path / "grandchild.yaml"
+    grandchild.write_text(
+        textwrap.dedent(
+            """
+            tables: [{name: source.orders}]
+            select_final: [[amount, doubled, ["expr:amount * 2"]]]
+            """
+        ),
+        encoding="utf-8",
+    )
+    child = tmp_path / "child.yaml"
+    child.write_text(
+        textwrap.dedent(
+            """
+            partials:
+              - alias: nested
+                path: grandchild.yaml
+            tables: [{name: source.child}]
+            keep_all_columns: true
+            """
+        ),
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.yaml"
+    parent.write_text(
+        textwrap.dedent(
+            """
+            partials:
+              - alias: prepared
+                path: child.yaml
+            tables: [{name: source.parent}]
+            keep_all_columns: true
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    issues = check_authoring(load_schema(parent), source=parent)
+
+    assert [(issue.code, issue.path) for issue in issues] == [
+        (
+            "authoring.raw_sql",
+            "partials[0]:partials[0]:select_final[0].ops[0]",
+        )
+    ]
+    assert str(grandchild) in issues[0].message
+
+
+def test_filter_operator_matching_is_case_insensitive():
+    issues = _issues(
+        """
+        tables:
+          - name: source.orders
+            filter: ["amount:SQL:amount > 0"]
+        keep_all_columns: true
+        """
+    )
+
+    assert [(issue.code, issue.path) for issue in issues] == [
+        ("authoring.raw_sql", "tables[0].filter[0]")
+    ]
+
+
+_ALL_RAW_SQL_SURFACES = [
+    pytest.param(
+        """
+        tables:
+          - name: source.orders
+            fields: [[amount, amount, ["expr:amount + 1"]]]
+        keep_all_columns: true
+        """,
+        "tables[0].fields[0].ops[0]",
+        "Use a catalogue operation, or a Column rule on a Spark runtime.",
+        id="fields-expr",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        add_columns: [[amount, doubled, ["expr:amount * 2"]]]
+        keep_all_columns: true
+        """,
+        "add_columns[0].ops[0]",
+        "Use a catalogue operation, or a Column rule on a Spark runtime.",
+        id="add-columns-expr",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        select_final: [[amount, doubled, ["expr:amount * 2"]]]
+        """,
+        "select_final[0].ops[0]",
+        "Use a catalogue operation, or a Column rule on a Spark runtime.",
+        id="select-final-list-expr",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        select_final:
+          - from: amount
+            as: doubled
+            ops: [{expr: "amount * 2"}]
+        """,
+        "select_final[0].ops[0]",
+        "Use a catalogue operation, or a Column rule on a Spark runtime.",
+        id="select-final-dict-expr",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        select_final:
+          - source: status
+            target: label
+            ops:
+              - when: "equals:DONE"
+                then: "expr:upper(status)"
+              - else: "lit:Unknown"
+        """,
+        "select_final[0].ops[0].then",
+        "Use a catalogue operation, or a Column rule on a Spark runtime.",
+        id="when-then-expr",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        select_final:
+          - source: status
+            target: label
+            ops:
+              - when: "sql:status = 'DONE'"
+                then: "lit:Done"
+              - else: "lit:Other"
+        """,
+        "select_final[0].ops[0].when",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="when-sql-filter",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        select_final:
+          - [status, s, ["when:sql:amount > 0", "then:lit:1", "else:lit:0"]]
+        """,
+        "select_final[0].ops[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="when-sql-filter-list",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: source.orders
+            filter: ["status:sql:status = 'DONE'"]
+        keep_all_columns: true
+        """,
+        "tables[0].filter[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="filter-string",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: source.orders
+            filter:
+              - {column: status, operator: sql, value: "status = 'DONE'"}
+        keep_all_columns: true
+        """,
+        "tables[0].filter[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="filter-record",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: source.orders
+            filter:
+              status: {sql: "status = 'DONE'"}
+        keep_all_columns: true
+        """,
+        "tables[0].filter[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="filter-mapping",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: source.orders
+            filter_groups: [["status:sql:status = 'DONE'"]]
+        keep_all_columns: true
+        """,
+        "tables[0].filter_groups[0][0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="filter-groups",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        where: ["status:sql:status = 'DONE'"]
+        keep_all_columns: true
+        """,
+        "where[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="where",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        where_groups: [["status:sql:status = 'DONE'"]]
+        keep_all_columns: true
+        """,
+        "where_groups[0][0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="where-groups",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        aggregate:
+          group_by: [status]
+          measures: [[amount, total, sum]]
+          having: ["total:sql:total > 10"]
+        """,
+        "aggregate.having[0]",
+        "Use a typed filter operator, e.g. amount:less_than:0.",
+        id="having",
+    ),
+    pytest.param(
+        """
+        tables: [{name: source.orders}]
+        keep_all_columns: true
+        observability:
+          custom_checks:
+            - {name: valid, sql: "SELECT COUNT(*) FROM x"}
+        """,
+        "observability.custom_checks[0].sql",
+        "Use custom_checks[].violations.",
+        id="custom-check",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: loaded
+            source_type: loader
+            function_name: load_rows
+            arguments: {filter_expr: "amount > 0"}
+        keep_all_columns: true
+        """,
+        "tables[0].arguments.filter_expr",
+        "Use the loader's declarative filter.",
+        id="loader-filter-expr",
+    ),
+    pytest.param(
+        """
+        materialization:
+          type: materialized_view
+          schedule: "EVERY 6 HOURS"
+        tables: [{name: source.orders}]
+        keep_all_columns: true
+        """,
+        "materialization.schedule",
+        "Use a structured schedule ({every, unit} or {cron, timezone}).",
+        id="free-text-schedule",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "expected_path", "expected_remedy"),
+    _ALL_RAW_SQL_SURFACES,
+)
+def test_dict_and_ir_get_same_verdict_for_every_raw_sql_surface(
+    yaml_text,
+    expected_path,
+    expected_remedy,
+):
+    document = parse_schema(textwrap.dedent(yaml_text))
+    document_issues = check_authoring(document)
+    ir_issues = check_authoring(parse_to_ir(document))
+
+    expected_verdict = [("authoring.raw_sql", expected_path)]
+    assert [(issue.code, issue.path) for issue in document_issues] == expected_verdict
+    assert [(issue.code, issue.path) for issue in ir_issues] == expected_verdict
+    assert expected_remedy in document_issues[0].message
+    assert expected_remedy in ir_issues[0].message
+
+
+def test_ir_raw_only_authoring_gates_are_explicit():
+    # ParsedSchema has no typed observability/custom-check node; parse_to_ir retains that
+    # gate in ``raw``. Nested partial schemas likewise remain normalized documents rather
+    # than recursively parsed IR nodes. Both still receive the same author-visible paths.
+    document = parse_schema(
+        """
+        tables: [{name: source.orders}]
+        keep_all_columns: true
+        observability:
+          custom_checks: [{name: valid, sql: "SELECT 1"}]
+        """
+    )
+    parsed = parse_to_ir(document)
+
+    assert not hasattr(parsed, "observability")
+    assert parsed.raw["observability"] == document["observability"]

@@ -227,7 +227,36 @@ def _check_ir_column_spec(
     path: str,
     source: str | Path | None,
     issues: list[LocalizedIssue],
+    document_spec: Any = None,
 ) -> None:
+    if isinstance(document_spec, dict):
+        document_ops = document_spec.get("ops", [])
+    elif isinstance(document_spec, (list, tuple)) and len(document_spec) > 2:
+        document_ops = document_spec[2]
+    else:
+        document_ops = []
+    if not isinstance(document_ops, list):
+        document_ops = [document_ops]
+
+    def member_path(member: str, occurrence: int, fallback: str) -> str:
+        seen = 0
+        for document_index, document_op in enumerate(document_ops):
+            if isinstance(document_op, dict):
+                matches = member in document_op
+                suffix = f".{member}"
+            elif isinstance(document_op, str):
+                name = document_op.partition(":")[0].strip()
+                matches = (resolve_column_op(name) or name) == member
+                suffix = ""
+            else:
+                matches = False
+                suffix = ""
+            if matches:
+                if seen == occurrence:
+                    return f"{path}.ops[{document_index}]{suffix}"
+                seen += 1
+        return fallback
+
     for op_index, op in enumerate(spec.ops):
         _check_op(
             op,
@@ -239,20 +268,24 @@ def _check_ir_column_spec(
         branch_path = f"{path}.ops[{branch_index}]"
         _check_condition(
             branch.condition,
-            path=f"{branch_path}.when",
+            path=member_path("when", branch_index, f"{branch_path}.when"),
             source=source,
             issues=issues,
         )
         _check_op(
             branch.then,
-            path=f"{branch_path}.then",
+            path=member_path("then", branch_index, f"{branch_path}.then"),
             source=source,
             issues=issues,
         )
     if spec.otherwise is not None:
         _check_op(
             spec.otherwise,
-            path=f"{path}.ops[{len(spec.when_chain)}].else",
+            path=member_path(
+                "else",
+                0,
+                f"{path}.ops[{len(spec.when_chain)}].else",
+            ),
             source=source,
             issues=issues,
         )
@@ -379,6 +412,13 @@ def _check_ir(
 
     for table_index, table in enumerate(schema.tables):
         table_path = located(f"tables[{table_index}]")
+        document_tables = schema.raw.get("tables", []) if schema.raw else []
+        document_table = (
+            document_tables[table_index]
+            if table_index < len(document_tables)
+            else {}
+        )
+        document_fields = document_table.get("fields", [])
         _check_filters(
             table.filters,
             path=f"{table_path}.filter",
@@ -397,6 +437,11 @@ def _check_ir(
                 path=f"{table_path}.fields[{field_index}]",
                 source=source,
                 issues=issues,
+                document_spec=(
+                    document_fields[field_index]
+                    if field_index < len(document_fields)
+                    else None
+                ),
             )
         if "filter_expr" in table.loader_args:
             _issue(
@@ -410,12 +455,16 @@ def _check_ir(
         ("add_columns", schema.add_columns),
         ("select_final", schema.select_final),
     ):
+        document_specs = schema.raw.get(section, []) if schema.raw else []
         for index, spec in enumerate(specs):
             _check_ir_column_spec(
                 spec,
                 path=located(f"{section}[{index}]"),
                 source=source,
                 issues=issues,
+                document_spec=(
+                    document_specs[index] if index < len(document_specs) else None
+                ),
             )
 
     _check_filters(schema.where, path=located("where"), source=source, issues=issues)

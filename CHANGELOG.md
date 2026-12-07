@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 50.2 (part A re-dev 1) — strict authoring now preserves author-visible
+  YAML operation paths when checking parsed IR, with full gate-equivalence coverage.**
 - **Plan 50.1 — the public quick start now runs as shown.** The README, getting started guide,
   and example 01 document `setup_notebook` and that `run_from_yaml` returns the `run_id`; projection
   rule examples now return `dict[str, Column]`.
