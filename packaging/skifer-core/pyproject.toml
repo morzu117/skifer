@@ -53,6 +53,7 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 "../../src/skifer/core/__init__.py" = "skifer/core/__init__.py"
 "../../src/skifer/core/op_catalog.py" = "skifer/core/op_catalog.py"
 "../../src/skifer/core/authoring_policy.py" = "skifer/core/authoring_policy.py"
+"../../src/skifer/core/rule_policy.py" = "skifer/core/rule_policy.py"
 "../../src/skifer/core/constants.py" = "skifer/core/constants.py"
 "../../src/skifer/core/ir.py" = "skifer/core/ir.py"
 "../../src/skifer/core/schema_loader.py" = "skifer/core/schema_loader.py"

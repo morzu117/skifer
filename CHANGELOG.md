@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- Plan 50.4 (part A) — static rule policy (`skifer.core.rule_policy`): three verdicts
+  (compliant, `rule.raw_sql`, `rule.unverifiable`) without importing project code;
+  measurement published before any refusal.
 - **Plan 50.3 (part B) — the published JSON Schema covers `observability`;
   connector publication refuses observability checks it cannot evaluate; the engine
   warns, before writing, about declared checks that will not run without a monitor.**
