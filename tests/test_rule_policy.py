@@ -285,3 +285,128 @@ def test_measurement_script_separates_intentionally_invalid_cases(tmp_path):
     assert "denominator: 2 registered rules/loaders" in result.stdout
     assert "legitimate: total=1, compliant=1" in result.stdout
     assert "intentionally invalid: total=1, compliant=0, rule.raw_sql=1" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        ("via_const", "rule.raw_sql"),
+        ("via_getattr", "rule.raw_sql"),
+        ("via_module_attr", "rule.raw_sql"),
+        ("via_session", "rule.raw_sql"),
+        ("via_alias_registry", "rule.raw_sql"),
+        ("via_select_expr_kw", "rule.raw_sql"),
+        ("via_when_string", "rule.raw_sql"),
+        ("via_dict_dispatch", "rule.raw_sql"),
+        ("via_df_method_string", "rule.raw_sql"),
+        ("clean", "compliant"),
+    ],
+)
+def test_redev_probe_verdicts(rule, expected):
+    fixture = Path("tests/fixtures/rule_policy_50_4a_probe_rules.py")
+    verdicts = {
+        verdict.rule: verdict
+        for verdict in analyze_rule_file(fixture, project_root=Path.cwd())
+    }
+    assert verdicts[rule].verdict == expected
+
+
+def test_dynamic_getattr_is_unverifiable():
+    verdict = _analyze(
+        """
+        from pyspark.sql import functions as F
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule()
+        def dynamic(df, name_var):
+            return {"x": getattr(F, name_var)("1")}
+        """
+    )[0]
+    assert verdict.verdict == "rule.unverifiable"
+    assert "dynamic attribute access" in verdict.cause
+
+
+def test_partial_expr_reference_is_raw_sql():
+    verdict = _analyze(
+        """
+        import functools
+        from pyspark.sql import functions as F
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule()
+        def partial_expr(df):
+            operation = functools.partial(F.expr, "1")
+            return {"x": operation()}
+        """
+    )[0]
+    assert verdict.verdict == "rule.raw_sql"
+
+
+def test_long_method_chain_with_column_predicate_is_compliant():
+    verdict = _analyze(
+        """
+        from pyspark.sql import functions as F
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule(kind="transform")
+        def chained(df):
+            return df.withColumn("x", F.col("a")).filter(
+                F.col("a") > 0
+            ).where(F.col("b") == 1)
+        """
+    )[0]
+    assert verdict.verdict == "compliant"
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        'operator.attrgetter("expr")(F)',
+        'vars(F)["expr"]',
+        'F.__dict__["expr"]',
+    ],
+)
+def test_indirect_attribute_access_is_unverifiable(access):
+    verdict = _analyze(
+        f"""
+        import operator
+        from pyspark.sql import functions as F
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule()
+        def indirect(df):
+            return {{"x": {access}}}
+        """
+    )[0]
+    assert verdict.verdict == "rule.unverifiable"
+    assert "dynamic attribute access" in verdict.cause
+
+
+@pytest.mark.parametrize("target", ['ops["f"]("1")', "make()('1')"])
+def test_unresolved_callable_result_is_unverifiable(target):
+    verdict = _analyze(
+        f"""
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule()
+        def unresolved(df, make):
+            ops = {{}}
+            return {{"x": {target}}}
+        """
+    )[0]
+    assert verdict.verdict == "rule.unverifiable"
+
+
+@pytest.mark.parametrize("reference", ["df.selectExpr", "df.sparkSession.sql"])
+def test_sql_callable_reference_is_raw_sql(reference):
+    verdict = _analyze(
+        f"""
+        from skifer import RuleRegistry
+
+        @RuleRegistry.register_rule()
+        def reference(df):
+            operation = {reference}
+            return operation
+        """
+    )[0]
+    assert verdict.verdict == "rule.raw_sql"

@@ -172,6 +172,7 @@ class _RulePolicyAnalyzer:
         imports: dict[str, _ImportRef] = {}
         functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         assignments: dict[str, ast.AST] = {}
+        assignment_counts: dict[str, int] = {}
         for statement in tree.body:
             if isinstance(statement, ast.Import):
                 for alias in statement.names:
@@ -192,7 +193,13 @@ class _RulePolicyAnalyzer:
                 if value is not None:
                     for target in targets:
                         if isinstance(target, ast.Name):
-                            assignments[target.id] = value
+                            assignment_counts[target.id] = (
+                                assignment_counts.get(target.id, 0) + 1
+                            )
+                            if assignment_counts[target.id] == 1:
+                                assignments[target.id] = value
+                            else:
+                                assignments.pop(target.id, None)
 
         # Registrations often live inside test functions.  Index their local
         # definitions and import aliases too; this remains a source-only lookup.
@@ -479,12 +486,17 @@ class _RulePolicyAnalyzer:
         if identity in stack:
             return _Issue("rule.unverifiable", "helper resolution cycle detected")
 
-        env = dict(bindings)
+        env = {
+            name: (value, module) for name, value in module.assignments.items()
+        }
+        env.update(bindings)
         body_nodes: list[ast.AST]
         if isinstance(node, ast.Lambda):
             body_nodes = [node.body]
         else:
             body_nodes = list(node.body)
+            local_assignments: dict[str, ast.AST] = {}
+            local_assignment_counts: dict[str, int] = {}
             for child in node.body:
                 if isinstance(child, (ast.Assign, ast.AnnAssign)):
                     value = child.value
@@ -492,10 +504,25 @@ class _RulePolicyAnalyzer:
                     if value is not None:
                         for target in targets:
                             if isinstance(target, ast.Name):
-                                env[target.id] = (value, module)
+                                local_assignment_counts[target.id] = (
+                                    local_assignment_counts.get(target.id, 0) + 1
+                                )
+                                local_assignments[target.id] = value
+            for name, count in local_assignment_counts.items():
+                env.pop(name, None)
+                if count == 1:
+                    env[name] = (local_assignments[name], module)
 
         raw_issues: list[_Issue] = []
         unverifiable_issues: list[_Issue] = []
+        for expression in self._expressions_in_scope(body_nodes):
+            issue = self._inspect_reference(expression, module, env=env)
+            if issue is None:
+                continue
+            if issue.verdict == "rule.raw_sql":
+                raw_issues.append(issue)
+            else:
+                unverifiable_issues.append(issue)
         for call in self._calls_in_scope(body_nodes):
             issue = self._inspect_call(
                 call,
@@ -526,8 +553,12 @@ class _RulePolicyAnalyzer:
         depth: int,
         stack: tuple[tuple[str, int], ...],
     ) -> _Issue | None:
-        qualified = self._qualified_name(call.func, module)
-        tail = qualified.rsplit(".", 1)[-1] if qualified else ""
+        qualified = self._qualified_name(call.func, module, env=env)
+        tail = (
+            call.func.attr
+            if isinstance(call.func, ast.Attribute)
+            else qualified.rsplit(".", 1)[-1] if qualified else ""
+        )
 
         if tail in _DYNAMIC_CALLS:
             return _Issue("rule.unverifiable", f"dynamic call '{tail}' is not inspectable")
@@ -536,7 +567,13 @@ class _RulePolicyAnalyzer:
             or not isinstance(call.args[1], ast.Constant)
             or not isinstance(call.args[1].value, str)
         ):
-            return _Issue("rule.unverifiable", "dynamic getattr is not inspectable")
+            return _Issue(
+                "rule.unverifiable", "dynamic attribute access is not inspectable"
+            )
+        if qualified == "operator.attrgetter":
+            return _Issue(
+                "rule.unverifiable", "dynamic attribute access is not inspectable"
+            )
 
         if self._is_pyspark_expr(qualified):
             return _Issue("rule.raw_sql", "raw SQL expression call")
@@ -607,6 +644,77 @@ class _RulePolicyAnalyzer:
                     "rule.unverifiable",
                     f"call '{name}' has no inspectable source",
                 )
+        if isinstance(call.func, (ast.Call, ast.Subscript)):
+            if self._literal_getattr_attribute(call.func) is not None:
+                return None
+            return _Issue(
+                "rule.unverifiable", "indirect callable target is not statically resolved"
+            )
+        return None
+
+    def _inspect_reference(
+        self,
+        node: ast.AST,
+        module: _Module,
+        *,
+        env: dict[str, tuple[ast.AST, _Module]],
+        seen: frozenset[tuple[str, str]] = frozenset(),
+    ) -> _Issue | None:
+        if isinstance(node, ast.Call):
+            qualified_call = self._qualified_name(node.func, module, env=env)
+            if (
+                qualified_call.rsplit(".", 1)[-1] == "getattr"
+                and self._literal_getattr_attribute(node) is None
+            ):
+                return _Issue(
+                    "rule.unverifiable",
+                    "dynamic attribute access is not inspectable",
+                )
+            if qualified_call == "operator.attrgetter":
+                return _Issue(
+                    "rule.unverifiable", "dynamic attribute access is not inspectable"
+                )
+            if self._literal_getattr_attribute(node) is None:
+                return None
+        elif isinstance(node, ast.Subscript):
+            value = node.value
+            if (
+                isinstance(value, ast.Call)
+                and self._qualified_name(value.func, module, env=env).rsplit(".", 1)[-1]
+                == "vars"
+            ) or (isinstance(value, ast.Attribute) and value.attr == "__dict__"):
+                return _Issue(
+                    "rule.unverifiable", "dynamic attribute access is not inspectable"
+                )
+            return None
+        elif not isinstance(node, (ast.Attribute, ast.Name)):
+            return None
+
+        if isinstance(node, ast.Name):
+            key = (module.filename, node.id)
+            bound = env.get(node.id)
+            if bound is not None and key not in seen:
+                bound_node, bound_module = bound
+                for expression in self._expressions_in_scope([bound_node]):
+                    issue = self._inspect_reference(
+                        expression,
+                        bound_module,
+                        env=env,
+                        seen=seen | {key},
+                    )
+                    if issue is not None:
+                        return issue
+
+        qualified = self._qualified_name(node, module, env=env)
+        tail = qualified.rsplit(".", 1)[-1] if qualified else ""
+        if self._is_pyspark_expr(qualified):
+            return _Issue("rule.raw_sql", "raw SQL expression reference")
+        if tail in {"selectExpr", "sql"} and isinstance(
+            node, (ast.Attribute, ast.Call)
+        ):
+            return _Issue(
+                "rule.raw_sql", f"raw SQL callable reference '{tail}'"
+            )
         return None
 
     def _expression_state(
@@ -651,7 +759,7 @@ class _RulePolicyAnalyzer:
             ]
             return "column" if "column" in states else "unknown"
         if isinstance(node, ast.Call):
-            qualified = self._qualified_name(node.func, module)
+            qualified = self._qualified_name(node.func, module, env=env)
             if qualified == "pyspark.sql.functions" or qualified.startswith(
                 "pyspark.sql.functions."
             ):
@@ -808,7 +916,32 @@ class _RulePolicyAnalyzer:
                 return keyword.value.value if isinstance(keyword.value.value, str) else None
         return "projection"
 
-    def _qualified_name(self, node: ast.AST, module: _Module) -> str:
+    def _qualified_name(
+        self,
+        node: ast.AST,
+        module: _Module,
+        *,
+        env: dict[str, tuple[ast.AST, _Module]] | None = None,
+        seen: frozenset[tuple[str, str]] = frozenset(),
+    ) -> str:
+        literal_attribute = self._literal_getattr_attribute(node)
+        if literal_attribute is not None:
+            receiver, attribute = literal_attribute
+            prefix = self._qualified_name(
+                receiver, module, env=env, seen=seen
+            )
+            return ".".join(filter(None, [prefix, attribute]))
+        if isinstance(node, ast.Name) and env is not None:
+            key = (module.filename, node.id)
+            bound = env.get(node.id)
+            if bound is not None and key not in seen:
+                bound_node, bound_module = bound
+                return self._qualified_name(
+                    bound_node,
+                    bound_module,
+                    env=env,
+                    seen=seen | {key},
+                )
         parts = self._attribute_parts(node)
         if not parts:
             return ""
@@ -819,6 +952,19 @@ class _RulePolicyAnalyzer:
         if reference.symbol:
             prefix = ".".join(filter(None, [prefix, reference.symbol]))
         return ".".join(filter(None, [prefix, *parts[1:]]))
+
+    @staticmethod
+    def _literal_getattr_attribute(node: ast.AST) -> tuple[ast.AST, str] | None:
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            return node.args[0], node.args[1].value
+        return None
 
     @staticmethod
     def _attribute_parts(node: ast.AST) -> list[str]:
@@ -868,3 +1014,37 @@ class _RulePolicyAnalyzer:
         for node in nodes:
             visitor.visit(node)
         return calls
+
+    @staticmethod
+    def _expressions_in_scope(nodes: list[ast.AST]) -> list[ast.AST]:
+        expressions: list[ast.AST] = []
+
+        class Visitor(ast.NodeVisitor):
+            def visit_Attribute(self, node: ast.Attribute) -> None:
+                expressions.append(node)
+                self.generic_visit(node)
+
+            def visit_Call(self, node: ast.Call) -> None:
+                expressions.append(node)
+                self.generic_visit(node)
+
+            def visit_Name(self, node: ast.Name) -> None:
+                expressions.append(node)
+
+            def visit_Subscript(self, node: ast.Subscript) -> None:
+                expressions.append(node)
+                self.generic_visit(node)
+
+            def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+                return None
+
+            def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+                return None
+
+            def visit_Lambda(self, node: ast.Lambda) -> None:
+                return None
+
+        visitor = Visitor()
+        for node in nodes:
+            visitor.visit(node)
+        return expressions

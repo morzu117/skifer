@@ -19,10 +19,11 @@ Python sont dédentées et reparsées récursivement. Les chaînes construites d
 (f-string ou concaténation avec une valeur calculée) ne sont pas comptées : leur source
 complète n'existe pas dans l'AST du fichier mesuré.
 
-La résolution suit les alias, les helpers du même fichier et les fonctions importées depuis
-un fichier situé sous la racine du projet. Elle s'arrête à huit appels et refuse un cycle. Les
-modules de la bibliothèque standard et `pyspark` sont admis sans être importés. Une dépendance
-tierce sans source sous la racine rend la règle invérifiable.
+La résolution suit les alias, les liaisons simples affectées une seule fois, les helpers du
+même fichier et les fonctions importées depuis un fichier situé sous la racine du projet. Elle
+s'arrête à huit appels et refuse un cycle. Les modules de la bibliothèque standard et
+`pyspark` sont admis sans être importés. Une dépendance tierce sans source sous la racine rend
+la règle invérifiable.
 
 Les causes sont normalisées dans les agrégats en remplaçant les symboles entre apostrophes par
 `<symbol>`. Aucune expression SQL ni donnée n'est recopiée.
@@ -50,12 +51,20 @@ d'enregistrement supplémentaires.
 | Corpus | Dénominateur | Règles décorées | Règles par appel | Loaders décorés / par appel | Fermetures résolues | Sans source | Légitimes C / SQL / U | Invalides C / SQL / U |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `examples/` | 8 | 6 | 1 | 1 / 0 | 0 | 1 | 6 / 0 / 1 | 1 / 0 / 0 |
-| `tests/` | 45 | 34 | 8 | 3 / 0 | 1 | 2 | 34 / 0 / 0 | 4 / 2 / 5 |
+| `tests/` | 58 | 47 | 8 | 3 / 0 | 1 | 2 | 36 / 9 / 1 | 4 / 3 / 5 |
 | `demo_sts/rules` | 15 | 14 | 0 | 1 / 0 | 0 | 0 | 14 / 0 / 0 | 1 / 0 / 0 |
-| **Total** | **68** | **54** | **9** | **5 / 0** | **1** | **3** | **54 / 0 / 1** | **6 / 2 / 5** |
+| **Total** | **81** | **67** | **9** | **5 / 0** | **1** | **3** | **56 / 9 / 2** | **6 / 3 / 5** |
 
 `C` signifie `compliant`, `SQL` signifie `rule.raw_sql` et `U` signifie
 `rule.unverifiable`.
+
+Re-mesure après durcissement de l'analyseur : `examples/` et `demo_sts/rules` sont
+inchangés ; dans `tests/`, le dénominateur passe de 45 à 58 avec la copie des dix sondes et
+trois fixtures littérales supplémentaires, et les verdicts légitimes passent de `34 / 0 / 0`
+à `36 / 9 / 1` tandis que les cas invalides passent de `4 / 2 / 5` à `4 / 3 / 5`. Les neuf
+nouveaux verdicts SQL légitimes ferment les chemins `getattr` littéral, référence à `expr`,
+constante texte et méthode en milieu de chaîne ; le nouveau cas invérifiable est le sondage
+explicite de `getattr` dynamique.
 
 ### Motifs agrégés
 
@@ -64,13 +73,18 @@ d'enregistrement supplémentaires.
 | Légitime, examples | `compliant` | corps inspectable | 6 |
 | Légitime, examples | `rule.unverifiable` | source non inspectable pour le callable enregistré | 1 |
 | Invalide, examples | `compliant` | corps inspectable | 1 |
-| Légitime, tests | `compliant` | corps inspectable | 33 |
+| Légitime, tests | `compliant` | corps inspectable | 35 |
 | Légitime, tests | `compliant` | fermeture produite et inspectable | 1 |
 | Invalide, tests | `compliant` | corps inspectable | 4 |
+| Légitime, tests | `rule.raw_sql` | référence à l'appelable SQL `expr` | 5 |
+| Légitime, tests | `rule.raw_sql` | référence à un appelable `selectExpr` ou `sql` | 2 |
 | Invalide, tests | `rule.raw_sql` | prédicat texte passé à `filter` ou `where` | 2 |
+| Légitime, tests | `rule.raw_sql` | prédicat texte passé à `filter` ou `where` | 2 |
+| Invalide, tests | `rule.raw_sql` | référence à l'appelable SQL `expr` | 1 |
 | Invalide, tests | `rule.unverifiable` | source non inspectable pour le callable enregistré | 2 |
 | Invalide, tests | `rule.unverifiable` | appel tiers sans source inspectable | 2 |
-| Invalide, tests | `rule.unverifiable` | cycle en suivant des helpers du projet | 1 |
+| Invalide, tests | `rule.unverifiable` | cycle en suivant une chaîne de helpers du projet | 1 |
+| Légitime, tests | `rule.unverifiable` | accès dynamique à un attribut | 1 |
 | Légitime, demo_sts | `compliant` | corps inspectable | 14 |
 | Invalide, demo_sts | `compliant` | corps inspectable | 1 |
 
@@ -79,7 +93,7 @@ d'enregistrement supplémentaires.
 | Corpus | Fichier relatif | Règle | Motif |
 |---|---|---|---|
 | `examples/` | `19_rule_optimizer/run.py` | `source_unavailable` | callable enregistré `len`, sans source inspectable dans le projet |
-| `tests/` | — | — | aucune |
+| `tests/` | `test_rule_policy.py` | `dynamic` | accès dynamique à un attribut par `getattr` |
 | `demo_sts/rules` | — | — | aucune |
 
 Pour `demo_sts`, seuls le chemin relatif et le motif auraient été publiés si un cas avait été
@@ -89,7 +103,7 @@ trouvé ; aucun code du projet externe n'a été recopié.
 
 Le recensement grossier annonçait 37 fonctions décorées : 6 dans `examples/`, 17 dans
 `tests/` et 14 dans `demo_sts`. La mesure statique retrouve exactement les 6 et 14 règles
-décorées des deux corpus stables. Elle trouve 34 règles décorées dans le corpus de tests
+décorées des deux corpus stables. Elle trouve 47 règles décorées dans le corpus de tests
 actuel. Ce corpus a évolué depuis le recensement : il contient notamment quatre fixtures du
 Plan 50.0 et les tests du présent analyseur. La nouvelle mesure inclut aussi les fonctions
 imbriquées et les fixtures en chaînes littérales que le recensement grossier déclarait hors de
