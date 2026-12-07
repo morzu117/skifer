@@ -649,9 +649,10 @@ def _render_calc(expr) -> str:
         # parse_calc enforces the 32-level authoring limit.
         if depth > 64:
             raise ValueError("calc nesting exceeds 32 levels")
-        if isinstance(node, exp.Div) and (node.args.get("typed") or node.args.get("safe")):
+        # Allow safe division because source and target share the engine's division-by-zero behavior.
+        if isinstance(node, exp.Div) and node.args.get("typed"):
             dialect = node.meta.get("source_dialect", "unknown")
-            raise ValueError(f"division in source dialect '{dialect}' has typed or safe semantics")
+            raise ValueError(f"integer (typed) division in source dialect '{dialect}'")
         if type(node) in operators:
             return f"{render(node.this, depth + 1)} {operators[type(node)]} {render(node.expression, depth + 1)}"
         if isinstance(node, exp.Paren):

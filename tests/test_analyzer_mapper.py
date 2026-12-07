@@ -526,7 +526,16 @@ def test_databricks_division_verifies_as_calc(tmp_path):
     assert verify(mapped, stmt).status == VERIFIED
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "tsql", "spark"])
+def test_spark_division_verifies_as_calc(tmp_path):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    stmt = parse_script(path, dialect="spark")[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", ["calc:a / b"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "tsql"])
 def test_dialect_division_refusal_has_no_schema(tmp_path, dialect):
     path = tmp_path / "division.sql"
     path.write_text("SELECT a / b AS result FROM orders")

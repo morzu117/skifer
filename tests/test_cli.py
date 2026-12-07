@@ -1557,6 +1557,23 @@ def test_run_analyze_history_command_dry_run_reports_the_fetched_statement(capsy
     assert payload["statement_count"] == 1
 
 
+def test_analyze_history_default_dialect_verifies_division(capsys):
+    from types import SimpleNamespace
+
+    from skifer.cli import _build_analyze_history_parser
+
+    args = _build_analyze_history_parser().parse_args(["--warehouse-id", "wh1", "--dry-run"])
+    client = SimpleNamespace(statement_execution=_FakeStatementExecutionForHistory(
+        [["id1", "SELECT a / b AS result FROM orders", "2026-01-01"]]
+    ))
+    exit_code = run_analyze_history_command(args, workspace_client=client)
+
+    stdout = capsys.readouterr().out
+    report = json.loads(stdout[stdout.index("{"):])
+    assert exit_code == ANALYZE_EXIT_OK
+    assert report["clean_count"] == 1
+
+
 def test_run_analyze_history_command_fetch_failure_is_an_error(capsys):
     class _FailingStatementExecution:
         def execute_statement(self, **kwargs):
