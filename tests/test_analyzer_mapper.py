@@ -79,6 +79,20 @@ class TestFromAndJoin:
 
         assert mapped.schema_dict["join"][0]["type"] == "left"
 
+    def test_cross_join_uses_alias_strings_without_join_keys(self, tmp_path):
+        mapped = _map(
+            "SELECT o.id FROM bronze.orders o CROSS JOIN bronze.products p;",
+            tmp_path,
+        )
+
+        assert not mapped.needs_curation
+        join = mapped.schema_dict["join"][0]
+        assert join["type"] == "cross"
+        assert isinstance(join["table_from"], str)
+        assert isinstance(join["table_to"], str)
+        assert "on_from" not in join
+        assert "on_to" not in join
+
     def test_non_equi_join_is_blocking_curation(self, tmp_path):
         mapped = _map("SELECT a.x FROM t a JOIN u b ON a.k > b.k;", tmp_path)
 

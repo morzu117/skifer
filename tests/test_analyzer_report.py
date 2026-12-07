@@ -195,7 +195,7 @@ class TestBuildSplitReport:
         report = build_split_report(_corpus_statements())
 
         monthly = next(u for u in report.units if u.kind == "partial" and u.name == "monthly")
-        assert monthly.readers == ()
+        assert any("08_kpi_monthly.sql" in r for r in monthly.readers)
         assert monthly.mapped is False
         assert monthly.roundtrip_status is None
 
@@ -209,7 +209,29 @@ class TestBuildSplitReport:
         intermediate = next(u for u in report.units if u.kind == "intermediate_table")
         assert intermediate.mapped is True
         assert intermediate.roundtrip_status is None
-        assert intermediate.readers == ()
+        assert len(intermediate.readers) >= 2
+
+    def test_needs_curation_main_remains_listed_as_an_intermediate_reader(self, tmp_path):
+        statements = []
+        for index in (1, 2):
+            statements.extend(_parse_split(
+                f"CREATE TABLE silver.out{index} AS "
+                "WITH shared AS (SELECT id FROM bronze.source) "
+                "SELECT id * 2 AS doubled FROM shared;",
+                tmp_path,
+                name=f"reader_{index}.sql",
+            ))
+
+        report = build_split_report(statements)
+
+        intermediate = next(
+            unit for unit in report.units
+            if unit.kind == "intermediate_table" and unit.name == "silver.shared"
+        )
+        assert intermediate.readers == (
+            str(tmp_path / "reader_1.sql"),
+            str(tmp_path / "reader_2.sql"),
+        )
 
     def test_corpus_dag_mermaid_contains_gold_and_silver_edges(self):
         report = build_split_report(_corpus_statements())
