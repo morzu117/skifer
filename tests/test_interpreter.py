@@ -280,10 +280,42 @@ class TestProcessSchema:
         interpreter,
         mock_backend,
         ctx,
+        monkeypatch,
     ):
+        import skifer.core.rule_policy as rule_policy
+
         _restore_strict_policy_probes()
         ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
         df = MagicMock()
+        compliant_calls = []
+        verdict_calls = []
+        compliant_rule = RuleRegistry.get_rule("_strict_compliant_rule")
+        original_verdict = rule_policy.verdict_for_callable
+
+        def compliant_spy(frame):
+            compliant_calls.append(frame)
+            return compliant_rule.func(frame)
+
+        def verdict_spy(func, *, rule_name, project_root=None):
+            verdict_calls.append(rule_name)
+            if rule_name == "_strict_compliant_rule":
+                func = compliant_rule.func
+            return original_verdict(
+                func,
+                rule_name=rule_name,
+                project_root=project_root,
+            )
+
+        monkeypatch.setitem(
+            RuleRegistry._rules,
+            "_strict_compliant_rule",
+            RuleSpec(
+                name="_strict_compliant_rule",
+                func=compliant_spy,
+                kind="transform",
+            ),
+        )
+        monkeypatch.setattr(rule_policy, "verdict_for_callable", verdict_spy)
         schema = {
             "tables": [{"name": "orders"}],
             "business_rules": ["_strict_compliant_rule"],
@@ -293,6 +325,8 @@ class TestProcessSchema:
         result = interpreter.process_schema(schema, dataframes_in={"orders": df})
 
         assert result is df
+        assert compliant_calls == [df]
+        assert verdict_calls == ["_strict_compliant_rule"]
         assert "_strict_raw_expr_rule" in RuleRegistry.list_rules()
         assert mock_backend.mock_calls == []
 
@@ -332,33 +366,79 @@ class TestProcessSchema:
         ctx,
         monkeypatch,
     ):
+        import skifer.core.rule_policy as rule_policy
+
         from skifer.core.authoring_policy import AuthoringPolicyError
+        from skifer.core.rule_executor import RuleExecutor
 
         _restore_strict_policy_probes()
         ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        df = MagicMock()
+        rule_calls = []
+        executor_calls = []
+        raw_rule = RuleRegistry.get_rule("_strict_raw_expr_rule")
+        original_execute = RuleExecutor.execute
+        original_verdict = rule_policy.verdict_for_callable
+
+        def rule_spy(frame):
+            rule_calls.append(frame)
+            return raw_rule.func(frame)
+
+        def execute_spy(executor, frame, stages):
+            executor_calls.append((frame, stages))
+            return original_execute(executor, frame, stages)
+
+        def verdict_spy(func, *, rule_name, project_root=None):
+            if rule_name == "_strict_raw_expr_rule":
+                func = raw_rule.func
+            return original_verdict(
+                func,
+                rule_name=rule_name,
+                project_root=project_root,
+            )
+
+        monkeypatch.setitem(
+            RuleRegistry._rules,
+            "_strict_raw_expr_rule",
+            RuleSpec(
+                name="_strict_raw_expr_rule",
+                func=rule_spy,
+                kind="transform",
+            ),
+        )
+        monkeypatch.setattr(RuleExecutor, "execute", execute_spy)
+        monkeypatch.setattr(rule_policy, "verdict_for_callable", verdict_spy)
         schema = {
             "tables": [{"name": "orders"}],
             "business_rules": ["_strict_raw_expr_rule"],
             "keep_all_columns": True,
         }
-        original = interpreter._apply_business_rules
         refusals = []
 
         for fuse_rules in (True, False):
-            monkeypatch.setattr(
-                interpreter,
-                "_apply_business_rules",
-                lambda df, rules, fuse_rules=fuse_rules: original(
-                    df,
-                    rules,
-                    fuse_rules=fuse_rules,
-                ),
-            )
             with pytest.raises(AuthoringPolicyError) as exc_info:
-                interpreter.process_schema(schema)
-            refusals.append(exc_info.value.issues)
+                interpreter.process_schema(schema, dataframes_in={"orders": df})
+            refusals.append(
+                [(issue.code, issue.path) for issue in exc_info.value.issues]
+            )
+            assert rule_calls == []
+            assert executor_calls == []
 
         assert refusals[0] == refusals[1]
+        assert refusals[0] == [("rule.raw_sql", "business_rules[0]")]
+
+        ctx.config = {"environments": {"test": {}}}
+        monkeypatch.setattr(F, "expr", lambda expression: expression)
+        for expected_calls, fuse_rules in enumerate((True, False), start=1):
+            result = interpreter._apply_business_rules(
+                df,
+                ["_strict_raw_expr_rule"],
+                fuse_rules=fuse_rules,
+            )
+            assert result is df.withColumn.return_value
+            assert len(rule_calls) == expected_calls
+
+        assert len(executor_calls) == 1
         assert mock_backend.mock_calls == []
 
     def test_default_does_not_analyze_selected_rules(
