@@ -1613,6 +1613,9 @@ def _agent_environment(agent: str, interpreter: Path) -> dict[str, str]:
             "CLAUDE_CONFIG_DIR",
             # aid supplies Claude Code authentication through this launcher session id.
             "AID_AGENT",
+            # Measured on this workstation: with AID_AGENT alone, `claude -p` still
+            # answers "Not logged in"; USER is the other variable it needs.
+            "USER",
         }
         if agent == "claude_code"
         else {"OPENAI_API_KEY", "CODEX_HOME"}
