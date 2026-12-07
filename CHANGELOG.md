@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- **Plan 50.3 (part A) — declarative `observability.custom_checks[].violations`
+  (filter grammar, AND) with inclusive `max_violations`, counted and
+  quarantine-marked with one predicate; malformed scalars are `ERROR`; explicit
+  `allow_raw_sql=` switch for the legacy custom SQL check (default unchanged).**
 - **Plan 50.2 (part B) — structured MV `schedule` ({every, unit} / {cron, timezone})
   with a canonical definition hash, and a declarative `filter` for
   `load_generic_explode_union` applied before the explode.**

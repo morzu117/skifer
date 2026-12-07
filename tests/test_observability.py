@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from skifer.core.schema_loader import parse_schema
+from skifer.core.spark_backend import SparkBackend
 from skifer.observability.checks import (
     NullCheck,
     UniqueCheck,
@@ -31,6 +32,7 @@ from skifer.observability.checks import (
     CheckStatus,
     ContractScope,
     DataQualityError,
+    ViolationCountCheck,
 )
 from skifer.observability.contracts import ContractExtractor
 from skifer.observability.monitor import DataMonitor, MonitorReport
@@ -732,6 +734,143 @@ class TestCustomSqlCheck:
         assert "silver.orders" in backend.queries[0]
 
 
+def _violation_check(column: str, violations_yaml: str) -> ViolationCountCheck:
+    schema = parse_schema(
+        f"""
+tables:
+  - name: checked_output
+select_final:
+  - [{column}, {column}]
+observability:
+  custom_checks:
+    - name: negative_{column}
+      violations:
+{violations_yaml}
+"""
+    )
+    check = ContractExtractor().extract(schema)[0]
+    assert isinstance(check, ViolationCountCheck)
+    return check
+
+
+def test_negative_amount_all_filter_forms(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    spark.createDataFrame([(-1,), (0,), (None,)], "amount long").createOrReplaceTempView(
+        "plan50_numeric_amounts"
+    )
+    spark.createDataFrame(
+        [("-1",), ("10",), ("9",), (None,)], "amount string"
+    ).createOrReplaceTempView("plan50_text_amounts")
+    forms = {
+        "compact": '        - "amount:less_than:0"',
+        "record": (
+            "        - column: amount\n"
+            "          operator: less_than\n"
+            "          value: 0"
+        ),
+        "mapping": "        amount:\n          less_than: 0",
+    }
+
+    numeric_counts = {
+        form: _violation_check("amount", yaml_form)
+        .evaluate(backend, "plan50_numeric_amounts")
+        .actual_value
+        for form, yaml_form in forms.items()
+    }
+    text_counts = {
+        form: _violation_check("amount", yaml_form)
+        .evaluate(backend, "plan50_text_amounts")
+        .actual_value
+        for form, yaml_form in forms.items()
+    }
+
+    assert numeric_counts == {"compact": 1, "record": 1, "mapping": 1}
+    assert text_counts == {"compact": 1, "record": 1, "mapping": 1}
+
+
+def test_empty_null_and_inclusive_threshold(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    spark.createDataFrame([], "amount long").createOrReplaceTempView(
+        "plan50_empty_amounts"
+    )
+    spark.createDataFrame([(-1,), (0,), (None,)], "amount long").createOrReplaceTempView(
+        "plan50_threshold_amounts"
+    )
+    predicates = [{"column": "amount", "operator": "less_than", "value": 0}]
+
+    empty = ViolationCountCheck(
+        table="plan50_empty_amounts",
+        name="negative_amount",
+        predicates=predicates,
+    ).evaluate(backend, "plan50_empty_amounts")
+    inclusive = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="negative_amount",
+        predicates=predicates,
+        max_violations=1,
+    ).evaluate(backend, "plan50_threshold_amounts")
+    strict = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="negative_amount",
+        predicates=predicates,
+        max_violations=0,
+    ).evaluate(backend, "plan50_threshold_amounts")
+    explicit_null = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="null_amount",
+        predicates=[{"column": "amount", "operator": "is_null"}],
+    ).evaluate(backend, "plan50_threshold_amounts")
+
+    assert (empty.actual_value, empty.status) == (0, CheckStatus.PASS)
+    assert (inclusive.actual_value, inclusive.status) == (1, CheckStatus.PASS)
+    assert (strict.actual_value, strict.status) == (1, CheckStatus.FAIL)
+    assert explicit_null.actual_value == 1
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"violation_count": 1}, {"violation_count": 2}],
+        [{"violation_count": None}],
+        [{"violation_count": True}],
+        [{"violation_count": "3"}],
+    ],
+)
+def test_malformed_scalar_is_error(rows):
+    check = ViolationCountCheck(
+        table="checked_output",
+        name="negative_amount",
+        predicates=[{"column": "amount", "operator": "less_than", "value": 0}],
+    )
+
+    result = check.evaluate(FakeBackend(default_rows=rows), "checked_output")
+
+    assert result.status is CheckStatus.ERROR
+
+
+def test_custom_sql_python_api_requires_opt_in():
+    backend = FakeBackend(default_rows=[{"count": 0}])
+    check = CustomSqlCheck(
+        table="checked_output",
+        sql="SELECT COUNT(*) FROM {table}",
+        expect=0,
+    )
+
+    refused = check.evaluate(backend, "checked_output", allow_raw_sql=False)
+    assert refused.status is CheckStatus.ERROR
+    assert refused.message == (
+        "Custom SQL check refused in strict mode; use custom_checks[].violations"
+    )
+    assert backend.queries == []
+
+    assert check.evaluate(backend, "checked_output", allow_raw_sql=True).passed
+    assert check.evaluate(backend, "checked_output", allow_raw_sql=None).passed
+    assert len(backend.queries) == 2
+    with pytest.raises(TypeError, match="boolean or None"):
+        check.evaluate(backend, "checked_output", allow_raw_sql="true")
+
+
 class TestContractExtractorPhase2:
 
     def test_extract_freshness_from_observability(self):
@@ -800,6 +939,7 @@ tables:
 observability:
   custom_checks:
     - sql: "SELECT COUNT(*) FROM {table} WHERE amount < 0"
+      name: negative_amount
       expect: 0
       severity: critical
 """)

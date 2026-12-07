@@ -13,6 +13,7 @@ from typing import Any
 from skifer.observability.checks import (
     CheckResult,
     CheckStatus,
+    CustomSqlCheck,
     DataContract,
     DataQualityError,
 )
@@ -80,6 +81,7 @@ class DataMonitor:
         fqn: str,
         contracts: list[DataContract],
         raise_on_critical: bool = False,
+        allow_raw_sql: bool | None = None,
     ) -> MonitorReport:
         """
         Evaluate all contracts against an existing table.
@@ -93,27 +95,43 @@ class DataMonitor:
         Returns:
             MonitorReport with all CheckResult objects.
         """
+        if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
+            raise TypeError("allow_raw_sql must be a boolean or None")
         if isinstance(self.tracer, NoOpTracer):
-            return self._check_table(fqn, contracts, raise_on_critical)
+            if allow_raw_sql is None:
+                return self._check_table(fqn, contracts, raise_on_critical)
+            return self._check_table(
+                fqn, contracts, raise_on_critical, allow_raw_sql
+            )
         with configured_span_scope(
             self.tracer,
             "skifer.contract.evaluate",
             required=self.tracing_required,
         ):
-            return self._check_table(fqn, contracts, raise_on_critical)
+            if allow_raw_sql is None:
+                return self._check_table(fqn, contracts, raise_on_critical)
+            return self._check_table(
+                fqn, contracts, raise_on_critical, allow_raw_sql
+            )
 
     def _check_table(
         self,
         fqn: str,
         contracts: list[DataContract],
         raise_on_critical: bool,
+        allow_raw_sql: bool | None = None,
     ) -> MonitorReport:
         self._hydrate_volume_variation_contracts(contracts, fqn)
 
         results: list[CheckResult] = []
         for contract in contracts:
             try:
-                result = contract.evaluate(self.backend, fqn)
+                if isinstance(contract, CustomSqlCheck):
+                    result = contract.evaluate(
+                        self.backend, fqn, allow_raw_sql=allow_raw_sql
+                    )
+                else:
+                    result = contract.evaluate(self.backend, fqn)
             except Exception as exc:  # pragma: no cover
                 result = CheckResult(
                     contract=contract,
@@ -144,6 +162,7 @@ class DataMonitor:
         fqn: str,
         schema_dict: dict,
         raise_on_critical: bool = False,
+        allow_raw_sql: bool | None = None,
     ) -> MonitorReport:
         """
         Shortcut: derive contracts from the YAML schema dict, then run check_table().
@@ -157,7 +176,12 @@ class DataMonitor:
             MonitorReport.
         """
         contracts = ContractExtractor().extract(schema_dict)
-        return self.check_table(fqn, contracts, raise_on_critical=raise_on_critical)
+        return self.check_table(
+            fqn,
+            contracts,
+            raise_on_critical=raise_on_critical,
+            allow_raw_sql=allow_raw_sql,
+        )
 
     def _hydrate_volume_variation_contracts(self, contracts: list[DataContract], fqn: str) -> None:
         """Populate previous_count from history when available."""

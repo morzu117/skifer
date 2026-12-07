@@ -17,6 +17,8 @@ from skifer.observability.publication import promote_staging
 from skifer.observability.quarantine import quarantine_staging
 from skifer.observability.quarantine import row_violation_predicates, validate_reserved_columns
 from skifer.observability.checks import CheckResult, CheckStatus, ContractScope, NullCheck
+from skifer.observability.checks import ViolationCountCheck
+from skifer.core.spark_backend import SparkBackend
 from datetime import datetime, timezone
 import pytest
 from tests.fakes.fake_backend import FakeBackend, FakeDataFrame
@@ -180,6 +182,74 @@ def test_row_quarantine_only_keeps_failed_row_predicates_and_reserves_columns():
     assert row_violation_predicates([result]) == {"NullCheck:0": "`id` IS NULL"}
     with pytest.raises(ValueError, match="_violations"):
         validate_reserved_columns(["id", "_violations"])
+
+
+def test_quarantine_marks_same_rows_as_count(spark):
+    class SparkPublicationBackend:
+        def __init__(self):
+            self.spark_backend = SparkBackend(spark=spark, is_local=True)
+            self.frames = {}
+
+        def sql(self, query):
+            return self.spark_backend.sql(query)
+
+        def write_staging(self, df, fqn):
+            self.frames[fqn] = df
+
+        def read_staging(self, fqn):
+            return self.frames[fqn]
+
+        def list_columns(self, fqn):
+            return self.frames[fqn].columns
+
+        def tag_row_violations(self, df, predicates, run_id, contract_version):
+            return self.spark_backend.tag_row_violations(
+                df, predicates, run_id, contract_version
+            )
+
+        def drop_staging(self, fqn):
+            self.frames.pop(fqn, None)
+
+    backend = SparkPublicationBackend()
+    output = spark.createDataFrame(
+        [(-1, True), (-1, False), (1, True), (None, True)],
+        "amount long, active boolean",
+    )
+    output.createOrReplaceTempView("plan50_publication_output")
+    check = ViolationCountCheck(
+        table="plan50_publication_output",
+        name="negative_active_amount",
+        predicates=[
+            {"column": "amount", "operator": "less_than", "value": 0},
+            {"column": "active", "operator": "equals", "value": True},
+        ],
+        max_violations=0,
+        severity="critical",
+    )
+    count_result = check.evaluate(backend, "plan50_publication_output")
+    definition = _definition()
+    store = SqliteCertificationStore(":memory:")
+    run = stage_dataframe(
+        backend,
+        start_publication_run("gold.orders", definition, store),
+        definition,
+        store,
+        output,
+    )
+
+    quarantined = quarantine_staging(
+        backend, run, definition, store, results=[count_result]
+    )
+    rows = backend.read_staging(quarantined.quarantine_fqn).collect()
+    marked = [
+        (row["amount"], row["active"])
+        for row in rows
+        if row["_violations"]
+    ]
+
+    assert count_result.actual_value == 1
+    assert marked == [(-1, True)]
+    assert len(marked) == count_result.actual_value
 
 
 def test_promotion_is_idempotent_after_staged_write():

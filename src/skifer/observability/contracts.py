@@ -31,6 +31,7 @@ from skifer.observability.checks import (
     VolumeVariationCheck,
     SchemaDriftCheck,
     CustomSqlCheck,
+    ViolationCountCheck,
 )
 
 
@@ -189,14 +190,25 @@ class ContractExtractor:
 
         # custom_checks
         for custom in cfg.get("custom_checks", []):
-            contracts.append(
-                CustomSqlCheck(
-                    table=fqn,
-                    sql=custom.get("sql", ""),
-                    expect=custom.get("expect", 0),
-                    severity=custom.get("severity", "warning"),
+            if "violations" in custom:
+                contracts.append(
+                    ViolationCountCheck(
+                        table=fqn,
+                        name=custom["name"],
+                        predicates=custom["violations"],
+                        max_violations=custom.get("max_violations", 0),
+                        severity=custom.get("severity", "warning"),
+                    )
                 )
-            )
+            else:
+                contracts.append(
+                    CustomSqlCheck(
+                        table=fqn,
+                        sql=custom.get("sql", ""),
+                        expect=custom.get("expect", 0),
+                        severity=custom.get("severity", "warning"),
+                    )
+                )
 
         return contracts
 

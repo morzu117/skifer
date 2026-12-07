@@ -317,6 +317,124 @@ def _normalize_filters(filter_list):
     return result
 
 
+def _known_observability_output_columns(schema_dict: dict) -> set[str] | None:
+    """Return projected output names when the pipeline declares them explicitly."""
+    aggregate = schema_dict.get("aggregate")
+    if isinstance(aggregate, dict):
+        columns = set(aggregate.get("group_by") or [])
+        for measure in aggregate.get("measures") or []:
+            if isinstance(measure, dict) and measure.get("target"):
+                columns.add(measure["target"])
+        return columns
+    select_final = schema_dict.get("select_final")
+    if not select_final or schema_dict.get("keep_all_columns"):
+        return None
+    columns = set()
+    for entry in select_final:
+        if isinstance(entry, str):
+            columns.add(entry)
+        elif isinstance(entry, list) and entry:
+            columns.add(entry[1] if len(entry) >= 2 else entry[0])
+        elif isinstance(entry, dict):
+            columns.add(entry.get("target") or entry.get("source"))
+    return columns
+
+
+def _normalize_observability_custom_checks(schema_dict: dict) -> None:
+    """Validate and normalize declarative output-violation checks."""
+    observability = schema_dict.get("observability")
+    if not isinstance(observability, dict) or "custom_checks" not in observability:
+        return
+    custom_checks = observability["custom_checks"]
+    if not isinstance(custom_checks, list):
+        raise ValueError("[observability] custom_checks must be a list.")
+
+    names: set[str] = set()
+    output_columns = _known_observability_output_columns(schema_dict)
+    for index, custom in enumerate(custom_checks):
+        location = f"[observability] custom_checks[{index}]"
+        if not isinstance(custom, dict):
+            raise ValueError(f"{location} must be a mapping.")
+
+        name = custom.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{location} name must be a non-empty string.")
+        if name in names:
+            raise ValueError(f"{location} name '{name}' is duplicated.")
+        names.add(name)
+
+        has_sql = "sql" in custom
+        has_violations = "violations" in custom
+        if has_sql and has_violations:
+            raise ValueError(f"{location} cannot define both sql and violations.")
+        if has_violations and "expect" in custom:
+            raise ValueError(
+                f"{location} an `expect:` exact-equality check is never converted to "
+                "`max_violations`; migrate it manually"
+            )
+        if not has_violations:
+            allowed = {"name", "sql", "expect", "severity"}
+            unknown = set(custom) - allowed
+            if unknown:
+                raise ValueError(f"{location} unknown keys: {sorted(unknown)}.")
+            continue
+
+        allowed = {"name", "violations", "max_violations", "severity"}
+        unknown = set(custom) - allowed
+        if unknown:
+            raise ValueError(f"{location} unknown keys: {sorted(unknown)}.")
+
+        max_violations = custom.get("max_violations", 0)
+        if isinstance(max_violations, bool) or not isinstance(max_violations, int):
+            raise ValueError(f"{location} max_violations must be an integer greater than or equal to 0.")
+        if max_violations < 0:
+            raise ValueError(f"{location} max_violations must be an integer greater than or equal to 0.")
+        severity = custom.get("severity", "warning")
+        if severity not in {"warning", "critical"}:
+            raise ValueError(f"{location} severity must be 'warning' or 'critical'.")
+
+        violations = custom["violations"]
+        if not violations:
+            raise ValueError(f"{location} violations must be non-empty.")
+        if isinstance(violations, dict):
+            predicates = _normalize_filter_mapping(violations)
+        elif isinstance(violations, list):
+            predicates = _normalize_filters(violations)
+        else:
+            raise ValueError(f"{location} violations must use the filter grammar.")
+        if not predicates:
+            raise ValueError(f"{location} violations must be non-empty.")
+
+        for predicate_index, predicate in enumerate(predicates):
+            predicate_location = f"{location} violations[{predicate_index}]"
+            if not isinstance(predicate, dict):
+                raise ValueError(f"{predicate_location} must be a filter mapping.")
+            predicate_unknown = set(predicate) - {"column", "operator", "value"}
+            if predicate_unknown:
+                raise ValueError(
+                    f"{predicate_location} unknown keys: {sorted(predicate_unknown)}."
+                )
+            column = predicate.get("column")
+            operator = predicate.get("operator")
+            if not isinstance(column, str) or not column:
+                raise ValueError(f"{predicate_location} column must be a non-empty string.")
+            canonical = resolve_filter_operator(operator) if isinstance(operator, str) else None
+            if canonical == "sql":
+                raise ValueError(f"{predicate_location} operator 'sql' is not allowed.")
+            if canonical is None:
+                errors: list[str] = []
+                _validate_filter_op(str(operator or ""), column, predicate_location, errors)
+                raise ValueError("\n".join(errors))
+            if output_columns is not None and column not in output_columns:
+                raise ValueError(
+                    f"{predicate_location} column '{column}' is absent from the known output projection."
+                )
+
+        custom["violations"] = predicates
+        custom["max_violations"] = max_violations
+        custom["severity"] = severity
+
+
 def _normalize_join(join_item):
     """
     Normalize compact join format:
@@ -1781,6 +1899,10 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
     # Declarative aggregations (Plan 28) — before materialization so the
     # aggregate block is already normalized for the cross-validations below.
     _normalize_aggregate(schema_dict)
+
+    # Declarative observability checks run on the final output, so validate
+    # their columns only after output projection and aggregation normalization.
+    _normalize_observability_custom_checks(schema_dict)
 
     # Agent-ready data-product metadata (Plan 29, slice 0.1) is normalized
     # after aggregate/select normalization so explicit output targets can be

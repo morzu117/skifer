@@ -18,6 +18,79 @@ from skifer.core.constants import CLASSIFICATION_LEVELS, VALID_SOURCE_TYPES
 from skifer import load_schema as top_level_load_schema, parse_schema as top_level_parse_schema
 
 
+def _schema_with_observability_checks(checks: str) -> str:
+    return f"""
+tables:
+  - name: silver.orders
+select_final:
+  - [amount, amount]
+observability:
+  custom_checks:
+{checks}
+"""
+
+
+@pytest.mark.parametrize(
+    ("checks", "message"),
+    [
+        ("    - name: empty\n      violations: []", "violations must be non-empty"),
+        (
+            "    - name: mixed\n      sql: SELECT 1\n      violations: [amount:is_null]",
+            "cannot define both sql and violations",
+        ),
+        (
+            "    - name: exact\n      violations: [amount:is_null]\n      expect: 0",
+            "exact-equality check is never converted",
+        ),
+        (
+            "    - name: unknown\n      violations: [amount:is_null]\n      surprise: true",
+            "unknown keys",
+        ),
+        ("    - violations: [amount:is_null]", "name must be a non-empty string"),
+        (
+            "    - name: duplicate\n      violations: [amount:is_null]\n"
+            "    - name: duplicate\n      violations: [amount:is_null]",
+            "name 'duplicate' is duplicated",
+        ),
+        (
+            "    - name: non_integer\n      violations: [amount:is_null]\n"
+            "      max_violations: '1'",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: boolean\n      violations: [amount:is_null]\n"
+            "      max_violations: true",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: negative\n      violations: [amount:is_null]\n"
+            "      max_violations: -1",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: severity\n      violations: [amount:is_null]\n"
+            "      severity: blocker",
+            "severity must be 'warning' or 'critical'",
+        ),
+        (
+            "    - name: raw\n      violations: ['amount:sql:amount < 0']",
+            "operator 'sql' is not allowed",
+        ),
+        (
+            "    - name: missing_output\n      violations: [other:is_null]",
+            "column 'other' is absent from the known output projection",
+        ),
+    ],
+)
+def test_observability_violation_check_refusals_are_localized(checks, message):
+    with pytest.raises(ValueError) as exc_info:
+        parse_schema(_schema_with_observability_checks(checks))
+
+    error = str(exc_info.value)
+    assert "[observability] custom_checks[" in error
+    assert message in error
+
+
 @pytest.mark.parametrize("value", [r"C:\Users\h", r"\1", r"\g<0>", r"a\\b"])
 @pytest.mark.parametrize("template", ["name: '{{ p }}/data'", "name: {{ p }}/data"])
 def test_parse_schema_injects_backslash_params_literally(value, template):

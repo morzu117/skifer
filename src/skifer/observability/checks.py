@@ -14,6 +14,7 @@ from typing import Any, Callable, ClassVar
 
 from skifer.core.ir import ParsedFilter
 from skifer.core.sql_compiler import _SQL_FILTER_DISPATCH, quote_ident
+from skifer.core.sql_compiler import compile_filter, quote_fqn
 
 
 # ---------------------------------------------------------------------------
@@ -554,7 +555,77 @@ class SchemaDriftCheck(DataContract):
 
 
 # ---------------------------------------------------------------------------
-# CustomSqlCheck  (Phase 2)
+# ViolationCountCheck
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ViolationCountCheck(DataContract):
+    """Count output rows matching a declarative conjunction of predicates."""
+
+    name: str = ""
+    predicates: list[dict] = field(default_factory=list)
+    max_violations: int = 0
+    scope: ClassVar[ContractScope] = ContractScope.ROW
+
+    def violation_predicate(self) -> str:
+        compiled = []
+        for predicate in self.predicates:
+            parsed = ParsedFilter(
+                column=predicate["column"],
+                operator=predicate["operator"],
+                value=predicate.get("value"),
+            )
+            compiled.append(f"({compile_filter(parsed, allow_raw_sql=False)})")
+        return " AND ".join(compiled)
+
+    def _malformed_scalar(self) -> CheckResult:
+        return CheckResult(
+            contract=self,
+            status=CheckStatus.ERROR,
+            actual_value=None,
+            expected_value=self.max_violations,
+            message=(
+                f"Violation count check '{self.name}' ERROR: malformed scalar; "
+                f"maximum {self.max_violations}."
+            ),
+            severity=self.severity,
+        )
+
+    def evaluate(self, backend, fqn: str) -> CheckResult:
+        predicate = self.violation_predicate()
+        query = (
+            "SELECT COUNT(*) AS violation_count "
+            f"FROM {quote_fqn(fqn)} WHERE {predicate}"
+        )
+        rows = backend.sql(query).collect()
+        if len(rows) != 1:
+            return self._malformed_scalar()
+
+        row = rows[0]
+        try:
+            actual = next(iter(row.values())) if isinstance(row, dict) else row[0]
+        except (IndexError, KeyError, StopIteration, TypeError):
+            return self._malformed_scalar()
+        if isinstance(actual, bool) or not isinstance(actual, int):
+            return self._malformed_scalar()
+
+        passed = actual <= self.max_violations
+        return CheckResult(
+            contract=self,
+            passed=passed,
+            actual_value=actual,
+            expected_value=self.max_violations,
+            message=(
+                f"Violation count check '{self.name}' "
+                f"{'PASS' if passed else 'FAIL'}: count {actual}, "
+                f"maximum {self.max_violations}."
+            ),
+            severity=self.severity,
+        )
+
+
+# ---------------------------------------------------------------------------
+# CustomSqlCheck
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -570,7 +641,21 @@ class CustomSqlCheck(DataContract):
     sql: str = ""
     expect: Any = 0
 
-    def evaluate(self, backend, fqn: str) -> CheckResult:
+    def evaluate(self, backend, fqn: str, allow_raw_sql: bool | None = None) -> CheckResult:
+        if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
+            raise TypeError("allow_raw_sql must be a boolean or None")
+        if allow_raw_sql is False:
+            return CheckResult(
+                contract=self,
+                status=CheckStatus.ERROR,
+                actual_value=None,
+                expected_value=self.expect,
+                message=(
+                    "Custom SQL check refused in strict mode; "
+                    "use custom_checks[].violations"
+                ),
+                severity=self.severity,
+            )
         query = self.sql.format(table=fqn)
         rows = backend.sql(query).collect()
 

@@ -1,6 +1,7 @@
 """Tests for observability contract extraction."""
 from skifer.core.schema_loader import parse_schema
 from skifer.observability.checks import LoadFreshnessCheck
+from skifer.observability.checks import CustomSqlCheck, ViolationCountCheck
 from skifer.observability.contracts import ContractExtractor
 
 
@@ -30,3 +31,31 @@ select_final:
             severity="critical",
         )
     ]
+
+
+def test_custom_checks_extract_declarative_and_historical_contracts():
+    schema = parse_schema(
+        """
+tables:
+  - name: silver.orders
+observability:
+  custom_checks:
+    - name: negative_amount
+      violations:
+        - amount:less_than:0
+      max_violations: 2
+      severity: critical
+    - name: legacy_negative_amount
+      sql: SELECT COUNT(*) FROM {table} WHERE amount < 0
+      expect: 0
+"""
+    )
+
+    contracts = ContractExtractor().extract(schema)
+
+    assert isinstance(contracts[0], ViolationCountCheck)
+    assert contracts[0].name == "negative_amount"
+    assert contracts[0].max_violations == 2
+    assert contracts[0].severity == "critical"
+    assert isinstance(contracts[1], CustomSqlCheck)
+    assert contracts[1].expect == 0
