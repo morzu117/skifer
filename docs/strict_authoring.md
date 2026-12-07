@@ -40,6 +40,7 @@ Skifer renders every filter value as a text literal on compiled SQL and the Spar
 then the engine converts it to the column's type. The definition hash of a materialized view whose
 entry-form filter carries a YAML number changes once after this rule is adopted, so that view is
 recreated once. See [Data observability](observability.md#configurable-checks-via-observability-section).
+Python booleans render as `'true'` or `'false'` because Spark, DuckDB, Snowflake, and T-SQL all convert these text literals to booleans.
 
 ## Temporary operator waiver
 

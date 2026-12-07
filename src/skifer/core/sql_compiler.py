@@ -119,6 +119,9 @@ def sql_literal(value: Any) -> str:
 
 
 def _filter_text_value(value: Any) -> str | None:
+    """Python bools use 'true'/'false' because Spark, DuckDB, Snowflake, and T-SQL all
+    convert these text literals to booleans.
+    """ \
     """Canonical text passed to an engine so it can coerce in the column's type."""
     if value is None:
         return None

@@ -808,6 +808,52 @@ def test_filter_forms_agree_on_text_column(spark):
     assert dataframe_counts == expected
 
 
+@pytest.mark.parametrize("threshold_yaml", ["10", "'10'"], ids=["integer", "text"])
+def test_when_condition_agrees_with_filter_on_text_column(spark, threshold_yaml):
+    import yaml
+
+    from skifer.core.context import ExecutionContext
+    from skifer.core.interpreter import SchemaInterpreter
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.sql_compiler import compile_select
+
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame(
+        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
+    )
+    frame.createOrReplaceTempView("plan50_when_amounts")
+    # The when grammar embeds its operand in a string. Supply the typed YAML
+    # scalar through the same parameter expansion used by pipeline authors.
+    threshold = yaml.safe_load(threshold_yaml)
+    schema = parse_schema(
+        """
+tables:
+  - name: plan50_when_amounts
+    alias: amounts
+select_final:
+  - source: amount
+    target: flag
+    ops:
+      - when: "less_than:{{ threshold }}"
+        then: "lit:1"
+      - else: "lit:0"
+""",
+        params={"threshold": threshold},
+    )
+
+    interpreter = SchemaInterpreter(backend, ExecutionContext(is_local=True))
+    expressions = interpreter.get_select_expressions(schema["select_final"])
+    dataframe_sum = sum(row.flag for row in backend.select(frame, expressions).collect())
+    sql = compile_select(parse_to_ir(schema))
+    sql_sum = sum(row.flag for row in spark.sql(sql).collect())
+    predicate = backend.build_filter(ParsedFilter("amount", "less_than", threshold))
+    filter_count = frame.filter(predicate).count()
+
+    assert (dataframe_sum, sql_sum, filter_count) == (2, 2, 2)
+    assert "'10'" in sql
+    assert "< 10" not in sql
+
+
 def test_filter_forms_agree_on_numeric_column(spark):
     backend = SparkBackend(spark=spark, is_local=True)
     frame = spark.createDataFrame([(-1,), (0,), (None,), (10,), (9,)], "amount long")
