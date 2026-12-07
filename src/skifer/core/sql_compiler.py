@@ -330,8 +330,16 @@ _SQL_OP_DISPATCH: dict = {
 # Expression compilation
 # ---------------------------------------------------------------------------
 
-def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
+def compile_filter(
+    f: Any,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Compile a ParsedFilter to a boolean SQL expression."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     canonical = resolve_filter_operator(f.operator) or f.operator
     c = quote_ident(f.column)
 
@@ -341,6 +349,8 @@ def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
                 "[Governance] sql: filter operator is disabled in the current environment "
                 "(allow_raw_sql: false)."
             )
+        if _warn_legacy:
+            warn_legacy_raw_sql(1, stacklevel=3)
         return f"({f.value})"
 
     handler = _SQL_FILTER_DISPATCH.get(canonical)
@@ -352,10 +362,18 @@ def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
     return handler(c, f)
 
 
-def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
+def compile_op(
+    c: str | None,
+    op: ParsedOp,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Apply one ParsedOp to a SQL expression string (twin of ``SparkBackend.apply_op``)."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
     from skifer.core.ir import ParsedFilter
 
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     name = op.name
     raw_arg = ",".join(str(a) for a in op.args)
 
@@ -371,7 +389,7 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
 
     if name in ("then", "else"):
         inner = _parse_op(raw_arg) if op.args else ParsedOp("col", ())
-        return compile_op(c, inner, allow_raw_sql)
+        return compile_op(c, inner, allow_raw_sql, _warn_legacy=_warn_legacy)
 
     if name == "expr":
         if not allow_raw_sql:
@@ -379,6 +397,8 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
                 "[Governance] expr: operation is disabled in the current environment "
                 "(allow_raw_sql: false)."
             )
+        if _warn_legacy:
+            warn_legacy_raw_sql(1, stacklevel=3)
         return f"({raw_arg})"
 
     handler = _SQL_OP_DISPATCH.get(name)
@@ -390,22 +410,34 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
     return handler(c, op)
 
 
-def compile_column_spec(spec: ParsedColumnSpec, allow_raw_sql: bool = True) -> str:
+def compile_column_spec(
+    spec: ParsedColumnSpec,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Compile one select_final / add_columns / fields entry to ``<expr> AS `target```."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     c = quote_ident(spec.source) if spec.source else None
 
     if spec.is_conditional:
         branches = [
-            f"WHEN {compile_op(c, clause.condition, allow_raw_sql)} "
-            f"THEN {compile_op(c, clause.then, allow_raw_sql)}"
+            f"WHEN {compile_op(c, clause.condition, allow_raw_sql, _warn_legacy=_warn_legacy)} "
+            f"THEN {compile_op(c, clause.then, allow_raw_sql, _warn_legacy=_warn_legacy)}"
             for clause in spec.when_chain
         ]
-        otherwise = compile_op(c, spec.otherwise, allow_raw_sql) if spec.otherwise else "NULL"
+        otherwise = (
+            compile_op(c, spec.otherwise, allow_raw_sql, _warn_legacy=_warn_legacy)
+            if spec.otherwise
+            else "NULL"
+        )
         expr = "CASE " + " ".join(branches) + f" ELSE {otherwise} END"
     else:
         expr = c
         for op in spec.ops:
-            expr = compile_op(expr, op, allow_raw_sql)
+            expr = compile_op(expr, op, allow_raw_sql, _warn_legacy=_warn_legacy)
         if expr is None:
             raise SqlCompilationError(
                 f"Column '{spec.target}' has neither a source column nor any operation."
@@ -495,16 +527,21 @@ def _reject_uncompilable(parsed: ParsedSchema) -> None:
 def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool) -> str:
     """Compile one source table (projection + all its predicates) to a CTE body."""
     if table.fields:
-        projection = ", ".join(compile_column_spec(f, allow_raw_sql) for f in table.fields)
+        projection = ", ".join(
+            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+            for f in table.fields
+        )
     else:
         projection = "*"
 
-    predicates = [compile_filter(f, allow_raw_sql) for f in table.filters]
+    predicates = [
+        compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in table.filters
+    ]
     predicates += [f"{quote_ident(col)} IS NOT NULL" for col in table.drop_nulls_in]
 
     group_predicates = []
     for group in table.filter_groups:
-        conds = [compile_filter(f, allow_raw_sql) for f in group]
+        conds = [compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in group]
         if conds:
             group_predicates.append("(" + " AND ".join(conds) + ")")
     if group_predicates:
@@ -523,11 +560,13 @@ def _compile_where_clause(parsed: ParsedSchema, allow_raw_sql: bool) -> str:
     joined row instead of a single table — these predicates are never pushed
     down into a table's CTE (see ``ParsedSchema.where`` docstring).
     """
-    predicates = [compile_filter(f, allow_raw_sql) for f in parsed.where]
+    predicates = [
+        compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in parsed.where
+    ]
 
     group_predicates = []
     for group in parsed.where_groups:
-        conds = [compile_filter(f, allow_raw_sql) for f in group]
+        conds = [compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in group]
         if conds:
             group_predicates.append("(" + " AND ".join(conds) + ")")
     if group_predicates:
@@ -697,7 +736,7 @@ def _reject_star_over_renamed_join_keys(parsed: ParsedSchema) -> None:
 def compile_select(
     parsed: ParsedSchema,
     resolve_table: Callable[[str], str] | None = None,
-    allow_raw_sql: bool = True,
+    allow_raw_sql: bool | None = None,
     *,
     dialect: str = "databricks",
 ) -> str:
@@ -719,26 +758,30 @@ def compile_select(
         SqlCompilationError: when the schema uses a construct with no faithful
                              SQL equivalent (Python rules, loaders, file sources…).
     """
-    if allow_raw_sql is False:
-        from skifer.core.authoring_policy import AuthoringPolicyError, enforce_authoring
+    from skifer.core.authoring_policy import (
+        AuthoringPolicyError,
+        enforce_authoring,
+        resolve_allow_raw_sql,
+    )
 
-        try:
-            enforce_authoring(parsed, allow_raw_sql=False)
-        except AuthoringPolicyError as exc:
-            first = exc.issues[0].message
-            if "sql filter is not allowed" in first:
-                message = (
-                    "[Governance] sql: filter operator is disabled in the current environment "
-                    "(allow_raw_sql: false)."
-                )
-            elif "expr is not allowed" in first:
-                message = (
-                    "[Governance] expr: operation is disabled in the current environment "
-                    "(allow_raw_sql: false)."
-                )
-            else:
-                message = f"[Governance] {first}"
-            raise SqlCompilationError(message) from exc
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+    try:
+        enforce_authoring(parsed, allow_raw_sql=allow_raw_sql)
+    except AuthoringPolicyError as exc:
+        first = exc.issues[0].message
+        if "sql filter is not allowed" in first:
+            message = (
+                "[Governance] sql: filter operator is disabled in the current environment "
+                "(allow_raw_sql: false)."
+            )
+        elif "expr is not allowed" in first:
+            message = (
+                "[Governance] expr: operation is disabled in the current environment "
+                "(allow_raw_sql: false)."
+            )
+        else:
+            message = f"[Governance] {first}"
+        raise SqlCompilationError(message) from exc
 
     _reject_uncompilable(parsed)
     report = capability_report(parsed, dialect)
@@ -755,7 +798,10 @@ def compile_select(
         for t in parsed.tables
     )
     join_tree = _compile_join_tree(parsed)
-    add_columns = [compile_column_spec(f, allow_raw_sql) for f in parsed.add_columns]
+    add_columns = [
+        compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+        for f in parsed.add_columns
+    ]
     where_clause = _compile_where_clause(parsed, allow_raw_sql)
 
     if parsed.aggregate:
@@ -769,9 +815,15 @@ def compile_select(
             f"\nGROUP BY {', '.join(quote_ident(k) for k in agg.group_by)}"
         )
         if agg.having:
-            body += "\nHAVING " + " AND ".join(compile_filter(h, allow_raw_sql) for h in agg.having)
+            body += "\nHAVING " + " AND ".join(
+                compile_filter(h, allow_raw_sql, _warn_legacy=False)
+                for h in agg.having
+            )
     elif parsed.select_final:
-        projection = ", ".join(compile_column_spec(f, allow_raw_sql) for f in parsed.select_final)
+        projection = ", ".join(
+            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+            for f in parsed.select_final
+        )
         body = f"SELECT {projection}\nFROM {join_tree}{where_clause}"
     else:
         # keep_all_columns (or neither) — pass every column through, plus add_columns.

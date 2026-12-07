@@ -1085,7 +1085,9 @@ def _collect_table_refs(schema_dict: dict) -> set[str]:
     return refs
 
 
-def _normalize_partials(partials, params, base_dir, seen_paths, table_refs):
+def _normalize_partials(
+    partials, params, base_dir, seen_paths, table_refs, allow_raw_sql
+):
     """Validate + recursively load ``partials:`` entries into normalized child schemas.
 
     Each entry is a ``{alias, path}`` mapping. The child schema is parsed through the
@@ -1119,7 +1121,13 @@ def _normalize_partials(partials, params, base_dir, seen_paths, table_refs):
         seen_aliases.add(alias)
 
         resolved = _resolve_partial_path(path, base_dir, alias)
-        child_schema = load_schema(resolved, params=params, _seen_paths=seen_paths)
+        child_schema = load_schema(
+            resolved,
+            params=params,
+            _seen_paths=seen_paths,
+            allow_raw_sql=allow_raw_sql,
+            _warn_legacy=False,
+        )
         result.append({
             "alias": alias,
             "path": path,
@@ -1715,7 +1723,13 @@ def _validate_streaming(schema_dict):
         )
 
 
-def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
+def _normalize_schema(
+    schema_dict,
+    params=None,
+    base_dir=None,
+    seen_paths=None,
+    allow_raw_sql=False,
+):
     """Apply all normalizations to a parsed schema dict."""
     # Validate mutual exclusion before normalization
     if schema_dict.get("keep_all_columns") and "select_final" in schema_dict:
@@ -1729,6 +1743,7 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
             base_dir,
             seen_paths,
             _collect_table_refs(schema_dict),
+            allow_raw_sql,
         )
 
     # Normalize filters in each table
@@ -1927,6 +1942,8 @@ def parse_schema(
     base_dir=None,
     _seen_paths=None,
     allow_raw_sql=None,
+    _source=None,
+    _warn_legacy=True,
 ):
     """
     Parse a pipeline schema from an inline YAML string.
@@ -1937,8 +1954,8 @@ def parse_schema(
         base_dir (str, optional): Directory used to resolve relative ``partials:`` paths.
         _seen_paths (list, optional): Internal — stack of resolved paths for partial
             cycle detection (propagated by ``load_schema``).
-        allow_raw_sql (bool | None): ``False`` enforces strict authoring, ``True``
-            bypasses it, and ``None`` preserves the historical loader behavior.
+        allow_raw_sql (bool | None): ``True`` explicitly restores legacy author SQL;
+            ``False`` or ``None`` enforce strict authoring.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -1946,8 +1963,9 @@ def parse_schema(
     Raises:
         ValueError: If params are missing or YAML is malformed.
     """
-    if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
-        raise TypeError("allow_raw_sql must be a boolean or None")
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
 
     try:
         injected = _inject_params(yaml_str, params or {})
@@ -1968,11 +1986,16 @@ def parse_schema(
         params=params,
         base_dir=base_dir,
         seen_paths=_seen_paths,
+        allow_raw_sql=allow_raw_sql,
     )
-    if allow_raw_sql is not None:
-        from skifer.core.authoring_policy import enforce_authoring
+    from skifer.core.authoring_policy import enforce_authoring
 
-        enforce_authoring(normalized, allow_raw_sql=allow_raw_sql)
+    enforce_authoring(
+        normalized,
+        allow_raw_sql=allow_raw_sql,
+        source=_source,
+        warn_legacy=_warn_legacy,
+    )
     return normalized
 
 
@@ -2100,7 +2123,14 @@ def parse_schema_localized(
     return normalized, []
 
 
-def load_schema(path, params=None, *, _seen_paths=None, allow_raw_sql=None):
+def load_schema(
+    path,
+    params=None,
+    *,
+    _seen_paths=None,
+    allow_raw_sql=None,
+    _warn_legacy=True,
+):
     """
     Load a pipeline schema from a YAML file.
 
@@ -2112,8 +2142,8 @@ def load_schema(path, params=None, *, _seen_paths=None, allow_raw_sql=None):
         params (dict, optional): Template parameters to inject ({{ key }} placeholders).
         _seen_paths (list, optional): Internal — stack of already-resolved schema paths,
             used to detect cyclic ``partials:`` references. Fail-fast on a repeat.
-        allow_raw_sql (bool | None): ``False`` enforces strict authoring, ``True``
-            bypasses it, and ``None`` preserves the historical loader behavior.
+        allow_raw_sql (bool | None): ``True`` explicitly restores legacy author SQL;
+            ``False`` or ``None`` enforce strict authoring.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -2123,8 +2153,9 @@ def load_schema(path, params=None, *, _seen_paths=None, allow_raw_sql=None):
         ValueError: If params are missing, YAML is malformed, the file is invalid,
             or a cyclic partial reference is detected.
     """
-    if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
-        raise TypeError("allow_raw_sql must be a boolean or None")
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
 
     # Try direct path first
     if os.path.isabs(path) and os.path.exists(path):
@@ -2168,13 +2199,8 @@ def load_schema(path, params=None, *, _seen_paths=None, allow_raw_sql=None):
         params,
         base_dir=os.path.dirname(resolved_path),
         _seen_paths=seen_paths + [resolved_path],
+        allow_raw_sql=allow_raw_sql,
+        _source=resolved_path,
+        _warn_legacy=_warn_legacy,
     )
-    if allow_raw_sql is not None:
-        from skifer.core.authoring_policy import enforce_authoring
-
-        enforce_authoring(
-            normalized,
-            allow_raw_sql=allow_raw_sql,
-            source=resolved_path,
-        )
     return normalized

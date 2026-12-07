@@ -48,7 +48,7 @@ def compile(
     parsed: ParsedSchema,
     connector: Any,
     *,
-    allow_raw_sql: bool = True,
+    allow_raw_sql: bool | None = None,
 ) -> str:
     """Compile a pipeline for a connector, resolving every source through it."""
     return compile_select(
@@ -59,12 +59,26 @@ def compile(
     )
 
 
-def execute(parsed: ParsedSchema, connector: Any) -> ExecutionResult:
+def execute(
+    parsed: ParsedSchema,
+    connector: Any,
+    *,
+    allow_raw_sql: bool | None = None,
+) -> ExecutionResult:
     """Compile and execute a pipeline through a connector."""
-    return connector.execute_sql_with_metadata(compile(parsed, connector))
+    return connector.execute_sql_with_metadata(
+        compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    )
 
 
-def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
+def publish(
+    parsed: ParsedSchema,
+    connector: Any,
+    fqn: str,
+    mode: str,
+    *,
+    allow_raw_sql: bool | None = None,
+) -> None:
     """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
     raw = parsed.raw
     observability_checks = declared_observability_checks(raw)
@@ -108,4 +122,8 @@ def publish(parsed: ParsedSchema, connector: Any, fqn: str, mode: str) -> None:
             f"{sorted(connector.capabilities.writes)}."
         )
 
-    connector.write_table(fqn, compile(parsed, connector), mode)
+    connector.write_table(
+        fqn,
+        compile(parsed, connector, allow_raw_sql=allow_raw_sql),
+        mode,
+    )

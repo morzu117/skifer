@@ -567,11 +567,24 @@ class FakeBackend:
     # Operations on Columns
     # ------------------------------------------------------------------
 
-    def apply_op(self, c: Any, op: Any, allow_raw_sql: bool = True) -> Any:
+    def apply_op(
+        self,
+        c: Any,
+        op: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """No-op for FakeBackend — returns column unchanged (plan17-3.2)."""
         return c
 
-    def build_filter(self, f: Any, allow_raw_sql: bool = True) -> Any:
+    def build_filter(
+        self,
+        f: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """Build a FakeCondition from a ParsedFilter (plan17-3.2)."""
         col_name = f.column
         op = f.operator

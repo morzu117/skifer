@@ -3,7 +3,7 @@
 
 materialization:
   type: materialized_view
-  schedule: "EVERY 6 HOURS"
+  schedule: {every: 6, unit: hours}
   comment: "Completed revenue by country"
   cluster_by: [country]
 

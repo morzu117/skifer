@@ -228,9 +228,9 @@ def raw_rule(df):
     assert list(target.parent.glob(".strict.*.tmp")) == []
 
 
-def test_write_rule_without_policy_key_preserves_historical_write(tmp_path):
+def test_write_rule_with_legacy_policy_preserves_historical_write(tmp_path):
     (tmp_path / "config.yaml").write_text(
-        "default_env: DEV\nenvironments:\n  DEV:\n    catalog: dev\n",
+        "default_env: DEV\nenvironments:\n  DEV:\n    catalog: dev\n    allow_raw_sql: true\n",
         encoding="utf-8",
     )
     code = """\

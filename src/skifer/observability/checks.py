@@ -641,10 +641,18 @@ class CustomSqlCheck(DataContract):
     sql: str = ""
     expect: Any = 0
 
-    def evaluate(self, backend, fqn: str, allow_raw_sql: bool | None = None) -> CheckResult:
-        if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
-            raise TypeError("allow_raw_sql must be a boolean or None")
-        if allow_raw_sql is False:
+    def evaluate(
+        self,
+        backend,
+        fqn: str,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> CheckResult:
+        from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+        if not allow_raw_sql:
             return CheckResult(
                 contract=self,
                 status=CheckStatus.ERROR,
@@ -656,6 +664,8 @@ class CustomSqlCheck(DataContract):
                 ),
                 severity=self.severity,
             )
+        if _warn_legacy:
+            warn_legacy_raw_sql(1, stacklevel=3)
         query = self.sql.format(table=fqn)
         rows = backend.sql(query).collect()
 

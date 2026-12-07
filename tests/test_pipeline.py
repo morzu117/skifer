@@ -108,8 +108,8 @@ class MemoryConnector:
         self.calls.append(("write_table", fqn, select_sql, mode))
 
 
-def _parsed(yaml=PIPELINE_YAML):
-    return parse_to_ir(parse_schema(yaml))
+def _parsed(yaml=PIPELINE_YAML, *, allow_raw_sql=False):
+    return parse_to_ir(parse_schema(yaml, allow_raw_sql=allow_raw_sql))
 
 
 def test_report_uses_the_connector_dialect_without_calling_it():
@@ -178,7 +178,12 @@ def test_publish_names_observability_checks_before_calling_connector():
     )
 
     with pytest.raises(PublicationRefused) as caught:
-        publish(_parsed(OBSERVABILITY_YAML), connector, "analytics.orders", "overwrite")
+        publish(
+            _parsed(OBSERVABILITY_YAML, allow_raw_sql=True),
+            connector,
+            "analytics.orders",
+            "overwrite",
+        )
 
     assert str(caught.value) == message
     assert connector.calls == []

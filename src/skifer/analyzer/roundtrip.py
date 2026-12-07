@@ -54,7 +54,7 @@ def verify(
 
     try:
         yaml_str = yaml.safe_dump(mapped.schema_dict, sort_keys=False)
-        normalized = parse_schema(yaml_str)
+        normalized = parse_schema(yaml_str, allow_raw_sql=allow_raw_sql)
         parsed = parse_to_ir(normalized)
         compiled_sql = compile_select(parsed, allow_raw_sql=allow_raw_sql)
     except SqlCompilationError as exc:

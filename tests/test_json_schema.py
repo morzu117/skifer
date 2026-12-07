@@ -43,7 +43,9 @@ def _schema_accepts(document: dict, schema: dict) -> bool:
 
 def _parser_accepts(document: dict) -> bool:
     try:
-        parse_schema(yaml.safe_dump(document, sort_keys=False))
+        parse_schema(
+            yaml.safe_dump(document, sort_keys=False), allow_raw_sql=True
+        )
     except ValueError:
         return False
     return True
@@ -271,7 +273,9 @@ def test_editor_schema_accepts_observability():
         }
         jsonschema.validate(document, schema)
         jsonschema.validate(document, published_schema)
-        assert "observability" in parse_schema(yaml.safe_dump(document, sort_keys=False))
+        assert "observability" in parse_schema(
+            yaml.safe_dump(document, sort_keys=False), allow_raw_sql=True
+        )
 
     invalid_documents = [
         {

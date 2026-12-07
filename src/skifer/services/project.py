@@ -13,7 +13,7 @@ import yaml
 from skifer.core.ir import parse_to_ir
 from skifer.core.json_schema import generate_json_schema
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, COLUMN_OPS, FILTER_OPERATORS
-from skifer.core.authoring_policy import check_authoring
+from skifer.core.authoring_policy import check_authoring, resolve_allow_raw_sql
 from skifer.core.schema_loader import parse_schema_localized
 from skifer.lineage.tracker import LineageTracker
 from skifer.observability.audit import AuditReport, audit_project
@@ -330,24 +330,23 @@ class ProjectService:
     def _default_environment_disallows_raw_sql(self) -> bool:
         config_path = self._root / "config.yaml"
         if not config_path.is_file():
-            return False
+            return True
         try:
             config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeError, yaml.YAMLError):
-            return False
+            return True
         if not isinstance(config, dict) or not isinstance(config.get("default_env"), str):
-            return False
+            return True
         environments = config.get("environments")
         if not isinstance(environments, dict):
-            return False
+            return True
         default_env = config["default_env"].casefold()
         for name, environment in environments.items():
             if isinstance(name, str) and name.casefold() == default_env:
-                return (
-                    isinstance(environment, dict)
-                    and environment.get("allow_raw_sql") is False
+                return not resolve_allow_raw_sql(
+                    environment if isinstance(environment, dict) else None
                 )
-        return False
+        return True
 
     def _valid_pipeline(self, ctx: RequestContext, path: str) -> PipelineView:
         pipeline = self.get_pipeline(ctx, path)

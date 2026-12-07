@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+import warnings
 
 from skifer.core.ir import ParsedColumnSpec, ParsedFilter, ParsedOp, ParsedSchema
 from skifer.core.op_catalog import (
@@ -26,6 +28,52 @@ _REMEDIES = {
         "{cron: \"0 0 6 * * ?\", timezone: Europe/Paris})."
     ),
 }
+
+
+def resolve_allow_raw_sql(
+    env_config: Mapping | None,
+    *,
+    explicit: bool | None = None,
+) -> bool:
+    """Resolve the single authoring-policy switch; absence is strict."""
+    if explicit is not None:
+        if not isinstance(explicit, bool):
+            raise ValueError("allow_raw_sql must be a boolean or None")
+        return explicit
+    if env_config is None or "allow_raw_sql" not in env_config:
+        return False
+    value = env_config["allow_raw_sql"]
+    if not isinstance(value, bool):
+        raise ValueError("environment.allow_raw_sql must be a boolean")
+    return value is True
+
+
+def warn_legacy_raw_sql(gate_count: int, *, stacklevel: int = 2) -> None:
+    """Warn once at a public run boundary when legacy author SQL is exercised."""
+    if gate_count <= 0:
+        return
+    warnings.warn(
+        "authoring.raw_sql — legacy allow_raw_sql waiver used for "
+        f"{gate_count} author-SQL gate(s) in this run. Run `skifer lint` to "
+        "inventory them and migrate to catalogue operations, typed filters, "
+        "declarative checks, or Column rules.",
+        FutureWarning,
+        stacklevel=stacklevel,
+    )
+
+
+def _policy_location_issue(
+    issues: list[LocalizedIssue],
+    *,
+    source: str | Path | None,
+    path: str,
+) -> None:
+    message = (
+        f"authoring.policy — {_source_label(source)}, {path} — allow_raw_sql is only "
+        "valid on the operator's config.yaml environment; pipeline YAML cannot "
+        "enable legacy author SQL."
+    )
+    issues.append(LocalizedIssue(code="authoring.policy", message=message, path=path))
 
 
 class AuthoringPolicyError(ValueError):
@@ -331,6 +379,13 @@ def _check_dict(
     def located(path: str) -> str:
         return f"{prefix}{path}"
 
+    if "allow_raw_sql" in schema:
+        _policy_location_issue(
+            issues,
+            source=source,
+            path=located("allow_raw_sql"),
+        )
+
     for partial_index, partial in enumerate(schema.get("partials", [])):
         child = partial.get("schema") if isinstance(partial, dict) else None
         if not isinstance(child, (dict, ParsedSchema)):
@@ -345,6 +400,13 @@ def _check_dict(
 
     for table_index, table in enumerate(schema.get("tables", [])):
         table_path = located(f"tables[{table_index}]")
+        arguments = table.get("arguments", {})
+        if isinstance(arguments, dict) and "allow_raw_sql" in arguments:
+            _policy_location_issue(
+                issues,
+                source=source,
+                path=f"{table_path}.arguments.allow_raw_sql",
+            )
         _check_filters(
             table.get("filter", []),
             path=f"{table_path}.filter",
@@ -439,6 +501,13 @@ def _check_ir(
     def located(path: str) -> str:
         return f"{prefix}{path}"
 
+    if schema.raw and "allow_raw_sql" in schema.raw:
+        _policy_location_issue(
+            issues,
+            source=source,
+            path=located("allow_raw_sql"),
+        )
+
     for partial_index, partial in enumerate(schema.partials):
         _check_schema(
             partial.schema,
@@ -456,6 +525,12 @@ def _check_ir(
             else {}
         )
         document_fields = document_table.get("fields", [])
+        if "allow_raw_sql" in table.loader_args:
+            _policy_location_issue(
+                issues,
+                source=source,
+                path=f"{table_path}.arguments.allow_raw_sql",
+            )
         _check_filters(
             table.filters,
             path=f"{table_path}.filter",
@@ -588,12 +663,18 @@ def enforce_authoring(
     *,
     allow_raw_sql: bool,
     source: str | Path | None = None,
+    warn_legacy: bool = True,
 ) -> None:
-    """Enforce strict authoring when ``allow_raw_sql`` is explicitly false."""
-    if not isinstance(allow_raw_sql, bool):
-        raise TypeError("allow_raw_sql must be a boolean")
-    if allow_raw_sql:
-        return
+    """Enforce strict authoring and reject pipeline-local policy overrides."""
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     issues = check_authoring(schema, source=source)
-    if issues:
-        raise AuthoringPolicyError(issues)
+    policy_issues = tuple(issue for issue in issues if issue.code == "authoring.policy")
+    if policy_issues:
+        raise AuthoringPolicyError(policy_issues)
+    raw_sql_issues = tuple(issue for issue in issues if issue.code == "authoring.raw_sql")
+    if allow_raw_sql:
+        if warn_legacy:
+            warn_legacy_raw_sql(len(raw_sql_issues), stacklevel=3)
+        return
+    if raw_sql_issues:
+        raise AuthoringPolicyError(raw_sql_issues)

@@ -1273,10 +1273,19 @@ class SparkBackend:
     # Operations on Columns
     # ------------------------------------------------------------------
 
-    def apply_op(self, c: Any, op: Any, allow_raw_sql: bool = True) -> Any:
+    def apply_op(
+        self,
+        c: Any,
+        op: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """Apply a ParsedOp to a column via dispatch table (plan17-3.2)."""
+        from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
         from skifer.core.ir import ParsedOp, _parse_op
 
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
         name = op.name
         # _parse_op splits args on commas (for split:/substring:); ops whose
         # argument is a single free-form value need the raw remainder back.
@@ -1305,7 +1314,12 @@ class SparkBackend:
         # then:/else: — unwrap and evaluate inner value op
         if name in ("then", "else"):
             inner = _parse_op(raw_arg) if op.args else ParsedOp("col", ())
-            return self.apply_op(c, inner, allow_raw_sql)
+            return self.apply_op(
+                c,
+                inner,
+                allow_raw_sql,
+                _warn_legacy=_warn_legacy,
+            )
 
         # expr: — governance check
         if name == "expr":
@@ -1314,6 +1328,8 @@ class SparkBackend:
                     "[Governance] expr: operation is disabled in the current environment "
                     "(allow_raw_sql: false)."
                 )
+            if _warn_legacy:
+                warn_legacy_raw_sql(1, stacklevel=3)
             return F.expr(raw_arg)
 
         handler = _SPARK_OP_DISPATCH.get(name)
@@ -1327,9 +1343,17 @@ class SparkBackend:
         _check_op_arity(name, op)
         return handler(c, op)
 
-    def build_filter(self, f: Any, allow_raw_sql: bool = True) -> Any:
+    def build_filter(
+        self,
+        f: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """Build a boolean column expression from a ParsedFilter (plan17-3.2)."""
+        from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
         from skifer.core.op_catalog import resolve_filter_operator
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
         c = F.col(f"`{f.column}`")
         canonical_op = resolve_filter_operator(f.operator) or f.operator
 
@@ -1339,6 +1363,8 @@ class SparkBackend:
                     "[Governance] sql: filter operator is disabled in the current environment "
                     "(allow_raw_sql: false)."
                 )
+            if _warn_legacy:
+                warn_legacy_raw_sql(1, stacklevel=3)
             return F.expr(f.value)
 
         handler = _SPARK_FILTER_DISPATCH.get(canonical_op)

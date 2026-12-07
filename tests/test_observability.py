@@ -717,20 +717,20 @@ class TestCustomSqlCheck:
     def test_custom_sql_passes(self):
         backend = FakeBackend(default_rows=[{"count": 0}])
         check = CustomSqlCheck(table="t", sql="SELECT COUNT(*) AS count FROM {table} WHERE amount < 0", expect=0)
-        result = check.evaluate(backend, "t")
+        result = check.evaluate(backend, "t", allow_raw_sql=True)
         assert result.passed
 
     def test_custom_sql_fails(self):
         backend = FakeBackend(default_rows=[{"count": 5}])
         check = CustomSqlCheck(table="t", sql="SELECT COUNT(*) AS count FROM {table} WHERE amount < 0", expect=0, severity="critical")
-        result = check.evaluate(backend, "t")
+        result = check.evaluate(backend, "t", allow_raw_sql=True)
         assert not result.passed
         assert result.severity == "critical"
 
     def test_custom_sql_placeholder_replaced(self):
         backend = FakeBackend(default_rows=[{"count": 0}])
         check = CustomSqlCheck(table="silver.orders", sql="SELECT COUNT(*) FROM {table}", expect=0)
-        check.evaluate(backend, "silver.orders")
+        check.evaluate(backend, "silver.orders", allow_raw_sql=True)
         assert "silver.orders" in backend.queries[0]
 
 
@@ -861,7 +861,7 @@ def test_malformed_scalar_is_error(rows):
     assert result.status is CheckStatus.ERROR
 
 
-def test_custom_sql_python_api_requires_opt_in():
+def test_custom_sql_direct_call_requires_opt_in():
     backend = FakeBackend(default_rows=[{"count": 0}])
     check = CustomSqlCheck(
         table="checked_output",
@@ -877,9 +877,11 @@ def test_custom_sql_python_api_requires_opt_in():
     assert backend.queries == []
 
     assert check.evaluate(backend, "checked_output", allow_raw_sql=True).passed
-    assert check.evaluate(backend, "checked_output", allow_raw_sql=None).passed
-    assert len(backend.queries) == 2
-    with pytest.raises(TypeError, match="boolean or None"):
+    assert check.evaluate(
+        backend, "checked_output", allow_raw_sql=None
+    ).status is CheckStatus.ERROR
+    assert len(backend.queries) == 1
+    with pytest.raises(ValueError, match="boolean or None"):
         check.evaluate(backend, "checked_output", allow_raw_sql="true")
 
 
@@ -906,7 +908,7 @@ def test_monitor_propagates_allow_raw_sql_to_custom_sql_checks():
     assert refused.results[0].status is CheckStatus.ERROR
     assert direct_backend.queries == []
     assert direct_monitor.check_table(
-        "checked_output", [check], allow_raw_sql=None
+        "checked_output", [check], allow_raw_sql=True
     ).results[0].status is CheckStatus.PASS
     assert len(direct_backend.queries) == 1
 
@@ -918,7 +920,7 @@ def test_monitor_propagates_allow_raw_sql_to_custom_sql_checks():
     assert refused.results[0].status is CheckStatus.ERROR
     assert schema_backend.queries == []
     assert schema_monitor.check_from_schema(
-        "checked_output", schema, allow_raw_sql=None
+        "checked_output", schema, allow_raw_sql=True
     ).results[0].status is CheckStatus.PASS
     assert len(schema_backend.queries) == 1
 
@@ -993,8 +995,8 @@ observability:
     - sql: "SELECT COUNT(*) FROM {table} WHERE amount < 0"
       expect: 0
       severity: critical
-""")
-        contracts = ContractExtractor().extract(schema)
+""", allow_raw_sql=True)
+        contracts = ContractExtractor().extract(schema, allow_raw_sql=True)
         custom = [c for c in contracts if isinstance(c, CustomSqlCheck)]
         assert len(custom) == 1
         assert custom[0].severity == "critical"

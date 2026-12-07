@@ -53,7 +53,8 @@ def load_generic_explode_union(
     filter_expr=None,
     union_config=None,
     filter=None,
-    allow_raw_sql=True,
+    allow_raw_sql=None,
+    _warn_legacy=True,
     **kwargs,
 ):
     """
@@ -78,6 +79,16 @@ def load_generic_explode_union(
             "[Loader] 'filter' and 'filter_expr' are mutually exclusive for "
             "load_generic_explode_union"
         )
+
+    from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+    if filter_expr and not allow_raw_sql:
+        raise ValueError(
+            "[Governance] loader filter_expr is disabled in strict mode; "
+            "use the loader's declarative filter argument."
+        )
+    legacy_gate_count = 1 if filter_expr else 0
 
     from pyspark.sql import functions as F
 
@@ -117,7 +128,18 @@ def load_generic_explode_union(
                     f"'{item.get('operator')}'."
                 )
             parsed = ParsedFilter(item.get("column"), operator, item.get("value"))
-            filter_conditions.append(backend.build_filter(parsed, allow_raw_sql))
+            if operator == "sql":
+                legacy_gate_count += 1
+            filter_conditions.append(
+                backend.build_filter(
+                    parsed,
+                    allow_raw_sql,
+                    _warn_legacy=False,
+                )
+            )
+
+    if allow_raw_sql and _warn_legacy:
+        warn_legacy_raw_sql(legacy_gate_count, stacklevel=3)
 
     print(f"      [Loader] Generic Explode & Union on {source_fqn}")
 

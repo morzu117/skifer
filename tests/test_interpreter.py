@@ -441,7 +441,7 @@ class TestProcessSchema:
         assert len(executor_calls) == 1
         assert mock_backend.mock_calls == []
 
-    def test_default_does_not_analyze_selected_rules(
+    def test_default_strict_analyzes_selected_rules(
         self,
         interpreter,
         mock_backend,
@@ -468,7 +468,8 @@ class TestProcessSchema:
         }
 
         assert interpreter.process_schema(schema, dataframes_in={"orders": df}) is df
-        assert calls == []
+        assert len(calls) == 1
+        assert calls[0][1]["rule_name"] == "_strict_compliant_rule"
         assert mock_backend.mock_calls == []
 
     def test_no_tables_raises(self, interpreter):

@@ -69,7 +69,15 @@ def test_equivalent_schedule_preserves_definition_hash():
     assert render_mv_schedule({"every": 1, "unit": "hours"}) == "EVERY 1 HOUR"
 
 
-def _make_engine(backend, *, is_local=False, params=None, is_job=False, is_prod=False):
+def _make_engine(
+    backend,
+    *,
+    is_local=False,
+    params=None,
+    is_job=False,
+    is_prod=False,
+    allow_raw_sql=False,
+):
     """Minimal engine with an injected backend (model: tests/test_streaming.py)."""
     engine = object.__new__(SkiferEngine)
     ctx = ExecutionContext()
@@ -83,6 +91,8 @@ def _make_engine(backend, *, is_local=False, params=None, is_job=False, is_prod=
         env_block["params"] = params
     if is_prod:
         env_block["is_production"] = True
+    if allow_raw_sql:
+        env_block["allow_raw_sql"] = True
     engine.config = {"environments": {"local": env_block}}
     engine.schema_suffix = ""
     engine.is_job_execution = is_job
@@ -277,7 +287,11 @@ class TestMaterializedViewDispatch:
     def test_schedule_change_alone_triggers_replace(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
-        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        engine = _make_engine(
+            b,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
 
         engine._create_materialized_view(
             _mv_schema(schedule="EVERY 6 HOURS"), "gold", "fact_orders"
@@ -292,7 +306,11 @@ class TestMaterializedViewDispatch:
     def test_refresh_never_skips_the_refresh(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
-        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        engine = _make_engine(
+            b,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
         schema = _mv_schema(refresh="never", schedule="EVERY 6 HOURS")
 
         engine._create_materialized_view(schema, "gold", "fact_orders")
@@ -525,7 +543,7 @@ def test_e2e_materialized_view_local(spark):
 materialization:
   type: materialized_view
   comment: "Revenue per country"
-  schedule: "EVERY 6 HOURS"
+  schedule: {every: 6, unit: hours}
 
 tables:
   - name: mv_e2e_src.orders

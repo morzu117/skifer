@@ -1619,7 +1619,7 @@ def test_process_schema_allow_raw_sql_false_blocks_expr_op(mock_engine, spark):
 
 
 def test_process_schema_allow_raw_sql_true_permits_both(mock_engine, spark):
-    """process_schema works normally when allow_raw_sql is true (default)."""
+    """process_schema keeps the explicit legacy waiver noisy once per run."""
     mock_engine.config = {"environments": {"dev": {"is_production": False, "allow_raw_sql": True}}}
     mock_engine.env = "dev"
 
@@ -1637,7 +1637,10 @@ def test_process_schema_allow_raw_sql_true_permits_both(mock_engine, spark):
         ],
         "select_final": [["id", "id", []], ["amount", "computed", ["expr:amount * 2"]]],
     }
-    result = mock_engine.process_schema(schema_dict)
+    with pytest.warns(FutureWarning) as warnings_seen:
+        result = mock_engine.process_schema(schema_dict)
+    assert len(warnings_seen) == 1
+    assert "2 author-SQL gate(s)" in str(warnings_seen[0].message)
     rows = result.collect()
     assert len(rows) == 1
     assert rows[0]["computed"] == 400
@@ -1645,8 +1648,10 @@ def test_process_schema_allow_raw_sql_true_permits_both(mock_engine, spark):
     spark.catalog.dropTempView("ars_test_true")
 
 
-def test_process_schema_allow_raw_sql_default_true_when_missing(mock_engine, spark):
-    """allow_raw_sql defaults to True when not set in env config (no breaking change)."""
+def test_process_schema_allow_raw_sql_default_strict_when_missing(mock_engine, spark):
+    """allow_raw_sql defaults to strict when not set in env config."""
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
     mock_engine.config = {"environments": {"test": {"is_production": False}}}
     mock_engine.env = "test"
 
@@ -1658,8 +1663,8 @@ def test_process_schema_allow_raw_sql_default_true_when_missing(mock_engine, spa
         "tables": [{"name": "ars_test_default", "alias": "t"}],
         "select_final": [["msg", "up", ["expr:upper(msg)"]]],
     }
-    result = mock_engine.process_schema(schema_dict)
-    assert result.collect()[0]["up"] == "WORLD"
+    with pytest.raises(AuthoringPolicyError, match="expr is not allowed"):
+        mock_engine.process_schema(schema_dict)
 
     spark.catalog.dropTempView("ars_test_default")
 

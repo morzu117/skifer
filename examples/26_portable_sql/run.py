@@ -69,10 +69,15 @@ try:
         for row in rows:
             print(row)
 
-        refused = parse_to_ir(load_schema(str(EXAMPLE_DIR / "refused_expr.yaml")))
-        compile_select(refused, dialect="databricks")
+        refused = parse_to_ir(
+            load_schema(
+                str(EXAMPLE_DIR / "refused_expr.yaml"),
+                allow_raw_sql=True,
+            )
+        )
+        compile_select(refused, dialect="databricks", allow_raw_sql=True)
         try:
-            compile_select(refused, dialect="duckdb")
+            compile_select(refused, dialect="duckdb", allow_raw_sql=True)
         except SqlCompilationError as exc:
             assert "op:expr" in str(exc)
             print(f"\nRefused for duckdb: {exc}")

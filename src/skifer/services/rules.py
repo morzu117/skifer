@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 
+from skifer.core.authoring_policy import resolve_allow_raw_sql
 from skifer.core.op_catalog import resolve_filter_operator
 from skifer.core.registry import RuleRegistry
 from skifer.core.rule_analyzer import RuleAnalyzer, RuleProfile
@@ -321,24 +322,23 @@ class RuleService:
     def _default_environment_disallows_raw_sql(self) -> bool:
         config_path = self._root / "config.yaml"
         if not config_path.is_file():
-            return False
+            return True
         try:
             config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeError, yaml.YAMLError):
-            return False
+            return True
         if not isinstance(config, dict) or not isinstance(config.get("default_env"), str):
-            return False
+            return True
         environments = config.get("environments")
         if not isinstance(environments, dict):
-            return False
+            return True
         default_env = config["default_env"].casefold()
         for name, environment in environments.items():
             if isinstance(name, str) and name.casefold() == default_env:
-                return (
-                    isinstance(environment, dict)
-                    and environment.get("allow_raw_sql") is False
+                return not resolve_allow_raw_sql(
+                    environment if isinstance(environment, dict) else None
                 )
-        return False
+        return True
 
     def _module_paths(self, paths: tuple[str, ...]) -> tuple[Path, ...]:
         candidates: list[Path] = []

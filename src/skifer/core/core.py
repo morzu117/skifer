@@ -762,7 +762,9 @@ class SkiferEngine:
         fqn = self._build_fqn(actual_schema, target_table_name)
         backend = self._get_backend()
 
-        allow_raw_sql = self._context.env_config().get("allow_raw_sql", True)
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
         select_sql = compile_select(
             parse_to_ir(schema_dict),
             resolve_table=self._interpreter.resolve_source_table,
@@ -981,7 +983,7 @@ class SkiferEngine:
         """Delegates to SchemaInterpreter._apply_business_rules (plan17-2.3)."""
         return self._interpreter._apply_business_rules(df, rules_list, fuse_rules=fuse_rules)
 
-    def get_select_expressions(self, field_list, allow_raw_sql=True):
+    def get_select_expressions(self, field_list, allow_raw_sql=None):
         """Delegates to SchemaInterpreter.get_select_expressions (plan17-2.3)."""
         return self._interpreter.get_select_expressions(field_list, allow_raw_sql=allow_raw_sql)
 

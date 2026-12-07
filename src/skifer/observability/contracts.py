@@ -39,7 +39,13 @@ from skifer.observability.checks import (
 class ContractExtractor:
     """Derives DataContract objects from a normalized schema dict."""
 
-    def extract(self, schema_dict: dict) -> list[DataContract]:
+    def extract(
+        self,
+        schema_dict: dict,
+        *,
+        allow_raw_sql: bool | None = None,
+        _warn_legacy: bool = True,
+    ) -> list[DataContract]:
         """
         Parse a normalized schema dict and return all derived contracts.
 
@@ -50,6 +56,14 @@ class ContractExtractor:
             List of DataContract instances (NullCheck, UniqueCheck,
             FilterInvariantCheck, TypeCheck).
         """
+        from skifer.core.authoring_policy import enforce_authoring, resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+        enforce_authoring(
+            schema_dict,
+            allow_raw_sql=allow_raw_sql,
+            warn_legacy=_warn_legacy,
+        )
         contracts: list[DataContract] = []
         outputs = _output_columns(schema_dict)
 

@@ -29,7 +29,7 @@ from skifer.core.sql_compiler import (
 
 
 def _compile(yaml_schema: str, **kwargs) -> str:
-    parsed = parse_to_ir(parse_schema(yaml_schema))
+    parsed = parse_to_ir(parse_schema(yaml_schema, allow_raw_sql=True))
     result = compile_select(parsed, **kwargs)
     assert result == compile_select(parsed, dialect="databricks", **kwargs)
     return result
@@ -97,7 +97,7 @@ keep_all_columns: true
 
         parsed = parse_to_ir(parse_schema(_single_table(
             'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
-        )))
+        ), allow_raw_sql=True))
 
         with pytest.raises(SqlCompilationError, match="Governance") as raised:
             compile_select(parsed, allow_raw_sql=False)
@@ -111,7 +111,7 @@ keep_all_columns: true
         connector.capabilities.dialect = "databricks"
         parsed = parse_to_ir(parse_schema(_single_table(
             'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
-        )))
+        ), allow_raw_sql=True))
 
         with pytest.raises(SqlCompilationError, match="Governance"):
             compile_pipeline(parsed, connector, allow_raw_sql=False)
@@ -170,7 +170,7 @@ class TestFilterOperators:
 
     def test_raw_sql_operator_governed(self):
         schema = _single_table('    filter:\n      - "x:sql:amount > 0"\nkeep_all_columns: true\n')
-        assert "(amount > 0)" in _compile(schema)
+        assert "(amount > 0)" in _compile(schema, allow_raw_sql=True)
         with pytest.raises(SqlCompilationError, match="Governance"):
             _compile(schema, allow_raw_sql=False)
 
@@ -207,7 +207,7 @@ class TestColumnOps:
 
     def test_expr_is_governed(self):
         schema = _single_table("select_final:\n  - [amount, out, [\"expr:amount * 2\"]]\n")
-        assert "(amount * 2) AS `out`" in _compile(schema)
+        assert "(amount * 2) AS `out`" in _compile(schema, allow_raw_sql=True)
         with pytest.raises(SqlCompilationError, match="Governance"):
             _compile(schema, allow_raw_sql=False)
 
@@ -694,7 +694,7 @@ aggregate:
         parsed = parse_to_ir(parse_schema(_single_table('''    filter: ["amount:sql:amount > 0"]
 select_final:
   - [amount, out, ["when:is_null", "then:expr:1 + 2", "else:cast:double"]]
-''')))
+'''), allow_raw_sql=True))
         assert used_capabilities(parsed) == {
             "filter:sql", "filter:is_null", "op:when", "op:then", "op:else",
             "op:expr", "op:cast",
@@ -816,9 +816,11 @@ aggregate:
         def unexpected_render(*args, **kwargs):
             pytest.fail("Refused raw SQL must not reach rendering")
 
-        parsed = parse_to_ir(parse_schema(_single_table(body)))
+        parsed = parse_to_ir(
+            parse_schema(_single_table(body), allow_raw_sql=True)
+        )
         monkeypatch.setattr(compiler, "render", unexpected_render)
-        with pytest.raises(SqlCompilationError, match=f"{key}.*raw SQL fragments"):
+        with pytest.raises(SqlCompilationError, match="Governance"):
             compile_select(parsed, dialect=target)
 
     def test_historical_rejections_precede_capability_preflight(self, monkeypatch):

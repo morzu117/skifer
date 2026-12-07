@@ -68,7 +68,13 @@ class SchemaInterpreter:
     # Public helpers
     # ------------------------------------------------------------------
 
-    def get_select_expressions(self, field_list: list, allow_raw_sql: bool = True) -> list:
+    def get_select_expressions(
+        self,
+        field_list: list,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> list:
         """
         Parse a 'select_final' or 'fields' block into a list of backend column expressions.
 
@@ -79,6 +85,14 @@ class SchemaInterpreter:
         Returns:
             List of column expressions ready for backend.select().
         """
+        from skifer.core.authoring_policy import enforce_authoring, resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+        enforce_authoring(
+            {"select_final": field_list},
+            allow_raw_sql=allow_raw_sql,
+            warn_legacy=_warn_legacy,
+        )
         b = self._backend
         select_exprs = []
         i = 0
@@ -98,20 +112,42 @@ class SchemaInterpreter:
                 if when_conditions:
                     pairs = [
                         (
-                            b.apply_op(c, _parse_op(f"when:{wc['when']}"), allow_raw_sql),
-                            b.apply_op(c, _parse_op(wc["then"]), allow_raw_sql),
+                            b.apply_op(
+                                c,
+                                _parse_op(f"when:{wc['when']}"),
+                                allow_raw_sql,
+                                _warn_legacy=False,
+                            ),
+                            b.apply_op(
+                                c,
+                                _parse_op(wc["then"]),
+                                allow_raw_sql,
+                                _warn_legacy=False,
+                            ),
                         )
                         for wc in when_conditions
                     ]
                     otherwise_val = (
-                        b.apply_op(c, _parse_op(else_op["else"]), allow_raw_sql)
+                        b.apply_op(
+                            c,
+                            _parse_op(else_op["else"]),
+                            allow_raw_sql,
+                            _warn_legacy=False,
+                        )
                         if else_op else b.lit(None)
                     )
                     result_col = b.when_chain(pairs, otherwise_val)
                     select_exprs.append(result_col.alias(target_col))
                 else:
                     for op_str in ops:
-                        c = b.apply_op(c, _parse_op(op_str if isinstance(op_str, str) else str(op_str)), allow_raw_sql)
+                        c = b.apply_op(
+                            c,
+                            _parse_op(
+                                op_str if isinstance(op_str, str) else str(op_str)
+                            ),
+                            allow_raw_sql,
+                            _warn_legacy=False,
+                        )
                     if c is not None:
                         select_exprs.append(c.alias(target_col))
                 i += 1
@@ -141,13 +177,24 @@ class SchemaInterpreter:
                         f"Element [2] of compact when/then/else for '{target_col}' must start with "
                         f"'else:', got '{operations[2]}'."
                     )
-                cond_col = b.apply_op(c, _parse_op(operations[0]), allow_raw_sql)
-                then_col = b.apply_op(c, _parse_op(operations[1]), allow_raw_sql)
-                else_col = b.apply_op(c, _parse_op(operations[2]), allow_raw_sql)
+                cond_col = b.apply_op(
+                    c, _parse_op(operations[0]), allow_raw_sql, _warn_legacy=False
+                )
+                then_col = b.apply_op(
+                    c, _parse_op(operations[1]), allow_raw_sql, _warn_legacy=False
+                )
+                else_col = b.apply_op(
+                    c, _parse_op(operations[2]), allow_raw_sql, _warn_legacy=False
+                )
                 c = b.otherwise(b.when(cond_col, then_col), else_col)
             else:
                 for op_str in operations:
-                    c = b.apply_op(c, _parse_op(op_str), allow_raw_sql)
+                    c = b.apply_op(
+                        c,
+                        _parse_op(op_str),
+                        allow_raw_sql,
+                        _warn_legacy=False,
+                    )
 
             if c is not None:
                 select_exprs.append(c.alias(target_col))
@@ -381,25 +428,26 @@ class SchemaInterpreter:
             ValueError: If no tables can be loaded.
         """
         env_config = self._context.env_config()
-        if "allow_raw_sql" in env_config:
-            from skifer.core.authoring_policy import AuthoringPolicyError, enforce_authoring
+        from skifer.core.authoring_policy import (
+            AuthoringPolicyError,
+            enforce_authoring,
+            resolve_allow_raw_sql,
+        )
 
-            try:
-                enforce_authoring(
-                    schema_dict,
-                    allow_raw_sql=env_config["allow_raw_sql"],
-                )
-            except AuthoringPolicyError as exc:
-                compatibility = []
-                if any("sql filter is not allowed" in issue.message for issue in exc.issues):
-                    compatibility.append("sql: filter operator is disabled")
-                if any("expr is not allowed" in issue.message for issue in exc.issues):
-                    compatibility.append("expr: operation is disabled")
-                if compatibility:
-                    exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
-                raise
+        allow_raw_sql = resolve_allow_raw_sql(env_config)
+        try:
+            enforce_authoring(schema_dict, allow_raw_sql=allow_raw_sql)
+        except AuthoringPolicyError as exc:
+            compatibility = []
+            if any("sql filter is not allowed" in issue.message for issue in exc.issues):
+                compatibility.append("sql: filter operator is disabled")
+            if any("expr is not allowed" in issue.message for issue in exc.issues):
+                compatibility.append("expr: operation is disabled")
+            if compatibility:
+                exc.args = (f"{exc}\n[Governance] {'; '.join(compatibility)}",)
+            raise
 
-        if env_config.get("allow_raw_sql") is False:
+        if not allow_raw_sql:
             from pathlib import Path
 
             from skifer.core.authoring_policy import AuthoringPolicyError
@@ -478,8 +526,6 @@ class SchemaInterpreter:
         # 0. PARTIALS — execute nested sub-transformations, expose them under their alias.
         self._expand_partials(schema_dict, intermediate_mode, dfs)
 
-        allow_raw_sql = env_config.get("allow_raw_sql", True)
-
         # 1. LOADERS & SOURCES
         for t in schema_dict.get("tables", []):
             alias = t.get("alias", t["name"])
@@ -493,7 +539,15 @@ class SchemaInterpreter:
                 is_streaming_table = bool(t.get("streaming"))
                 if t.get("source_type") == "loader":
                     loader_func = RuleRegistry.get_loader(t["function_name"])
-                    df = loader_func(ctx.config, backend=b, **t.get("arguments", {}))
+                    loader_policy = {"allow_raw_sql": allow_raw_sql}
+                    if loader_func is loaders.load_generic_explode_union:
+                        loader_policy["_warn_legacy"] = False
+                    df = loader_func(
+                        ctx.config,
+                        backend=b,
+                        **loader_policy,
+                        **t.get("arguments", {}),
+                    )
                 elif "source" in t:
                     src_conf = t["source"]
                     logger.info(
@@ -520,7 +574,15 @@ class SchemaInterpreter:
                     from skifer.core.ir import ParsedFilter
                     pf_list = [ParsedFilter(d["column"], d["operator"], d.get("value")) for d in t["filter"]]
                     if pf_list:
-                        cond = reduce(lambda a, c: a & c, [b.build_filter(pf, allow_raw_sql) for pf in pf_list])
+                        cond = reduce(
+                            lambda a, c: a & c,
+                            [
+                                b.build_filter(
+                                    pf, allow_raw_sql, _warn_legacy=False
+                                )
+                                for pf in pf_list
+                            ],
+                        )
                         df = b.filter(df, cond)
 
                 # Preprocess qualify
@@ -553,7 +615,15 @@ class SchemaInterpreter:
                             group = _normalize_filters(group)
                         pf_list = [ParsedFilter(d["column"], d["operator"], d.get("value")) for d in group]
                         if pf_list:
-                            gc = reduce(lambda a, c: a & c, [b.build_filter(pf, allow_raw_sql) for pf in pf_list])
+                            gc = reduce(
+                                lambda a, c: a & c,
+                                [
+                                    b.build_filter(
+                                        pf, allow_raw_sql, _warn_legacy=False
+                                    )
+                                    for pf in pf_list
+                                ],
+                            )
                             group_conditions.append(gc)
                     if group_conditions:
                         combined = reduce(lambda a, c: a | c, group_conditions)
@@ -572,7 +642,12 @@ class SchemaInterpreter:
 
             # Field selection at source
             if "fields" in t:
-                dfs[alias] = b.select(dfs[alias], self.get_select_expressions(t["fields"], allow_raw_sql))
+                dfs[alias] = b.select(
+                    dfs[alias],
+                    self.get_select_expressions(
+                        t["fields"], allow_raw_sql, _warn_legacy=False
+                    ),
+                )
 
         # 2. JOINS
         if not dfs:
@@ -646,7 +721,13 @@ class SchemaInterpreter:
             from skifer.core.ir import ParsedFilter
             pf_list = [ParsedFilter(d["column"], d["operator"], d.get("value")) for d in schema_dict["where"]]
             if pf_list:
-                cond = reduce(lambda a, c: a & c, [b.build_filter(pf, allow_raw_sql) for pf in pf_list])
+                cond = reduce(
+                    lambda a, c: a & c,
+                    [
+                        b.build_filter(pf, allow_raw_sql, _warn_legacy=False)
+                        for pf in pf_list
+                    ],
+                )
                 df_main = b.filter(df_main, cond)
 
         if "where_groups" in schema_dict:
@@ -655,7 +736,13 @@ class SchemaInterpreter:
             for group in schema_dict["where_groups"]:
                 pf_list = [ParsedFilter(d["column"], d["operator"], d.get("value")) for d in group]
                 if pf_list:
-                    gc = reduce(lambda a, c: a & c, [b.build_filter(pf, allow_raw_sql) for pf in pf_list])
+                    gc = reduce(
+                        lambda a, c: a & c,
+                        [
+                            b.build_filter(pf, allow_raw_sql, _warn_legacy=False)
+                            for pf in pf_list
+                        ],
+                    )
                     group_conditions.append(gc)
             if group_conditions:
                 combined = reduce(lambda a, c: a | c, group_conditions)
@@ -671,7 +758,14 @@ class SchemaInterpreter:
                 raise ValueError("'keep_all_columns' and 'select_final' are mutually exclusive.")
             df_main = self._apply_add_columns(df_main, schema_dict.get("add_columns"), allow_raw_sql)
         elif "select_final" in schema_dict:
-            df_main = b.select(df_main, self.get_select_expressions(schema_dict["select_final"], allow_raw_sql))
+            df_main = b.select(
+                df_main,
+                self.get_select_expressions(
+                    schema_dict["select_final"],
+                    allow_raw_sql,
+                    _warn_legacy=False,
+                ),
+            )
         elif "aggregate" in schema_dict:
             # add_columns run before the aggregation so they can feed group_by keys.
             df_main = self._apply_add_columns(df_main, schema_dict.get("add_columns"), allow_raw_sql)
@@ -688,7 +782,9 @@ class SchemaInterpreter:
             return df
         for field_def in add_columns:
             target_col = field_def["target"] if isinstance(field_def, dict) else field_def[1]
-            exprs = self.get_select_expressions([field_def], allow_raw_sql)
+            exprs = self.get_select_expressions(
+                [field_def], allow_raw_sql, _warn_legacy=False
+            )
             if exprs:
                 df = self._backend.with_column(df, target_col, exprs[0])
         return df
@@ -708,6 +804,12 @@ class SchemaInterpreter:
         having = aggregate.get("having")
         if having:
             pf_list = [ParsedFilter(h["column"], h["operator"], h.get("value")) for h in having]
-            cond = reduce(lambda a, c: a & c, [b.build_filter(pf, allow_raw_sql) for pf in pf_list])
+            cond = reduce(
+                lambda a, c: a & c,
+                [
+                    b.build_filter(pf, allow_raw_sql, _warn_legacy=False)
+                    for pf in pf_list
+                ],
+            )
             df = b.filter(df, cond)
         return df

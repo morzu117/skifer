@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import textwrap
+from types import SimpleNamespace
+import warnings
 
 import pytest
 
@@ -10,13 +12,219 @@ from skifer.core.authoring_policy import (
     AuthoringPolicyError,
     check_authoring,
     enforce_authoring,
+    resolve_allow_raw_sql,
 )
-from skifer.core.ir import ParsedColumnSpec, ParsedOp, ParsedSchema, parse_to_ir
+from skifer.core.ir import (
+    ParsedColumnSpec,
+    ParsedFilter,
+    ParsedOp,
+    ParsedSchema,
+    parse_to_ir,
+)
 from skifer.core.schema_loader import load_schema, parse_schema
 
 
 def _issues(yaml_text: str):
-    return check_authoring(parse_schema(textwrap.dedent(yaml_text)))
+    return check_authoring(
+        parse_schema(textwrap.dedent(yaml_text), allow_raw_sql=True)
+    )
+
+
+def test_default_strict_across_public_entries(tmp_path, monkeypatch):
+    from skifer.core.interpreter import SchemaInterpreter
+    from skifer.core.loaders import load_generic_explode_union
+    from skifer.core.pipeline import compile as compile_pipeline
+    from skifer.core.pipeline import execute, publish
+    from skifer.core.spark_backend import SparkBackend
+    from skifer.core.sql_compiler import (
+        SqlCompilationError,
+        compile_column_spec,
+        compile_filter,
+        compile_op,
+        compile_select,
+    )
+    from skifer.observability.contracts import ContractExtractor
+
+    yaml_text = textwrap.dedent(
+        """
+        tables: [{name: source.orders}]
+        select_final: [[amount, doubled, ["expr:amount * 2"]]]
+        """
+    )
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+    normalized = parse_schema(yaml_text, allow_raw_sql=True)
+    parsed = parse_to_ir(normalized)
+
+    class Connector:
+        capabilities = SimpleNamespace(dialect="databricks", writes={"overwrite"})
+
+        def __init__(self):
+            self.effects = []
+
+        def resolve_fqn(self, name):
+            return name
+
+        def execute_sql_with_metadata(self, sql):
+            self.effects.append(sql)
+
+        def write_table(self, fqn, sql, mode):
+            self.effects.append((fqn, sql, mode))
+
+    connector = Connector()
+    interpreter = SchemaInterpreter(backend=object(), context=object())
+
+    class Context:
+        config = {}
+        is_job_execution = False
+        config_path = None
+
+        @staticmethod
+        def env_config():
+            return {}
+
+    runtime_interpreter = SchemaInterpreter(backend=object(), context=Context())
+    backend = object.__new__(SparkBackend)
+    monkeypatch.setattr("skifer.core.spark_backend.F.col", lambda name: name)
+
+    entries = (
+        lambda: parse_schema(yaml_text),
+        lambda: load_schema(path),
+        lambda: compile_filter(ParsedFilter("amount", "sql", "amount > 0")),
+        lambda: compile_op("amount", ParsedOp("expr", ("amount * 2",))),
+        lambda: compile_column_spec(parsed.select_final[0]),
+        lambda: compile_select(parsed),
+        lambda: compile_pipeline(parsed, connector),
+        lambda: execute(parsed, connector),
+        lambda: publish(parsed, connector, "gold.orders", "overwrite"),
+        lambda: interpreter.get_select_expressions(normalized["select_final"]),
+        lambda: runtime_interpreter.process_schema(
+            normalized,
+            dataframes_in={"source.orders": object()},
+        ),
+        lambda: backend.apply_op(None, ParsedOp("expr", ("1 + 1",))),
+        lambda: backend.build_filter(ParsedFilter("x", "sql", "x > 0")),
+        lambda: load_generic_explode_union(
+            None,
+            "source.orders",
+            filter_expr="amount > 0",
+            union_config={"branches": []},
+        ),
+        lambda: ContractExtractor().extract(
+            {
+                "tables": [{"name": "source.orders"}],
+                "observability": {"custom_checks": [{"sql": "SELECT 1"}]},
+            }
+        ),
+    )
+
+    for entry in entries:
+        with pytest.raises((AuthoringPolicyError, SqlCompilationError, ValueError)):
+            entry()
+    assert connector.effects == []
+
+
+def test_params_cannot_enable_raw_sql(tmp_path):
+    from skifer.core.config import ConfigurationManager
+
+    raw = """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+"""
+    pipeline = tmp_path / "pipeline.yaml"
+    pipeline.write_text(raw, encoding="utf-8")
+
+    with pytest.raises(AuthoringPolicyError):
+        load_schema(pipeline, params={"allow_raw_sql": True})
+    with pytest.raises(AuthoringPolicyError, match="pipeline YAML cannot enable"):
+        parse_schema(
+            "allow_raw_sql: true\ntables: [{name: source.orders}]\n",
+            allow_raw_sql=True,
+        )
+    assert resolve_allow_raw_sql({"allow_raw_sql": True}) is True
+    for value in ("true", "false", 0, 1, None):
+        with pytest.raises(ValueError, match="allow_raw_sql must be a boolean"):
+            resolve_allow_raw_sql({"allow_raw_sql": value})
+
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "priority_check: [LOCAL]\nenvironments:\n  LOCAL:\n"
+        "    catalog: null\n    allow_raw_sql: 'true'\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"environments\.LOCAL\.allow_raw_sql must be a boolean",
+    ):
+        ConfigurationManager(config_path=str(config))
+
+
+def test_legacy_child_rechecked(tmp_path):
+    child = tmp_path / "child.yaml"
+    child.write_text(
+        "tables: [{name: source.orders}]\n"
+        'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n',
+        encoding="utf-8",
+    )
+    parent = tmp_path / "parent.yaml"
+    parent.write_text(
+        "partials: [{alias: child, path: child.yaml}]\n"
+        "tables: [{name: source.parent}]\nkeep_all_columns: true\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(AuthoringPolicyError):
+        load_schema(parent)
+    with pytest.warns(FutureWarning) as warnings_seen:
+        loaded = load_schema(parent, allow_raw_sql=True)
+    assert loaded["partials"][0]["schema"]["select_final"]
+    assert len(warnings_seen) == 1
+
+    child.write_text(
+        "allow_raw_sql: true\ntables: [{name: source.orders}]\n"
+        'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(AuthoringPolicyError, match="pipeline YAML cannot enable"):
+        load_schema(parent, allow_raw_sql=True)
+
+
+def test_legacy_mode_remains_tested():
+    legacy = """
+tables:
+  - name: source.orders
+    source_type: loader
+    function_name: load_generic_explode_union
+    arguments:
+      filter_expr: amount > 0
+      union_config: {branches: []}
+    filter: ["amount:sql:amount > 0"]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+observability:
+  custom_checks: [{sql: "SELECT COUNT(*) FROM {table}", expect: 0}]
+"""
+    with pytest.warns(FutureWarning) as warnings_seen:
+        normalized = parse_schema(legacy, allow_raw_sql=True)
+    assert len(warnings_seen) == 1
+    assert "4 author-SQL gate(s)" in str(warnings_seen[0].message)
+    assert normalized["tables"][0]["arguments"]["filter_expr"] == "amount > 0"
+
+    schedule = """
+materialization: {type: materialized_view, schedule: "EVERY 6 HOURS"}
+tables: [{name: source.orders}]
+keep_all_columns: true
+"""
+    with pytest.warns(FutureWarning, match="1 author-SQL gate"):
+        parsed_schedule = parse_schema(schedule, allow_raw_sql=True)
+    assert parsed_schedule["materialization"]["schedule"] == "EVERY 6 HOURS"
+
+    with warnings.catch_warnings(record=True) as clean_warnings:
+        warnings.simplefilter("always")
+        parse_schema(
+            "tables: [{name: source.orders}]\nkeep_all_columns: true\n",
+            allow_raw_sql=True,
+        )
+    assert clean_warnings == []
 
 
 def test_nested_then_expr_reports_partial_path(tmp_path):
@@ -52,7 +260,7 @@ def test_nested_then_expr_reports_partial_path(tmp_path):
         encoding="utf-8",
     )
 
-    issues = check_authoring(load_schema(parent), source=parent)
+    issues = check_authoring(load_schema(parent, allow_raw_sql=True), source=parent)
 
     assert len(issues) == 1
     assert issues[0].code == "authoring.raw_sql"
@@ -118,8 +326,8 @@ def test_file_dict_and_ir_get_same_verdict(tmp_path):
     )
     path = tmp_path / "pipeline.yaml"
     path.write_text(yaml_text, encoding="utf-8")
-    from_file = load_schema(path)
-    from_text = parse_schema(yaml_text)
+    from_file = load_schema(path, allow_raw_sql=True)
+    from_text = parse_schema(yaml_text, allow_raw_sql=True)
     hand_built = ParsedSchema(
         select_final=[
             ParsedColumnSpec(
@@ -312,7 +520,7 @@ def test_each_raw_sql_surface_reports_one_localized_issue(yaml_text, expected_pa
 
 @pytest.mark.parametrize("value", ["false", 0, "no"])
 def test_enforce_allow_raw_sql_must_be_boolean(value):
-    with pytest.raises(TypeError, match="boolean"):
+    with pytest.raises(ValueError, match="boolean"):
         enforce_authoring({}, allow_raw_sql=value)
 
 
@@ -321,7 +529,8 @@ def test_enforce_true_bypasses_check_and_false_raises():
         """
         tables: [{name: source.orders}]
         select_final: [[amount, doubled, ["expr:amount * 2"]]]
-        """
+        """,
+        allow_raw_sql=True,
     )
 
     enforce_authoring(schema, allow_raw_sql=True)
@@ -387,7 +596,9 @@ def test_two_level_partial_reports_grandchild_path_and_source(tmp_path):
         encoding="utf-8",
     )
 
-    issues = check_authoring(load_schema(parent), source=parent)
+    issues = check_authoring(
+        load_schema(parent, allow_raw_sql=True), source=parent
+    )
 
     assert [(issue.code, issue.path) for issue in issues] == [
         (
@@ -704,7 +915,7 @@ def test_dict_and_ir_get_same_verdict_for_every_raw_sql_surface(
     expected_path,
     expected_remedy,
 ):
-    document = parse_schema(textwrap.dedent(yaml_text))
+    document = parse_schema(textwrap.dedent(yaml_text), allow_raw_sql=True)
     document_issues = check_authoring(document)
     ir_issues = check_authoring(parse_to_ir(document))
 
@@ -725,7 +936,8 @@ def test_ir_raw_only_authoring_gates_are_explicit():
         keep_all_columns: true
         observability:
           custom_checks: [{name: valid, sql: "SELECT 1"}]
-        """
+        """,
+        allow_raw_sql=True,
     )
     parsed = parse_to_ir(document)
 

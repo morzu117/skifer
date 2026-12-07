@@ -135,6 +135,7 @@ def test_loader_filter_runs_before_explode(spark):
         None,
         source_fqn="raw_orders_with_region",
         filter_expr="region = 'EMEA'",
+        allow_raw_sql=True,
         union_config=union_config,
         backend=backend,
     ).collect()

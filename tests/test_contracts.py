@@ -53,10 +53,11 @@ observability:
     - name: legacy_negative_amount
       sql: SELECT COUNT(*) FROM {table} WHERE amount < 0
       expect: 0
-"""
+""",
+        allow_raw_sql=True,
     )
 
-    contracts = ContractExtractor().extract(schema)
+    contracts = ContractExtractor().extract(schema, allow_raw_sql=True)
 
     assert isinstance(contracts[0], ViolationCountCheck)
     assert contracts[0].name == "negative_amount"
@@ -75,10 +76,11 @@ observability:
   custom_checks:
     - sql: SELECT COUNT(*) FROM {table} WHERE amount < 0
       expect: 0
-"""
+""",
+        allow_raw_sql=True,
     )
 
-    contracts = ContractExtractor().extract(schema)
+    contracts = ContractExtractor().extract(schema, allow_raw_sql=True)
 
     assert len(contracts) == 1
     assert isinstance(contracts[0], CustomSqlCheck)

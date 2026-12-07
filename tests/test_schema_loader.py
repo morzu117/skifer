@@ -1939,7 +1939,7 @@ tables:
     alias: ord
 select_final:
   - [country, country]
-""")
+""", allow_raw_sql=True)
         assert schema["materialization"] == {
             "type": "materialized_view",
             "schedule": "EVERY 6 HOURS",
@@ -1955,7 +1955,7 @@ materialization:
   schedule: "CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'"
 tables:
   - name: t
-""")
+""", allow_raw_sql=True)
         assert schema["materialization"]["schedule"].startswith("CRON ")
 
     @pytest.mark.parametrize(
@@ -2286,22 +2286,23 @@ def test_allow_raw_sql_must_be_boolean(value, tmp_path):
     path = tmp_path / "pipeline.yaml"
     path.write_text(yaml_text, encoding="utf-8")
 
-    with pytest.raises(TypeError, match="boolean"):
+    with pytest.raises(ValueError, match="boolean"):
         parse_schema(yaml_text, allow_raw_sql=value)
-    with pytest.raises(TypeError, match="boolean"):
+    with pytest.raises(ValueError, match="boolean"):
         load_schema(path, allow_raw_sql=value)
 
 
-def test_allow_raw_sql_none_keeps_current_loader_behavior():
-    schema = parse_schema(
+def test_allow_raw_sql_none_is_strict():
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    with pytest.raises(AuthoringPolicyError):
+        parse_schema(
         """
 tables: [{name: source.orders}]
 select_final: [[amount, doubled, ["expr:amount * 2"]]]
 """,
-        allow_raw_sql=None,
-    )
-
-    assert schema["select_final"][0][2] == ["expr:amount * 2"]
+            allow_raw_sql=None,
+        )
 
 
 def test_loader_strict_mode_enforces_localized_authoring_policy():

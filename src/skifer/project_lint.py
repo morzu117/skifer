@@ -275,6 +275,8 @@ def _lint_pipeline(
         schema = load_schema(
             str(path),
             params=lint_params,
+            allow_raw_sql=True,
+            _warn_legacy=False,
         )
     except Exception as exc:
         return [

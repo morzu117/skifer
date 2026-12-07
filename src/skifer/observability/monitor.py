@@ -95,11 +95,12 @@ class DataMonitor:
         Returns:
             MonitorReport with all CheckResult objects.
         """
-        if allow_raw_sql is not None and not isinstance(allow_raw_sql, bool):
-            raise TypeError("allow_raw_sql must be a boolean or None")
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
 
         def run_check_table() -> MonitorReport:
-            if allow_raw_sql is None:
+            if not any(isinstance(contract, CustomSqlCheck) for contract in contracts):
                 return self._check_table(fqn, contracts, raise_on_critical)
             return self._check_table(
                 fqn, contracts, raise_on_critical, allow_raw_sql
@@ -121,14 +122,24 @@ class DataMonitor:
         raise_on_critical: bool,
         allow_raw_sql: bool | None = None,
     ) -> MonitorReport:
+        from skifer.core.authoring_policy import warn_legacy_raw_sql
+
         self._hydrate_volume_variation_contracts(contracts, fqn)
+        if allow_raw_sql:
+            warn_legacy_raw_sql(
+                sum(isinstance(contract, CustomSqlCheck) for contract in contracts),
+                stacklevel=4,
+            )
 
         results: list[CheckResult] = []
         for contract in contracts:
             try:
                 if isinstance(contract, CustomSqlCheck):
                     result = contract.evaluate(
-                        self.backend, fqn, allow_raw_sql=allow_raw_sql
+                        self.backend,
+                        fqn,
+                        allow_raw_sql=allow_raw_sql,
+                        _warn_legacy=False,
                     )
                 else:
                     result = contract.evaluate(self.backend, fqn)
@@ -175,7 +186,14 @@ class DataMonitor:
         Returns:
             MonitorReport.
         """
-        contracts = ContractExtractor().extract(schema_dict)
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+        contracts = ContractExtractor().extract(
+            schema_dict,
+            allow_raw_sql=True,
+            _warn_legacy=False,
+        )
         return self.check_table(
             fqn,
             contracts,

@@ -393,7 +393,11 @@ def test_apply_op_expr_with_comma_survives_ir_parsing(backend, spark):
     from pyspark.sql import functions as F
     from skifer.core.ir import _parse_op
     df = spark.createDataFrame([("hello",)], ["col1"])
-    col = backend.apply_op(F.col("col1"), _parse_op("expr:concat(col1, '_x')"))
+    col = backend.apply_op(
+        F.col("col1"),
+        _parse_op("expr:concat(col1, '_x')"),
+        allow_raw_sql=True,
+    )
     assert df.withColumn("out", col).collect()[0]["out"] == "hello_x"
 
 

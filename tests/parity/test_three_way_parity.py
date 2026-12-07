@@ -197,10 +197,10 @@ def test_three_way_parity(parity_spark, duck, case):
 
 @pytest.mark.parametrize("key,yaml_text", REFUSED_CASES, ids=[key for key, _ in REFUSED_CASES])
 def test_refused_capability_raises(key, yaml_text):
-    parsed = parse_to_ir(parse_schema(yaml_text))
+    parsed = parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))
     assert key in used_capabilities(parsed)
     with pytest.raises(SqlCompilationError, match=key):
-        compile_select(parsed, dialect="duckdb")
+        compile_select(parsed, dialect="duckdb", allow_raw_sql=True)
 
 
 FABRIC_REFUSED_CASES = [
@@ -222,10 +222,10 @@ FABRIC_REFUSED_CASES = [
     "key,yaml_text", FABRIC_REFUSED_CASES, ids=[key for key, _ in FABRIC_REFUSED_CASES]
 )
 def test_fabric_refused_capability_raises_with_its_key(key, yaml_text):
-    parsed = parse_to_ir(parse_schema(yaml_text))
+    parsed = parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))
     assert key in used_capabilities(parsed)
     with pytest.raises(SqlCompilationError, match=key):
-        compile_select(parsed, dialect="fabric")
+        compile_select(parsed, dialect="fabric", allow_raw_sql=True)
 
 
 def test_duckdb_matrix_is_backed_by_executed_parity():

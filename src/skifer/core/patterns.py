@@ -448,6 +448,7 @@ class PipelinePatterns:
         params: dict | None = None,
         run_id: str | None = None,
     ) -> None:
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
         from skifer.core.schema_loader import load_schema
         e = self._engine
         if target_table_name is None:
@@ -456,7 +457,12 @@ class PipelinePatterns:
         # The span lives here rather than in a traced copy of this method on the
         # engine: one implementation, instrumented in place.
         with e._trace_span("skifer.schema.load"):
-            schema_dict = load_schema(yaml_path, params=merged)
+            schema_dict = load_schema(
+                yaml_path,
+                params=merged,
+                allow_raw_sql=resolve_allow_raw_sql(e._context.env_config()),
+                _warn_legacy=False,
+            )
         # Run-global materialization knob for nested partials (default: inline).
         intermediate_mode = merged.get("intermediate_mode", "inline")
         self.run_process_to_table(
