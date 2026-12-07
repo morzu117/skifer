@@ -1261,6 +1261,13 @@ def _normalize_materialization(schema_dict):
                     raise ValueError(
                         "[materialization] Structured schedule cannot define both 'every' and 'cron'."
                     )
+                if "cron" in schedule:
+                    foreign_cron_keys = set(schedule) - {"cron", "timezone"}
+                    if foreign_cron_keys:
+                        raise ValueError(
+                            "[materialization] A 'cron' schedule accepts only 'cron' and "
+                            f"'timezone'; foreign keys: {sorted(foreign_cron_keys)}."
+                        )
                 if "every" in schedule:
                     every = schedule["every"]
                     if isinstance(every, bool) or not isinstance(every, int) or every <= 0:

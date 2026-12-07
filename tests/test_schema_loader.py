@@ -1940,6 +1940,53 @@ tables:
 """
             )
 
+    @pytest.mark.parametrize(
+        ("schedule", "foreign_key"),
+        [
+            ({"cron": "0 0 6 * * ?", "unit": "hours"}, "unit"),
+            ({"cron": "0 0 6 * * ?", "every": 6}, "every"),
+            (
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris", "unit": "hours"},
+                "unit",
+            ),
+            ({"cron": "0 0 6 * * ?", "tz": "Europe/Paris"}, "tz"),
+        ],
+    )
+    def test_cron_schedule_refuses_foreign_keys(self, schedule, foreign_key):
+        with pytest.raises(
+            ValueError,
+            match=rf"\[materialization\].*{foreign_key}",
+        ):
+            parse_schema(
+                """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+            )
+
+    @pytest.mark.parametrize(
+        "schedule",
+        [
+            {"cron": "0 0 6 * * ?'"},
+            {"cron": '0 0 6 * * ?"'},
+            {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris'"},
+        ],
+    )
+    def test_structured_cron_schedule_refuses_sql_literal_quotes(self, schedule):
+        with pytest.raises(ValueError, match=r"\[materialization\]"):
+            parse_schema(
+                """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+            )
+
     def test_keep_all_columns_allowed_on_single_table(self):
         schema = parse_schema("""
 materialization: materialized_view

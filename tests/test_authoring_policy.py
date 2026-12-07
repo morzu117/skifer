@@ -678,6 +678,23 @@ _ALL_RAW_SQL_SURFACES = [
 ]
 
 
+def test_free_text_schedule_remedy_names_both_complete_structured_forms():
+    issues = _issues(
+        """
+        materialization:
+          type: materialized_view
+          schedule: "EVERY 6 HOURS"
+        tables: [{name: source.orders}]
+        keep_all_columns: true
+        """
+    )
+
+    assert (
+        "Use a structured schedule ({every: 6, unit: hours} or "
+        '{cron: "0 0 6 * * ?", timezone: Europe/Paris}).'
+    ) in issues[0].message
+
+
 @pytest.mark.parametrize(
     ("yaml_text", "expected_path", "expected_remedy"),
     _ALL_RAW_SQL_SURFACES,

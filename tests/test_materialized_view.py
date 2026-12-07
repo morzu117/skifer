@@ -33,6 +33,7 @@ def test_equivalent_schedule_preserves_definition_hash():
     permuted_every_schedule = {"unit": "hours", "every": 6}
     cron_string = "CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'"
     cron_schedule = {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"}
+    permuted_cron_schedule = {"timezone": "Europe/Paris", "cron": "0 0 6 * * ?"}
 
     assert definition_hash(select_sql, {"schedule": every_schedule}) == definition_hash(
         select_sql, {"schedule": every_string}
@@ -46,6 +47,9 @@ def test_equivalent_schedule_preserves_definition_hash():
     assert definition_hash(select_sql, {"schedule": cron_schedule}) == definition_hash(
         select_sql, {"schedule": cron_string}
     )
+    assert definition_hash(
+        select_sql, {"schedule": permuted_cron_schedule}
+    ) == definition_hash(select_sql, {"schedule": cron_string})
     assert render_mv_schedule(cron_schedule) == cron_string
     assert render_mv_schedule({"cron": "0 0 6 * * ?"}) == "CRON '0 0 6 * * ?'"
     assert compile_materialized_view_ddl(
@@ -53,6 +57,12 @@ def test_equivalent_schedule_preserves_definition_hash():
     ) == compile_materialized_view_ddl(
         "gold.mv", select_sql, {"schedule": every_string}
     )
+    assert compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": permuted_cron_schedule}
+    ) == compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": cron_schedule}
+    )
+    # Frozen hash recalculated from base commit 099f826.
     assert definition_hash(select_sql, {"schedule": every_string}) == (
         "7c99989b2b6ed6271ba6374d0a0b36ec7609094b30e289bda22f056f6d1453b4"
     )
