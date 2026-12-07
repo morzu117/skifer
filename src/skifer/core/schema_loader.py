@@ -10,6 +10,7 @@ import difflib
 import logging
 import re
 import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from skifer.core.constants import (
@@ -64,6 +65,15 @@ _SEMANTIC_SEED_ALLOWED_KEYS = frozenset(
 )
 # A pipeline promoted from a metric candidate (Plan 44, S06) names it in its seed.
 _SOURCE_CANDIDATE_ID = re.compile(r"candidate:v1:[0-9a-f]{64}")
+_MV_SCHEDULE_UNITS = frozenset({"hour", "hours", "day", "days", "week", "weeks"})
+_QUARTZ_CRON_FIELD = (
+    r"(?:[0-9*?/,\-#LW]|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|"
+    r"SUN|MON|TUE|WED|THU|FRI|SAT)+"
+)
+_QUARTZ_CRON = re.compile(
+    rf"{_QUARTZ_CRON_FIELD}(?: {_QUARTZ_CRON_FIELD}){{5,6}}",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -1229,16 +1239,78 @@ def _normalize_materialization(schema_dict):
         # Plan 28 — Databricks manages the refresh; we only describe the object.
         if "schedule" in mat:
             schedule = mat["schedule"]
-            if not isinstance(schedule, str) or not schedule.strip():
-                raise ValueError("[materialization] 'schedule' must be a non-empty string.")
-            schedule = schedule.strip()
-            if not schedule.upper().startswith(VALID_MV_SCHEDULE_PREFIXES):
+            if isinstance(schedule, str):
+                if not schedule.strip():
+                    raise ValueError("[materialization] 'schedule' must be a non-empty string.")
+                schedule = schedule.strip()
+                if not schedule.upper().startswith(VALID_MV_SCHEDULE_PREFIXES):
+                    raise ValueError(
+                        f"[materialization] Invalid schedule '{schedule}'. It must start with "
+                        "'EVERY ' (e.g. 'EVERY 6 HOURS') or 'CRON ' "
+                        "(e.g. \"CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'\")."
+                    )
+                normalized["schedule"] = schedule
+            elif isinstance(schedule, dict):
+                unknown_schedule_keys = set(schedule) - {"every", "unit", "cron", "timezone"}
+                if unknown_schedule_keys:
+                    raise ValueError(
+                        "[materialization] Unknown structured schedule keys: "
+                        f"{sorted(unknown_schedule_keys)}."
+                    )
+                if "every" in schedule and "cron" in schedule:
+                    raise ValueError(
+                        "[materialization] Structured schedule cannot define both 'every' and 'cron'."
+                    )
+                if "every" in schedule:
+                    every = schedule["every"]
+                    if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'every' must be an integer >= 1 "
+                            "(booleans are not accepted)."
+                        )
+                    unit = schedule.get("unit")
+                    if not isinstance(unit, str) or unit.lower() not in _MV_SCHEDULE_UNITS:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'unit' must be one of: "
+                            "hour, hours, day, days, week, weeks."
+                        )
+                    if set(schedule) != {"every", "unit"}:
+                        raise ValueError(
+                            "[materialization] An 'every' schedule accepts only 'every' and 'unit'."
+                        )
+                    normalized["schedule"] = {"every": every, "unit": unit.lower()}
+                elif "cron" in schedule:
+                    cron = schedule["cron"]
+                    if not isinstance(cron, str) or _QUARTZ_CRON.fullmatch(cron) is None:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'cron' must be a Quartz "
+                            "expression of 6 or 7 space-separated fields using only digits, *, "
+                            "?, /, comma, -, L, W, #, or three-letter month/day names."
+                        )
+                    structured_schedule = {"cron": cron}
+                    if "timezone" in schedule:
+                        timezone = schedule["timezone"]
+                        if not isinstance(timezone, str):
+                            raise ValueError(
+                                "[materialization] Structured schedule 'timezone' must be a known "
+                                "IANA time zone."
+                            )
+                        try:
+                            ZoneInfo(timezone)
+                        except (ZoneInfoNotFoundError, ValueError):
+                            raise ValueError(
+                                f"[materialization] Unknown IANA time zone '{timezone}'."
+                            ) from None
+                        structured_schedule["timezone"] = timezone
+                    normalized["schedule"] = structured_schedule
+                else:
+                    raise ValueError(
+                        "[materialization] Structured schedule must define either 'every' or 'cron'."
+                    )
+            else:
                 raise ValueError(
-                    f"[materialization] Invalid schedule '{schedule}'. It must start with "
-                    "'EVERY ' (e.g. 'EVERY 6 HOURS') or 'CRON ' "
-                    "(e.g. \"CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'\")."
+                    "[materialization] 'schedule' must be a non-empty string or a structured mapping."
                 )
-            normalized["schedule"] = schedule
 
         if "comment" in mat:
             comment = mat["comment"]

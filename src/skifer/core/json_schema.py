@@ -643,11 +643,42 @@ def generate_json_schema() -> dict:
                                 "description": "Merge-key columns — required with write_mode: upsert.",
                             },
                             "schedule": {
-                                "type": "string",
                                 "description": (
-                                    "materialized_view only — refresh schedule, e.g. "
-                                    "'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                                    "materialized_view only — a structured refresh schedule is "
+                                    "preferred; legacy schedule strings remain accepted."
                                 ),
+                                "oneOf": [
+                                    {
+                                        "type": "string",
+                                        "description": (
+                                            "Legacy schedule, e.g. 'EVERY 6 HOURS' or "
+                                            "\"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                                        ),
+                                    },
+                                    {
+                                        "type": "object",
+                                        "required": ["every", "unit"],
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "every": {"type": "integer", "minimum": 1},
+                                            "unit": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "hour", "hours", "day", "days", "week", "weeks"
+                                                ],
+                                            },
+                                        },
+                                    },
+                                    {
+                                        "type": "object",
+                                        "required": ["cron"],
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "cron": {"type": "string", "minLength": 1},
+                                            "timezone": {"type": "string", "minLength": 1},
+                                        },
+                                    },
+                                ],
                             },
                             "comment": {
                                 "type": "string",

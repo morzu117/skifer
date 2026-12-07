@@ -20,8 +20,43 @@ from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
     compile_materialized_view_ddl,
     definition_hash,
+    render_mv_schedule,
 )
 from tests.fakes.fake_backend import FakeBackend
+
+
+def test_equivalent_schedule_preserves_definition_hash():
+    select_sql = "SELECT 1"
+    every_string = "EVERY 6 HOURS"
+    every_schedule = {"every": 6, "unit": "hours"}
+    singular_unit_schedule = {"every": 6, "unit": "hour"}
+    permuted_every_schedule = {"unit": "hours", "every": 6}
+    cron_string = "CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'"
+    cron_schedule = {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"}
+
+    assert definition_hash(select_sql, {"schedule": every_schedule}) == definition_hash(
+        select_sql, {"schedule": every_string}
+    )
+    assert definition_hash(
+        select_sql, {"schedule": permuted_every_schedule}
+    ) == definition_hash(select_sql, {"schedule": every_string})
+    assert definition_hash(
+        select_sql, {"schedule": singular_unit_schedule}
+    ) == definition_hash(select_sql, {"schedule": every_string})
+    assert definition_hash(select_sql, {"schedule": cron_schedule}) == definition_hash(
+        select_sql, {"schedule": cron_string}
+    )
+    assert render_mv_schedule(cron_schedule) == cron_string
+    assert render_mv_schedule({"cron": "0 0 6 * * ?"}) == "CRON '0 0 6 * * ?'"
+    assert compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": every_schedule}
+    ) == compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": every_string}
+    )
+    assert definition_hash(select_sql, {"schedule": every_string}) == (
+        "7c99989b2b6ed6271ba6374d0a0b36ec7609094b30e289bda22f056f6d1453b4"
+    )
+    assert render_mv_schedule({"every": 1, "unit": "hours"}) == "EVERY 1 HOUR"
 
 
 def _make_engine(backend, *, is_local=False, params=None, is_job=False, is_prod=False):

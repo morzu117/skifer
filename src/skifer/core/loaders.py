@@ -47,7 +47,15 @@ def load_and_union_tables(config, table_fqns, **kwargs):
 
 
 @RuleRegistry.register_loader()
-def load_generic_explode_union(config, source_fqn, filter_expr=None, union_config=None, **kwargs):
+def load_generic_explode_union(
+    config,
+    source_fqn,
+    filter_expr=None,
+    union_config=None,
+    filter=None,
+    allow_raw_sql=True,
+    **kwargs,
+):
     """
     Loads a source table, explodes multiple array columns, and unions branches.
     Requires a SparkBackend (uses PySpark F.explode internally).
@@ -56,6 +64,8 @@ def load_generic_explode_union(config, source_fqn, filter_expr=None, union_confi
         config (dict): The configuration dictionary.
         source_fqn (str): FQN of the source table.
         filter_expr (str, optional): SQL filter to apply before exploding.
+        filter (list | dict, optional): Declarative filter grammar applied before exploding.
+        allow_raw_sql (bool): Governs the declarative ``sql`` filter operator.
         union_config (dict): Branch configuration.
         backend: SparkBackend instance injected by the engine (required).
 
@@ -63,6 +73,12 @@ def load_generic_explode_union(config, source_fqn, filter_expr=None, union_confi
         ValueError: If 'union_config' is not provided.
         RuntimeError: If no backend or backend has no .spark attribute.
     """
+    if filter is not None and filter_expr is not None:
+        raise ValueError(
+            "[Loader] 'filter' and 'filter_expr' are mutually exclusive for "
+            "load_generic_explode_union"
+        )
+
     from pyspark.sql import functions as F
 
     backend = kwargs.get("backend")
@@ -77,11 +93,42 @@ def load_generic_explode_union(config, source_fqn, filter_expr=None, union_confi
             f"Got: {type(backend).__name__}"
         )
 
+    filter_conditions = []
+    if filter is not None:
+        from skifer.core.ir import ParsedFilter
+        from skifer.core.op_catalog import resolve_filter_operator
+        from skifer.core.schema_loader import _normalize_filter_mapping, _normalize_filters
+
+        if isinstance(filter, dict):
+            normalized_filters = _normalize_filter_mapping(filter)
+        elif isinstance(filter, list):
+            normalized_filters = _normalize_filters(filter)
+        else:
+            raise ValueError(
+                "[Loader] 'filter' must use the filter grammar (a list or column mapping)."
+            )
+        for index, item in enumerate(normalized_filters):
+            if not isinstance(item, dict):
+                raise ValueError(f"[Loader] filter[{index}] must be a filter mapping.")
+            operator = resolve_filter_operator(item.get("operator"))
+            if operator is None:
+                raise ValueError(
+                    f"[Loader] filter[{index}] has unknown operator "
+                    f"'{item.get('operator')}'."
+                )
+            parsed = ParsedFilter(item.get("column"), operator, item.get("value"))
+            filter_conditions.append(backend.build_filter(parsed, allow_raw_sql))
+
     print(f"      [Loader] Generic Explode & Union on {source_fqn}")
 
     df_source = backend.read_table(source_fqn)
     if filter_expr:
         df_source = backend.filter(df_source, backend.expr(filter_expr))
+    if filter_conditions:
+        condition = filter_conditions[0]
+        for extra_condition in filter_conditions[1:]:
+            condition = condition & extra_condition
+        df_source = backend.filter(df_source, condition)
 
     if not union_config:
         raise ValueError("[Loader] 'union_config' is required for load_generic_explode_union")

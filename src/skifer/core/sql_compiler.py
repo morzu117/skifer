@@ -789,6 +789,21 @@ def compile_select(
 # Materialized view DDL
 # ---------------------------------------------------------------------------
 
+def render_mv_schedule(schedule: str | dict[str, Any]) -> str:
+    """Render a legacy or structured materialized-view schedule canonically."""
+    if isinstance(schedule, str):
+        return schedule
+    if "every" in schedule:
+        every = schedule["every"]
+        unit = str(schedule["unit"]).lower().removesuffix("s")
+        rendered_unit = unit if every == 1 else f"{unit}s"
+        return f"EVERY {every} {rendered_unit.upper()}"
+    rendered = f"CRON {sql_literal(schedule['cron'])}"
+    if "timezone" in schedule:
+        rendered += f" AT TIME ZONE {sql_literal(schedule['timezone'])}"
+    return rendered
+
+
 def definition_hash(select_sql: str, materialization: dict | None = None) -> str:
     """
     Stable SHA-256 of everything that defines a materialized view.
@@ -799,7 +814,11 @@ def definition_hash(select_sql: str, materialization: dict | None = None) -> str
     ``TBLPROPERTIES`` and compared on the next run (Plan 28, decision #15).
     """
     options = {
-        key: (materialization or {}).get(key)
+        key: (
+            render_mv_schedule((materialization or {})[key])
+            if key == "schedule"
+            else (materialization or {}).get(key)
+        )
         for key in _MV_DEFINITION_KEYS
         if (materialization or {}).get(key) is not None
     }
@@ -852,7 +871,7 @@ def compile_materialized_view_ddl(
         )
 
     if mat.get("schedule"):
-        lines.append(f"  SCHEDULE {mat['schedule']}")
+        lines.append(f"  SCHEDULE {render_mv_schedule(mat['schedule'])}")
 
     lines.append("AS")
     lines.append(select_sql)

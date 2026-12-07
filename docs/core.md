@@ -244,6 +244,36 @@ For the complete rule-to-result path, `examples/05_rules_join_aggregate/` joins
 two CSV sources, runs the registered `classify_order` Python rule, and prints both
 the classified rows and the grouped totals left by `having total_amount > 500`.
 
+### Declarative filter for `load_generic_explode_union`
+
+The built-in exploding loader accepts the same three filter forms and operator
+aliases as `tables[].filter`. It combines predicates with AND and applies them
+to the source DataFrame before any array is exploded:
+
+```yaml
+tables:
+  - name: exploded_lines
+    source_type: loader
+    function_name: load_generic_explode_union
+    arguments:
+      source_fqn: bronze.raw_orders
+      filter:
+        - "region:eq:EMEA"
+        - {column: status, operator: not_equals, value: CANCELLED}
+      union_config:
+        common_cols: [order_id]
+        branches:
+          - explode_col: cart.items
+            item_alias: item
+            mappings: {product_sku: item.sku, line_amount: item.price}
+```
+
+The mapping form (`filter: {region: {equals: EMEA}}`) is equivalent. `filter`
+and the legacy SQL `filter_expr` are mutually exclusive. `filter_expr` remains
+accepted while raw SQL is allowed until Plan 50.7; strict authoring points to
+the declarative `filter` replacement. A declarative `sql` operator is still raw
+SQL and remains subject to `allow_raw_sql`.
+
 ---
 
 ## Nested sub-transformations (`partials`)
@@ -659,6 +689,21 @@ aggregate:
   measures:
     - [amount, total_amount, sum]
 ```
+
+Prefer the structured schedule forms for new pipelines:
+
+```yaml
+schedule: {every: 6, unit: hours}
+# or
+schedule: {cron: "0 0 6 * * ?", timezone: Europe/Paris}
+```
+
+They render canonically, so a structured schedule and the equivalent legacy
+string have the same definition hash and do not recreate an unchanged view.
+Because the repository does not document Databricks accepting `EVERY 1 HOURS`,
+Skifer renders `{every: 1, unit: hours}` as `EVERY 1 HOUR`. Legacy schedule
+strings remain accepted with their exact rendering and hash until the strict
+authoring default changes in Plan 50.7.
 
 Run it exactly like any other pipeline:
 

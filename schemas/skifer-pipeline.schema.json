@@ -852,8 +852,55 @@
               "description": "Merge-key columns \u2014 required with write_mode: upsert."
             },
             "schedule": {
-              "type": "string",
-              "description": "materialized_view only \u2014 refresh schedule, e.g. 'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+              "description": "materialized_view only \u2014 a structured refresh schedule is preferred; legacy schedule strings remain accepted.",
+              "oneOf": [
+                {
+                  "type": "string",
+                  "description": "Legacy schedule, e.g. 'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "every",
+                    "unit"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "every": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "hour",
+                        "hours",
+                        "day",
+                        "days",
+                        "week",
+                        "weeks"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "cron"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "cron": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timezone": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
             },
             "comment": {
               "type": "string",

@@ -19,9 +19,10 @@ _REMEDIES = {
     "expr": "Use a catalogue operation, or a Column rule on a Spark runtime.",
     "sql filter": "Use a typed filter operator, e.g. amount:less_than:0.",
     "custom SQL check": "Use custom_checks[].violations.",
-    "loader filter_expr": "Use the loader's declarative filter.",
+    "loader filter_expr": "Use the loader's `filter` argument (filter grammar).",
     "free-text schedule": (
-        "Use a structured schedule ({every, unit} or {cron, timezone})."
+        "Use a structured schedule ({every: 6, unit: hours} or "
+        "{cron: \"0 0 6 * * ?\", timezone: Europe/Paris})."
     ),
 }
 
@@ -335,6 +336,13 @@ def _check_dict(
                 issues=issues,
             )
         arguments = table.get("arguments", {})
+        if isinstance(arguments, dict) and "filter" in arguments:
+            _check_filters(
+                arguments["filter"],
+                path=f"{table_path}.arguments.filter",
+                source=source,
+                issues=issues,
+            )
         if isinstance(arguments, dict) and "filter_expr" in arguments:
             _issue(
                 issues,
@@ -442,6 +450,13 @@ def _check_ir(
                     if field_index < len(document_fields)
                     else None
                 ),
+            )
+        if "filter" in table.loader_args:
+            _check_filters(
+                table.loader_args["filter"],
+                path=f"{table_path}.arguments.filter",
+                source=source,
+                issues=issues,
             )
         if "filter_expr" in table.loader_args:
             _issue(

@@ -99,6 +99,86 @@ def test_load_generic_explode_union(spark):
     spark.catalog.dropTempView("raw_orders")
 
 
+def test_loader_filter_runs_before_explode(spark):
+    source_schema = StructType([
+        StructField("order_id", StringType()),
+        StructField("region", StringType()),
+        StructField("items", ArrayType(StructType([
+            StructField("sku", StringType()),
+            StructField("price", DoubleType()),
+        ]))),
+    ])
+    source = spark.createDataFrame(
+        [
+            ("ORDER1", "EMEA", [("SKU100", 99.9)]),
+            ("ORDER2", "AMER", [("SKU200", 10.0)]),
+        ],
+        schema=source_schema,
+    )
+    source.createOrReplaceTempView("raw_orders_with_region")
+    backend = SparkBackend(spark=spark, is_local=True)
+    union_config = {
+        "common_cols": ["order_id"],
+        "branches": [
+            {
+                "explode_col": "items",
+                "item_alias": "item",
+                "mappings": {
+                    "product_sku": "item.sku",
+                    "line_amount": "item.price",
+                },
+            }
+        ],
+    }
+
+    legacy_rows = load_generic_explode_union(
+        None,
+        source_fqn="raw_orders_with_region",
+        filter_expr="region = 'EMEA'",
+        union_config=union_config,
+        backend=backend,
+    ).collect()
+    declarative_forms = [
+        ["region:eq:EMEA"],
+        [{"column": "region", "operator": "eq", "value": "EMEA"}],
+        {"region": {"eq": "EMEA"}},
+    ]
+    for declarative_filter in declarative_forms:
+        declarative_df = load_generic_explode_union(
+            None,
+            source_fqn="raw_orders_with_region",
+            filter=declarative_filter,
+            union_config=union_config,
+            backend=backend,
+        )
+        analyzed_plan = declarative_df._jdf.queryExecution().analyzed().treeString()
+        assert analyzed_plan.index("Generate") < analyzed_plan.index("Filter")
+        declarative_rows = declarative_df.collect()
+        assert declarative_rows == legacy_rows
+        assert "region" not in declarative_rows[0].asDict()
+
+    with pytest.raises(ValueError, match="'filter' and 'filter_expr' are mutually exclusive"):
+        load_generic_explode_union(
+            None,
+            source_fqn="missing_view_must_not_be_read",
+            filter=["region:eq:EMEA"],
+            filter_expr="region = 'EMEA'",
+            union_config=union_config,
+            backend=backend,
+        )
+    with pytest.raises(ValueError, match="sql: filter operator is disabled"):
+        load_generic_explode_union(
+            None,
+            source_fqn="missing_view_must_not_be_read",
+            filter=[{"column": "region", "operator": "sql", "value": "region = 'EMEA'"}],
+            allow_raw_sql=False,
+            union_config=union_config,
+            backend=backend,
+        )
+
+    spark.catalog.dropTempView("raw_orders_with_region")
+
+
 def test_load_generic_explode_union_no_backend_raises():
     """Without backend=, loader raises RuntimeError."""
     with pytest.raises(RuntimeError, match="A backend is required"):

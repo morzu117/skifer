@@ -1885,6 +1885,61 @@ tables:
 """)
         assert schema["materialization"]["schedule"].startswith("CRON ")
 
+    @pytest.mark.parametrize(
+        ("schedule", "expected"),
+        [
+            ({"every": 6, "unit": "hours"}, {"every": 6, "unit": "hours"}),
+            (
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+            ),
+            ({"cron": "0 0 6 * * ?"}, {"cron": "0 0 6 * * ?"}),
+        ],
+    )
+    def test_structured_schedule_is_preserved_canonically(self, schedule, expected):
+        schema = parse_schema(
+            """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+        )
+        assert schema["materialization"]["schedule"] == expected
+
+    @pytest.mark.parametrize(
+        ("schedule", "message"),
+        [
+            ("{every: 6, unit: hours, unexpected: true}", "Unknown structured schedule keys"),
+            (
+                '{every: 6, unit: hours, cron: "0 0 6 * * ?"}',
+                "cannot define both 'every' and 'cron'",
+            ),
+            ("{every: true, unit: hours}", "'every' must be an integer >= 1"),
+            ("{every: 0, unit: hours}", "'every' must be an integer >= 1"),
+            ('{every: "6", unit: hours}', "'every' must be an integer >= 1"),
+            ("{every: 6, unit: minutes}", "'unit' must be one of"),
+            ('{cron: "0 0 6 * *"}', "'cron' must be a Quartz expression"),
+            ('{cron: "0 0 6 * * ?;"}', "'cron' must be a Quartz expression"),
+            (
+                '{cron: "0 0 6 * * ?", timezone: Mars/Olympus}',
+                "Unknown IANA time zone",
+            ),
+        ],
+    )
+    def test_structured_schedule_rejections_are_localized(self, schedule, message):
+        with pytest.raises(ValueError, match=rf"\[materialization\].*{message}"):
+            parse_schema(
+                f"""
+materialization:
+  type: materialized_view
+  schedule: {schedule}
+tables:
+  - name: t
+"""
+            )
+
     def test_keep_all_columns_allowed_on_single_table(self):
         schema = parse_schema("""
 materialization: materialized_view

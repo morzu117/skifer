@@ -141,6 +141,9 @@ class TestGenerateJsonSchema:
         }
         assert dict_form["properties"]["write_mode"]["enum"] == ["append", "upsert"]
         assert dict_form["properties"]["refresh"]["enum"] == ["auto", "never"]
+        schedule_forms = dict_form["properties"]["schedule"]["oneOf"]
+        assert schedule_forms[1]["additionalProperties"] is False
+        assert schedule_forms[2]["additionalProperties"] is False
 
     def test_aggregate_def_shape(self):
         s = generate_json_schema()
@@ -267,6 +270,29 @@ class TestValidation:
                 "name": "silver.orders",
                 "filter": {"region": "EMEA"},
             }],
+        })
+
+    def test_materialized_view_schedule_forms_validate(self):
+        schedules = [
+            "EVERY 6 HOURS",
+            {"every": 6, "unit": "hours"},
+            {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+        ]
+        for schedule in schedules:
+            self._validate({
+                "tables": [{"name": "silver.orders"}],
+                "materialization": {
+                    "type": "materialized_view",
+                    "schedule": schedule,
+                },
+            })
+
+        self._expect_fail({
+            "tables": [{"name": "silver.orders"}],
+            "materialization": {
+                "type": "materialized_view",
+                "schedule": {"every": 6, "unit": "hours", "extra": True},
+            },
         })
 
     def test_sink_valid(self):

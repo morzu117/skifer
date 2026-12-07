@@ -413,6 +413,28 @@ def test_filter_operator_matching_is_case_insensitive():
     ]
 
 
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        "{every: 6, unit: hours}",
+        '{cron: "0 0 6 * * ?", timezone: Europe/Paris}',
+    ],
+)
+def test_structured_schedule_is_not_an_authoring_issue(schedule):
+    document = parse_schema(
+        f"""
+        materialization:
+          type: materialized_view
+          schedule: {schedule}
+        tables: [{{name: source.orders}}]
+        keep_all_columns: true
+        """
+    )
+
+    assert check_authoring(document) == ()
+    assert check_authoring(parse_to_ir(document)) == ()
+
+
 _ALL_RAW_SQL_SURFACES = [
     pytest.param(
         """
@@ -596,8 +618,50 @@ _ALL_RAW_SQL_SURFACES = [
         keep_all_columns: true
         """,
         "tables[0].arguments.filter_expr",
-        "Use the loader's declarative filter.",
+        "Use the loader's `filter` argument (filter grammar).",
         id="loader-filter-expr",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: loaded
+            source_type: loader
+            function_name: load_rows
+            arguments:
+              filter: ["ignored:sql:amount > 0"]
+        keep_all_columns: true
+        """,
+        "tables[0].arguments.filter[0]",
+        "Use a typed filter operator",
+        id="loader-filter-sql-string",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: loaded
+            source_type: loader
+            function_name: load_rows
+            arguments:
+              filter: [{column: ignored, operator: SQL, value: "amount > 0"}]
+        keep_all_columns: true
+        """,
+        "tables[0].arguments.filter[0]",
+        "Use a typed filter operator",
+        id="loader-filter-sql-dict",
+    ),
+    pytest.param(
+        """
+        tables:
+          - name: loaded
+            source_type: loader
+            function_name: load_rows
+            arguments:
+              filter: {ignored: {sql: "amount > 0"}}
+        keep_all_columns: true
+        """,
+        "tables[0].arguments.filter[0]",
+        "Use a typed filter operator",
+        id="loader-filter-sql-mapping",
     ),
     pytest.param(
         """
@@ -608,7 +672,7 @@ _ALL_RAW_SQL_SURFACES = [
         keep_all_columns: true
         """,
         "materialization.schedule",
-        "Use a structured schedule ({every, unit} or {cron, timezone}).",
+        "Use a structured schedule ({every: 6, unit: hours} or",
         id="free-text-schedule",
     ),
 ]
