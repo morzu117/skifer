@@ -76,7 +76,17 @@ EXCLUDED_DIRS = frozenset(
     {"data", ".spark-warehouse", "spark-warehouse", "metastore_db", ".venv"}
 )
 _SQL_LITERAL = re.compile(
-    r"^\s*(?:SELECT|WITH|INSERT|CREATE|MERGE|UPDATE|DELETE)\s+", re.IGNORECASE
+    r"""^\s*(?:
+        SELECT\b.+?\bFROM\b
+        |WITH\s+[A-Za-z_][A-Za-z0-9_]*\s+AS\s*\(
+        |INSERT\s+INTO\b
+        |CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?
+            (?:TABLE|VIEW|SCHEMA|DATABASE)\b
+        |MERGE\s+INTO\b
+        |UPDATE\s+\S+\s+SET\b
+        |DELETE\s+FROM\b
+    )""",
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
 )
 _LEADING_SQL_COMMENTS = re.compile(
     r"^\s*(?:(?:--[^\r\n]*(?:\r?\n|$))|(?:/\*.*?\*/))\s*", re.DOTALL
@@ -365,6 +375,7 @@ class _PythonScanner(ast.NodeVisitor):
         text: str,
         *,
         expr_aliases: set[str],
+        docstring_nodes: set[int],
         line_offset: int = 0,
     ):
         self.path = path
@@ -372,6 +383,7 @@ class _PythonScanner(ast.NodeVisitor):
         self.text = text
         self.line_offset = line_offset
         self.expr_aliases = expr_aliases
+        self.docstring_nodes = docstring_nodes
         self.findings: list[Finding] = []
 
     def _add(self, node: ast.AST, code: str, detail: str) -> None:
@@ -403,7 +415,9 @@ class _PythonScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and _SQL_LITERAL.match(
+        if id(node) not in self.docstring_nodes and isinstance(
+            node.value, str
+        ) and _SQL_LITERAL.match(
             _strip_leading_sql_comments(node.value)
         ):
             self._add(node, "py_sql_literal", "String literal begins with a SQL statement keyword.")
@@ -415,6 +429,18 @@ def _strip_leading_sql_comments(value: str) -> str:
         previous = value
         value = _LEADING_SQL_COMMENTS.sub("", value, count=1)
     return value
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    nodes: set[int] = set()
+    for owner in ast.walk(tree):
+        if not isinstance(owner, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if owner.body and isinstance(owner.body[0], ast.Expr):
+            value = owner.body[0].value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                nodes.add(id(value))
+    return nodes
 
 
 def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0) -> list[Finding]:
@@ -429,7 +455,12 @@ def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0
                 alias.asname or alias.name for alias in node.names if alias.name == "expr"
             )
     scanner = _PythonScanner(
-        path, root, text, expr_aliases=expr_aliases, line_offset=line_offset
+        path,
+        root,
+        text,
+        expr_aliases=expr_aliases,
+        docstring_nodes=_docstring_nodes(tree),
+        line_offset=line_offset,
     )
     scanner.visit(tree)
     return scanner.findings
@@ -1428,6 +1459,9 @@ def _agent_command(
             str(configuration["budget_usd"]),
             "--output-format",
             "json",
+            "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
             "--no-session-persistence",
             "--dangerously-skip-permissions",
         ]
@@ -1438,6 +1472,14 @@ def _agent_command(
         "exec",
         "-m",
         model,
+        "-c",
+        "mcp_servers.codegraph.enabled=false",
+        "-c",
+        "mcp_servers.node_repl.enabled=false",
+        "-c",
+        "plugins.unified-computer-use@openai-bundled.enabled=false",
+        "-c",
+        "plugins.codex-app-tools@openai-bundled.enabled=false",
         "--dangerously-bypass-approvals-and-sandbox",
         "--skip-git-repo-check",
         "-C",
@@ -1566,7 +1608,12 @@ def _agent_environment(agent: str, interpreter: Path) -> dict[str, str]:
         "NO_PROXY",
     }
     client = (
-        {"ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
+        {
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+            # aid supplies Claude Code authentication through this launcher session id.
+            "AID_AGENT",
+        }
         if agent == "claude_code"
         else {"OPENAI_API_KEY", "CODEX_HOME"}
     )

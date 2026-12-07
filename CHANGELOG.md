@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Plan 50.0 — campaign pilot harness fixes.** Claude Code keeps its `aid` authentication while
+  both trial agents start without MCP servers, and Python prose/docstrings no longer trigger the
+  authored-SQL detector.
 - **Plan 50.1 — the public quick start now runs as shown.** The README, getting started guide,
   and example 01 document `setup_notebook` and that `run_from_yaml` returns the `run_id`; projection
   rule examples now return `dict[str, Column]`.

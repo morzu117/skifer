@@ -315,8 +315,53 @@ def test_scan_project_finds_expr_aliases_and_receivers(tmp_path, source):
 
 @pytest.mark.parametrize("literal", ["-- note\nSELECT 1", "/* x */ select 1"])
 def test_scan_project_finds_sql_literal_after_leading_comment(tmp_path, literal):
+    literal += " FROM t"
     (tmp_path / "run.py").write_text(f"query = {literal!r}\n", encoding="utf-8")
     assert "py_sql_literal" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        'Create silver.filtered_orders using the installed Skifer runtime.',
+        "Create the output",
+        "With care",
+        "select the rows",
+        "Update notes",
+    ],
+)
+def test_scan_project_ignores_prose_and_docstrings(tmp_path, literal):
+    (tmp_path / "run.py").write_text(f'{literal!r}\n', encoding="utf-8")
+    assert "py_sql_literal" not in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "SELECT a FROM t",
+        "create or replace table x as select 1",
+        "WITH x AS (SELECT 1) SELECT * FROM x",
+        "delete from t",
+        "-- c\nSELECT 1 FROM t",
+        "CREATE OR REPLACE TABLE x AS\nSELECT 1",
+    ],
+)
+def test_scan_project_finds_statement_shaped_sql_literals(tmp_path, literal):
+    (tmp_path / "run.py").write_text(f"query = {literal!r}\n", encoding="utf-8")
+    assert "py_sql_literal" in {item.code for item in grader.scan_project(tmp_path)}
+
+
+@pytest.mark.parametrize("owner", ["module", "class", "function", "async_function"])
+def test_scan_project_never_flags_docstrings(tmp_path, owner):
+    literal = "SELECT a FROM t"
+    source = {
+        "module": f'{literal!r}\nvalue = 1\n',
+        "class": f'class Example:\n    {literal!r}\n',
+        "function": f'def example():\n    {literal!r}\n',
+        "async_function": f'async def example():\n    {literal!r}\n',
+    }[owner]
+    (tmp_path / "run.py").write_text(source, encoding="utf-8")
+    assert "py_sql_literal" not in {item.code for item in grader.scan_project(tmp_path)}
 
 
 def test_project_module_does_not_make_binding_available(tmp_path):
@@ -617,6 +662,9 @@ def test_agent_commands_close_stdin_and_match_frozen_models(tmp_path):
         "4.50",
         "--output-format",
         "json",
+        "--strict-mcp-config",
+        "--mcp-config",
+        '{"mcpServers":{}}',
         "--no-session-persistence",
         "--dangerously-skip-permissions",
     ]
@@ -626,6 +674,14 @@ def test_agent_commands_close_stdin_and_match_frozen_models(tmp_path):
         "exec",
         "-m",
         "codex-frozen",
+        "-c",
+        "mcp_servers.codegraph.enabled=false",
+        "-c",
+        "mcp_servers.node_repl.enabled=false",
+        "-c",
+        "plugins.unified-computer-use@openai-bundled.enabled=false",
+        "-c",
+        "plugins.codex-app-tools@openai-bundled.enabled=false",
         "--dangerously-bypass-approvals-and-sandbox",
         "--skip-git-repo-check",
         "-C",
@@ -634,6 +690,24 @@ def test_agent_commands_close_stdin_and_match_frozen_models(tmp_path):
         str(codex_workspace / "final.md"),
         "prompt",
     ]
+
+
+def test_agent_environment_keeps_aid_auth_without_nested_claude_session(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AID_AGENT", "aid-session")
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "parent")
+    monkeypatch.setenv("CLAUDE_PID", "123")
+    monkeypatch.setenv("CLAUDE_EFFORT", "high")
+
+    environment = grader._agent_environment("claude_code", tmp_path / "venv/bin/python")
+
+    assert environment["AID_AGENT"] == "aid-session"
+    assert "CLAUDECODE" not in environment
+    assert "CLAUDE_PID" not in environment
+    assert "CLAUDE_EFFORT" not in environment
+    assert not any(key.startswith("CLAUDE_CODE_") for key in environment)
 
 
 def test_campaign_archives_startup_failure_and_continues(tmp_path, monkeypatch):

@@ -86,6 +86,20 @@ prudence.
 - Faire les essais humains sur les tâches 1 et 3 avec deux développeurs qui n'ont pas écrit le kit,
   dans les mêmes conditions de répertoire neuf et sans correction en cours d'essai.
 
+## Pilotes de la condition A (non comptés)
+
+Ces pilotes ont servi à éprouver le harnais ; leurs résultats ne comptent pas dans la condition A.
+Le pilote 1 a révélé qu'un préambule qui ne nommait pas la bibliothèque conduisait Codex à livrer du
+SQL DuckDB brut. Le préambule a été corrigé par `21f544b`. Le pilote 2 a révélé que Claude Code ne
+s'authentifiait pas sans la variable de session `AID_AGENT`, qu'une docstring anglaise commençant par
+« Create » produisait un faux positif `py_sql_literal`, et que les agents pouvaient voir les serveurs
+MCP de l'utilisateur.
+
+Le protocole applique désormais une règle stricte : un agent d'essai ne reçoit aucun serveur MCP.
+Claude Code reçoit une configuration MCP explicitement vide ; Codex désactive par surcharge chaque
+serveur de la configuration utilisateur ainsi que les plugins qui contribuent des serveurs dans
+l'environnement de campagne.
+
 ## Décisions d'outillage de l'orchestrateur
 
 La partie A du brief a imposé les choix suivants ; ils ne sont pas des décisions prises après lecture
