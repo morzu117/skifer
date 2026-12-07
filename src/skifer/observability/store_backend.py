@@ -22,6 +22,8 @@ class CertificationStoreBackend(Protocol):
 
     def append_certification_check(self, schema: str, row: dict) -> None: ...
 
+    def append_certification_validation(self, schema: str, row: dict) -> None: ...
+
     def get_certification_run(self, schema: str, run_id: str) -> dict | None: ...
 
     def get_latest_certification_promotion(
@@ -33,6 +35,10 @@ class CertificationStoreBackend(Protocol):
     ) -> list[dict]: ...
 
     def get_certification_check_results(
+        self, schema: str, run_id: str
+    ) -> list[dict]: ...
+
+    def get_certification_validation_records(
         self, schema: str, run_id: str
     ) -> list[dict]: ...
 

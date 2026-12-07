@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+- **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
+  write for the requested mode and destination; remove `sink` to publish a native table.
+- **Plan 49.1 re-dev 1** — legacy revalidation records nothing unless the
+  supplied definition and staging identity match the append-only run identity.
+- **Plan 49.1** — certified publication refuses to promote a run whose validation
+  is incomplete; legacy runs are revalidated from staging only when the exact
+  check specification is supplied.
+- **Plan 49.0** — `SemanticEngine.create_view()` rechecks certification on every
+  dataset of the compiled plan and refuses a persistent view that would capture
+  a consumer row policy.
 - Plan 50.7 (part A re-dev 1) — legacy author SQL emits one correctly counted warning per public run; dialect-capability refusals, materialized-view legacy coverage, and private loader-argument validation are restored.
 - Plan 50.6 (re-dev 1) — `skifer lint` converts every pipeline, policy, Python-analysis, and unreadable-notebook failure into a diagnostic and localizes partial violations from structured policy metadata.
 - Plan 50.3 (part B re-dev 1) — legacy observability custom checks require only `sql` in the published JSON Schema, matching `parse_schema`.

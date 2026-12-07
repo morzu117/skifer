@@ -27,6 +27,7 @@ from skifer.observability.publication import PublicationCoordinator
 from skifer.observability.publication import (
     stage_dataframe,
     start_publication_run,
+    validate_staging,
 )
 from skifer.observability.tracing import (
     InMemoryTracer,
@@ -390,6 +391,7 @@ def test_publication_resume_records_promote_boundary():
         store,
         FakeDataFrame([{"id": 1}]),
     )
+    validate_staging(StaticMonitor(backend), store, run, {}, _definition())
 
     result = PublicationCoordinator(backend, monitor, store).resume(run, _definition())
 

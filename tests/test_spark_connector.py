@@ -7,6 +7,9 @@ from uuid import uuid4
 import pytest
 import yaml
 
+from skifer.core.ir import parse_to_ir
+from skifer.core.pipeline import PublicationRefused, publish
+from skifer.core.schema_loader import parse_schema
 from skifer.core.spark_backend import SparkBackend
 from skifer.core.spark_connector import SparkConnector
 from skifer.semantic.resolver import SemanticQuery
@@ -138,6 +141,104 @@ def test_overwrite_runtime_failure_preserves_existing_table(spark):
         assert rows == original
     finally:
         backend.drop_table(target)
+
+
+def test_spark_append_refuses_existing_non_delta_table(spark):
+    backend = SparkBackend(spark, is_local=True)
+    connector = SparkConnector(backend)
+    source = f"spark_connector_delta_source_{uuid4().hex}"
+    table = f"spark_connector_parquet_target_{uuid4().hex}"
+    source_target = connector._quoted_fqn(source)
+    target = connector._quoted_fqn(table)
+    schema = parse_to_ir(
+        parse_schema(
+            f"""
+tables:
+  - name: {source}
+    alias: src
+select_final:
+  - [id, id]
+sink:
+  type: delta
+"""
+        )
+    )
+
+    try:
+        connector.write_table(source, "SELECT 2 AS id", "overwrite")
+        backend.sql("SELECT 1 AS id").write.format("parquet").saveAsTable(target)
+        before = connector.fetch_rows(backend.sql(f"SELECT id FROM {target}"), 10)
+        provider_before = next(
+            row.data_type
+            for row in backend.sql(f"DESCRIBE EXTENDED {target}").collect()
+            if row.col_name == "Provider"
+        )
+
+        with pytest.raises(PublicationRefused) as caught:
+            publish(schema, connector, table, "append")
+
+        after = connector.fetch_rows(backend.sql(f"SELECT id FROM {target}"), 10)
+        provider_after = next(
+            row.data_type
+            for row in backend.sql(f"DESCRIBE EXTENDED {target}").collect()
+            if row.col_name == "Provider"
+        )
+        assert str(caught.value) == (
+            "Sink format 'delta' is not guaranteed for this write"
+        )
+        assert after == before
+        assert provider_after == provider_before == "parquet"
+    finally:
+        backend.drop_table(target)
+        backend.drop_table(source_target)
+
+
+def test_spark_delta_sink_append_and_overwrite_publish(spark):
+    backend = SparkBackend(spark, is_local=True)
+    connector = SparkConnector(backend)
+    source = f"spark_connector_delta_source_{uuid4().hex}"
+    table = f"spark_connector_delta_target_{uuid4().hex}"
+    source_target = connector._quoted_fqn(source)
+    target = connector._quoted_fqn(table)
+    schema = parse_to_ir(
+        parse_schema(
+            f"""
+tables:
+  - name: {source}
+    alias: src
+select_final:
+  - [id, id]
+sink:
+  type: delta
+"""
+        )
+    )
+
+    try:
+        connector.write_table(source, "SELECT 2 AS id", "overwrite")
+        connector.write_table(table, "SELECT 1 AS id", "overwrite")
+
+        publish(schema, connector, table, "append")
+
+        assert connector.fetch_rows(
+            backend.sql(f"SELECT id FROM {target} ORDER BY id"), 10
+        ) == [{"id": 1}, {"id": 2}]
+        assert backend.sql(f"DESCRIBE DETAIL {target}").select("format").first()[0] == (
+            "delta"
+        )
+
+        connector.write_table(source, "SELECT 3 AS id", "overwrite")
+        publish(schema, connector, table, "overwrite")
+
+        assert connector.fetch_rows(backend.sql(f"SELECT id FROM {target}"), 10) == [
+            {"id": 3}
+        ]
+        assert backend.sql(f"DESCRIBE DETAIL {target}").select("format").first()[0] == (
+            "delta"
+        )
+    finally:
+        backend.drop_table(target)
+        backend.drop_table(source_target)
 
 
 def test_semantic_engine_queries_through_spark_connector(tmp_path, spark):

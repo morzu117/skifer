@@ -1,5 +1,6 @@
 """Contract tests for Plan 29 certification stores."""
 from datetime import datetime, timezone
+import sqlite3
 import threading
 
 import pytest
@@ -9,6 +10,7 @@ from skifer.observability.certification_store import (
     DeltaCertificationStore, RunEvent, SqliteCertificationStore, StoredCheckResult,
     next_run_event_time,
 )
+from skifer.observability.certification_store import ValidationRecord
 from skifer.observability.checks import CheckStatus, ContractScope
 from skifer.observability.incidents import Incident, IncidentStatus
 from skifer.observability.uc_mirror import mirror_certification
@@ -52,6 +54,18 @@ def _contract_definition(definition_hash="hash"):
         "sales.orders",
         "data-team",
         created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+def _validation_record(event_id="validation-1", kind="manifest"):
+    return ValidationRecord(
+        event_id=event_id,
+        run_id="run-1",
+        kind=kind,
+        staging_fqn="_skifer_staging.orders_run1",
+        definition_hash="hash",
+        expected_check_ids=["check-1", "check-2"] if kind == "manifest" else [],
+        occurred_at=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc),
     )
 
 
@@ -133,6 +147,41 @@ def test_sqlite_get_check_results_rebuilds_typed_results():
     assert rows == [result]
     assert rows[0].scope is ContractScope.ROW
     assert rows[0].status is CheckStatus.FAIL
+
+
+def test_sqlite_validation_records_round_trip_and_are_idempotent():
+    store = SqliteCertificationStore(":memory:")
+    manifest = _validation_record()
+    complete = _validation_record("validation-2", "complete")
+
+    store.append_validation_record(manifest)
+    store.append_validation_record(manifest)
+    store.append_validation_record(complete)
+
+    assert store.get_validation_records("run-1") == [manifest, complete]
+    assert store._conn.execute(
+        "SELECT COUNT(*) FROM validation_records"
+    ).fetchone() == (2,)
+
+
+def test_sqlite_migration_version_3_adds_validation_records_to_existing_database(
+    tmp_path,
+):
+    db_path = tmp_path / "certification.db"
+    connection = sqlite3.connect(db_path)
+    connection.executescript("""
+        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+        INSERT INTO schema_migrations(version) VALUES (1), (2);
+    """)
+    connection.close()
+
+    store = SqliteCertificationStore(str(db_path))
+    store.append_validation_record(_validation_record())
+
+    assert store.get_validation_records("run-1") == [_validation_record()]
+    assert store._conn.execute(
+        "SELECT 1 FROM schema_migrations WHERE version = 3"
+    ).fetchone() == (1,)
 
 
 def test_sqlite_returns_latest_successful_promotion_only():
@@ -225,6 +274,29 @@ def test_delta_adapter_delegates_to_certification_specific_backend_methods():
     DeltaCertificationStore(backend).append_run_event(_event())
     assert backend.calls[0][0] == "_skifer_certification"
     assert backend.calls[0][1]["run_id"] == "run-1"
+
+
+def test_delta_validation_records_delegate_and_round_trip_json_check_ids():
+    class Backend:
+        def __init__(self):
+            self.rows = []
+
+        def append_certification_validation(self, schema, row):
+            if not any(item["event_id"] == row["event_id"] for item in self.rows):
+                self.rows.append(dict(row))
+
+        def get_certification_validation_records(self, schema, run_id):
+            return [row for row in self.rows if row["run_id"] == run_id]
+
+    backend = Backend()
+    store = DeltaCertificationStore(backend)
+    record = _validation_record()
+
+    store.append_validation_record(record)
+    store.append_validation_record(record)
+
+    assert backend.rows[0]["expected_check_ids"] == '["check-1","check-2"]'
+    assert store.get_validation_records("run-1") == [record]
 
 
 def test_delta_incident_adapter_roundtrip():

@@ -126,6 +126,18 @@ def publish(
             f"{sorted(connector.capabilities.writes)}."
         )
 
+    if sink is not None:
+        try:
+            guaranteed = connector.guarantees_table_format(fqn, mode, "delta")
+        except Exception as exc:
+            raise PublicationRefused(
+                "Sink format 'delta' is not guaranteed for this write"
+            ) from exc
+        if guaranteed is not True:
+            raise PublicationRefused(
+                "Sink format 'delta' is not guaranteed for this write"
+            )
+
     connector.write_table(
         fqn,
         compile(parsed, connector, allow_raw_sql=allow_raw_sql),

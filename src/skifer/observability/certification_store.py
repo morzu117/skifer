@@ -52,6 +52,17 @@ class StoredCheckResult:
 
 
 @dataclass(frozen=True)
+class ValidationRecord:
+    event_id: str
+    run_id: str
+    kind: str
+    staging_fqn: str
+    definition_hash: str
+    expected_check_ids: list[str]
+    occurred_at: datetime
+
+
+@dataclass(frozen=True)
 class Certification:
     dataset: str
     consumer_class: str
@@ -71,6 +82,8 @@ class CertificationStore(Protocol):
     def append_run_event(self, event: RunEvent) -> None: ...
     def append_check_results(self, results: Sequence[StoredCheckResult]) -> None: ...
     def get_check_results(self, run_id: str) -> list[StoredCheckResult]: ...
+    def append_validation_record(self, record: ValidationRecord) -> None: ...
+    def get_validation_records(self, run_id: str) -> list[ValidationRecord]: ...
     def get_run(self, run_id: str) -> RunEvent | None: ...
     def get_latest_promoted(self, dataset: str) -> RunEvent | None: ...
     def get_certification(self, dataset: str, consumer_class: str = "default") -> Certification: ...
@@ -171,6 +184,26 @@ def _check_result_from_row(row: Sequence | dict) -> StoredCheckResult:
     )
 
 
+def _validation_record_from_row(row: Sequence | dict) -> ValidationRecord:
+    if isinstance(row, dict):
+        expected_check_ids = row["expected_check_ids"]
+        return ValidationRecord(
+            event_id=row["event_id"],
+            run_id=row["run_id"],
+            kind=row["kind"],
+            staging_fqn=row["staging_fqn"],
+            definition_hash=row["definition_hash"],
+            expected_check_ids=json.loads(expected_check_ids)
+            if isinstance(expected_check_ids, str)
+            else list(expected_check_ids),
+            occurred_at=_coerce_datetime(row["occurred_at"]),
+        )
+    return ValidationRecord(
+        row[0], row[1], row[2], row[3], row[4], json.loads(row[5]),
+        _coerce_datetime(row[6]),
+    )
+
+
 def _incident_from_row(row: Sequence | dict) -> Incident:
     if isinstance(row, dict):
         resolved_at = row.get("resolved_at")
@@ -220,6 +253,10 @@ class SqliteCertificationStore:
         CREATE TABLE IF NOT EXISTS check_results (
           event_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, check_type TEXT NOT NULL, scope TEXT NOT NULL,
           severity TEXT NOT NULL, status TEXT NOT NULL, actual_value TEXT, expected_value TEXT, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS validation_records (
+          event_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, kind TEXT NOT NULL,
+          staging_fqn TEXT NOT NULL, definition_hash TEXT NOT NULL,
+          expected_check_ids TEXT NOT NULL, occurred_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS incidents (
           id TEXT PRIMARY KEY, target_fqn TEXT NOT NULL, run_id TEXT NOT NULL,
           check_name TEXT NOT NULL, severity TEXT NOT NULL, status TEXT NOT NULL,
@@ -227,6 +264,7 @@ class SqliteCertificationStore:
         CREATE INDEX IF NOT EXISTS idx_incidents_open ON incidents(target_fqn, check_name, status);
         INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
         INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
+        INSERT OR IGNORE INTO schema_migrations(version) VALUES (3);
         """)
         self._conn.commit()
 
@@ -331,6 +369,30 @@ class SqliteCertificationStore:
             (run_id,),
         ).fetchall()
         return [_check_result_from_row(row) for row in rows]
+
+    def append_validation_record(self, record: ValidationRecord) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO validation_records VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                record.event_id,
+                record.run_id,
+                record.kind,
+                record.staging_fqn,
+                record.definition_hash,
+                json.dumps(record.expected_check_ids, separators=(",", ":")),
+                record.occurred_at.isoformat(),
+            ),
+        )
+        self._conn.commit()
+
+    def get_validation_records(self, run_id: str) -> list[ValidationRecord]:
+        rows = self._conn.execute(
+            "SELECT event_id, run_id, kind, staging_fqn, definition_hash, "
+            "expected_check_ids, occurred_at FROM validation_records "
+            "WHERE run_id = ? ORDER BY occurred_at, rowid",
+            (run_id,),
+        ).fetchall()
+        return [_validation_record_from_row(row) for row in rows]
 
     def open_incident(self, incident: Incident) -> Incident:
         existing = self.get_open_incident(incident.target_fqn, incident.check_name)
@@ -504,6 +566,17 @@ class DeltaCertificationStore:
     def append_check_results(self, results: Sequence[StoredCheckResult]) -> None:
         for result in results:
             self.backend.append_certification_check(self.schema, self._row(result))
+
+    def append_validation_record(self, record: ValidationRecord) -> None:
+        row = self._row(record)
+        row["expected_check_ids"] = json.dumps(
+            record.expected_check_ids, separators=(",", ":")
+        )
+        self.backend.append_certification_validation(self.schema, row)
+
+    def get_validation_records(self, run_id: str) -> list[ValidationRecord]:
+        rows = self.backend.get_certification_validation_records(self.schema, run_id)
+        return [_validation_record_from_row(row) for row in rows]
 
     def get_run(self, run_id: str) -> RunEvent | None:
         row = self.backend.get_certification_run(self.schema, run_id)
