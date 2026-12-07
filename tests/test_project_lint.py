@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+from skifer.cli import run_lint
+from skifer.project_lint import lint_project
+
+
+def _project(tmp_path: Path, config: str = "environments: {}\n") -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
+    return tmp_path
+
+
+def _write(path: Path, source: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source, encoding="utf-8")
+    return path
+
+
+def _codes(report) -> list[str]:
+    return [diagnostic.code for diagnostic in report.diagnostics]
+
+
+def test_lint_from_nested_scripts_layout(tmp_path, monkeypatch, capsys):
+    root = _project(tmp_path)
+    _write(
+        root / "scripts" / "silver" / "x.yaml",
+        """\
+tables:
+  - name: raw.orders
+    alias: orders
+where:
+  - "amount:sql:amount > 0"
+""",
+    )
+    _write(
+        root / "rules" / "r.py",
+        """\
+from skifer import RuleRegistry
+from pyspark.sql import functions as F
+
+@RuleRegistry.register_rule()
+def raw_amount(df):
+    return {"amount_2": F.expr("amount * 2")}
+""",
+    )
+    monkeypatch.chdir(root / "scripts" / "silver")
+
+    exit_code = run_lint(argparse.Namespace(root=None, json=False))
+
+    output = capsys.readouterr().out
+    assert exit_code == 1
+    assert "scripts/silver/x.yaml" in output
+    assert "rules/r.py" in output
+    assert str(root) not in output
+
+
+def test_sql_magic_has_cell_location(tmp_path):
+    root = _project(tmp_path)
+    notebook = {
+        "cells": [
+            {"cell_type": "markdown", "source": ["SELECT ignored"]},
+            {
+                "cell_type": "code",
+                "source": ["value = 1\n"],
+                "outputs": [{"output_type": "stream", "text": ["SELECT ignored\n"]}],
+            },
+            {"cell_type": "code", "source": ["print(value)\n"], "outputs": []},
+            {"cell_type": "code", "source": ["%%sql\n", "SELECT 1\n"], "outputs": []},
+        ]
+    }
+    _write(root / "notebooks" / "query.ipynb", json.dumps(notebook))
+    _write(
+        root / "notebooks" / "export.py",
+        """\
+# Databricks notebook source
+value = 1
+# COMMAND ----------
+# MAGIC %sql
+# MAGIC SELECT 1
+""",
+    )
+
+    report = lint_project(root)
+    sql_cells = [
+        diagnostic
+        for diagnostic in report.diagnostics
+        if diagnostic.code == "notebook.sql_cell"
+    ]
+
+    assert [(item.file, item.location) for item in sql_cells] == [
+        ("notebooks/export.py", "cell 2, line 4"),
+        ("notebooks/query.ipynb", "cell 3, line 1"),
+    ]
+
+
+def test_lint_never_imports_project(tmp_path):
+    root = _project(tmp_path)
+    sentinel = root / "imported"
+    _write(
+        root / "rules" / "boom.py",
+        f"""\
+from pathlib import Path
+from skifer import RuleRegistry
+
+Path({str(sentinel)!r}).write_text("ran")
+raise RuntimeError("imported")
+
+@RuleRegistry.register_rule()
+def safe(df):
+    return {{"copy": df["source"]}}
+""",
+    )
+
+    lint_project(root)
+
+    assert not sentinel.exists()
+    source = (Path(__file__).parents[1] / "src/skifer/project_lint.py").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in ("importlib", "exec(", "__import__", "pyspark"):
+        assert forbidden not in source
+
+
+def test_legacy_project_gets_strict_inventory(tmp_path):
+    root = _project(
+        tmp_path,
+        """\
+environments:
+  dev:
+    allow_raw_sql: true
+""",
+    )
+    _write(
+        root / "scripts" / "legacy.yaml",
+        """\
+tables:
+  - name: raw.orders
+    alias: orders
+    filter:
+      - "amount:sql:amount > 0"
+select_final:
+  - source: amount
+    target: amount_2
+    ops: ["expr:amount * 2"]
+observability:
+  custom_checks:
+    - name: positive
+      sql: "SELECT COUNT(*) FROM {table} WHERE amount < 0"
+""",
+    )
+    _write(
+        root / "rules" / "legacy.py",
+        """\
+from skifer import RuleRegistry
+from pyspark.sql import functions as F
+
+@RuleRegistry.register_rule()
+def raw_amount(df):
+    return {"amount_2": F.expr("amount * 2")}
+""",
+    )
+
+    report = lint_project(root)
+
+    assert report.exit_code == 1
+    assert _codes(report).count("authoring.raw_sql") == 3
+    assert _codes(report).count("rule.raw_sql") == 1
+
+
+def test_semantic_sql_ignored_only_in_semantic_document(tmp_path):
+    root = _project(tmp_path)
+    _write(
+        root / "semantic_models" / "m.yaml",
+        """\
+models:
+  - key: sales
+    table: gold.sales
+    dimensions: []
+    metrics:
+      - name: revenue
+        sql: "SUM(amount)"
+        aggregate: sum
+""",
+    )
+    _write(
+        root / "scripts" / "pipeline.yaml",
+        """\
+tables:
+  - name: raw.orders
+observability:
+  custom_checks:
+    - name: legacy
+      sql: "SELECT COUNT(*) FROM {table}"
+""",
+    )
+
+    report = lint_project(root)
+    authoring = [
+        diagnostic
+        for diagnostic in report.diagnostics
+        if diagnostic.code == "authoring.raw_sql"
+    ]
+
+    assert len(authoring) == 1
+    assert authoring[0].file == "scripts/pipeline.yaml"
+
+
+def test_semantic_catalog_marks_listed_document(tmp_path):
+    root = _project(tmp_path)
+    _write(
+        root / "semantic_models" / "semantic_catalog.yaml",
+        "models:\n  - key: sales\n    file: sales.yaml\n",
+    )
+    _write(
+        root / "semantic_models" / "sales.yaml",
+        "sql: SUM(amount)\ntables:\n  - semantic_only\n",
+    )
+
+    report = lint_project(root)
+
+    assert not any(
+        diagnostic.file == "semantic_models/sales.yaml"
+        for diagnostic in report.diagnostics
+    )
+
+
+def test_tracked_dotenv_is_reported(tmp_path):
+    root = _project(tmp_path, "SKIFER_PROVIDER=fabric\n")
+    _write(root / ".env", "TOKEN=secret\n")
+    _write(root / ".env.template", "SKIFER_PROVIDER=\n")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "add", "config.yaml", ".env", ".env.template"],
+        check=True,
+    )
+
+    report = lint_project(root)
+
+    assert "secrets.tracked_dotenv" in _codes(report)
+    providers = [item for item in report.diagnostics if item.code == "provider.committed"]
+    assert [(item.file, item.location) for item in providers] == [
+        ("config.yaml", "line 1")
+    ]
+
+
+def test_non_git_project_is_info_and_exit_zero(tmp_path):
+    root = _project(tmp_path)
+
+    report = lint_project(root)
+
+    assert report.exit_code == 0
+    assert [(item.code, item.severity) for item in report.diagnostics] == [
+        ("lint.needs_destination", "info")
+    ]
+    assert "git not available" in report.diagnostics[0].message
+
+
+def test_exit_codes_and_stable_json(tmp_path, capsys):
+    clean = _project(tmp_path / "clean")
+    invalid = _project(tmp_path / "invalid")
+    _write(invalid / "bad.yaml", "tables: [\n")
+
+    assert run_lint(argparse.Namespace(root=str(clean), json=True)) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert list(payload) == ["root", "diagnostics", "summary"]
+    assert list(payload["summary"]) == ["error", "warning", "info"]
+    assert run_lint(argparse.Namespace(root=str(invalid), json=False)) == 1
+    capsys.readouterr()
+    assert run_lint(
+        argparse.Namespace(root=str(tmp_path / "missing"), json=False)
+    ) == 2
+
+
+def test_portability_warning_does_not_fail_lint(tmp_path):
+    root = _project(tmp_path)
+    _write(root / "read.py", 'rows = engine.spark.table("gold.orders")\n')
+
+    report = lint_project(root)
+
+    warning = next(
+        item for item in report.diagnostics if item.code == "portability.spark_table"
+    )
+    assert warning.severity == "warning"
+    assert report.exit_code == 0
+
+
+def test_script_sql_and_portability_codes_are_distinct(tmp_path):
+    root = _project(tmp_path)
+    _write(
+        root / "script.py",
+        """\
+cursor.execute("SELECT 1")
+engine.spark.sql("SELECT 2")
+engine._build_fqn("gold", "orders")
+name = f"{engine.db}.{engine.get_target_schema('gold')}.orders"
+""",
+    )
+
+    report = lint_project(root)
+
+    assert _codes(report).count("script.raw_sql") == 2
+    assert "portability.private_api" in _codes(report)
+    assert "portability.fqn_rebuilt" in _codes(report)
+
+
+def test_partial_is_resolved_and_diagnostic_points_to_partial_file(tmp_path):
+    root = _project(tmp_path)
+    _write(
+        root / "scripts" / "parent.yaml",
+        """\
+partials:
+  - alias: prepared
+    path: partials/prepared.yaml
+tables:
+  - name: raw.orders
+    alias: orders
+""",
+    )
+    _write(
+        root / "scripts" / "partials" / "prepared.yaml",
+        """\
+tables:
+  - name: raw.lines
+select_final:
+  - source: amount
+    target: amount_2
+    ops: ["expr:amount * 2"]
+""",
+    )
+
+    report = lint_project(root)
+    authoring = [item for item in report.diagnostics if item.code == "authoring.raw_sql"]
+
+    assert len(authoring) == 1
+    assert authoring[0].file == "scripts/partials/prepared.yaml"
+    assert authoring[0].location == "select_final[0].ops[0]"

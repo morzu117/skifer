@@ -217,6 +217,17 @@ def test_hub_no_config_exits_clean(tmp_path):
     assert result.returncode != 0
 
 
+def test_lint_cli_wiring_prints_stable_json(tmp_path):
+    (tmp_path / "config.yaml").write_text("environments: {}\n", encoding="utf-8")
+
+    result = _run_cli("lint", str(tmp_path), "--json")
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["root"] == str(tmp_path)
+    assert list(payload) == ["root", "diagnostics", "summary"]
+
+
 def test_cli_main_importable():
     """Le module cli doit être importable sans erreur."""
     result = subprocess.run(

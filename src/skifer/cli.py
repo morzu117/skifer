@@ -124,6 +124,23 @@ def main() -> None:
         help="Schema file path(s) or glob patterns (e.g. schemas/**/*.yaml).",
     )
 
+    lint_parser = subparsers.add_parser(
+        "lint",
+        help="Inventory author SQL and portability issues across a project (no Spark).",
+    )
+    lint_parser.add_argument(
+        "root",
+        nargs="?",
+        default=None,
+        metavar="ROOT",
+        help="Project root (default: first parent containing config.yaml).",
+    )
+    lint_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print a stable JSON report.",
+    )
+
     audit_parser = subparsers.add_parser(
         "audit",
         help="Audit governance coverage for pipeline YAML files (no Spark required).",
@@ -736,6 +753,8 @@ def main() -> None:
 
     if args.command == "validate":
         _run_validate(args)
+    elif args.command == "lint":
+        _run_lint(args)
     elif args.command == "audit":
         _run_audit(args)
     elif args.command == "analyze":
@@ -2283,6 +2302,31 @@ def run_incidents_command(args: argparse.Namespace, *, service=None) -> int:
     except Exception as exc:
         print(f"[incidents] Command failed ({type(exc).__name__}).", file=sys.stderr)
         return INCIDENTS_EXIT_ERROR
+
+
+def run_lint(args: argparse.Namespace) -> int:
+    """Run ``skifer lint`` and return its documented 0/1/2 status."""
+    from skifer.project_lint import (
+        LintConfigurationError,
+        find_project_root,
+        format_json_report,
+        format_text_report,
+        lint_project,
+    )
+
+    try:
+        root = Path(args.root) if args.root is not None else find_project_root()
+        report = lint_project(root)
+    except LintConfigurationError as exc:
+        print(f"[lint] {exc}", file=sys.stderr)
+        return 2
+
+    print(format_json_report(report) if args.json else format_text_report(report))
+    return report.exit_code
+
+
+def _run_lint(args: argparse.Namespace) -> None:
+    sys.exit(run_lint(args))
 
 
 def _run_validate(args: argparse.Namespace) -> None:
