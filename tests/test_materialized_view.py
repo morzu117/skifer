@@ -11,11 +11,13 @@ import os
 import shutil
 
 import pytest
+from pyspark.sql import functions as F
 
 from skifer.core.context import ExecutionContext
 from skifer.core.core import SkiferEngine
 from skifer.core.interpreter import SchemaInterpreter
 from skifer.core.patterns import PipelinePatterns
+from skifer.core.registry import RuleRegistry
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
     compile_materialized_view_ddl,
@@ -23,6 +25,10 @@ from skifer.core.sql_compiler import (
     render_mv_schedule,
 )
 from tests.fakes.fake_backend import FakeBackend
+
+
+def flag_high_value(df):
+    return {"is_high_value": F.when(F.col("amount") >= 1000, 1).otherwise(0)}
 
 
 def test_equivalent_schedule_preserves_definition_hash():
@@ -354,15 +360,33 @@ class TestMaterializedViewDispatch:
         assert [c[0] for c in b._mv_calls] == ["create"]
         assert b._materialized_views["gold.fact_orders"].startswith("CREATE OR REPLACE")
 
-    def test_uncompilable_schema_raises(self):
-        """A hand-built MV with an unavailable selected rule is refused before DDL."""
+    def test_uncompilable_schema_raises(self, monkeypatch):
+        """business_rules reach the compiler only via hand-built dicts — still refused."""
+        from skifer.core.sql_compiler import SqlCompilationError
 
+        monkeypatch.setattr(RuleRegistry, "_rules", RuleRegistry._rules.copy())
+        RuleRegistry.register_rule()(flag_high_value)
         b = _backend_with_orders()
         engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
         schema = _mv_schema()
         schema["business_rules"] = ["flag_high_value"]
 
-        with pytest.raises(ValueError, match="Business Rule 'flag_high_value' not found"):
+        with pytest.raises(
+            SqlCompilationError,
+            match="Python business_rules.*cannot be compiled to SQL",
+        ):
+            engine._create_materialized_view(schema, "gold", "fact_orders")
+        assert b._mv_calls == []
+
+    def test_unavailable_selected_rule_is_refused_before_ddl(self):
+        """A hand-built MV with an unavailable selected rule is refused before DDL."""
+
+        b = _backend_with_orders()
+        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        schema = _mv_schema()
+        schema["business_rules"] = ["missing_mv_rule"]
+
+        with pytest.raises(ValueError, match="Business Rule 'missing_mv_rule' not found"):
             engine._create_materialized_view(schema, "gold", "fact_orders")
         assert b._mv_calls == []
 

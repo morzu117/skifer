@@ -173,6 +173,30 @@ def test_refusal_has_zero_backend_effects(entry, tmp_path):
         assert engine.monitor.mock_calls == []
 
 
+def test_streaming_refusal_precedes_checkpoint_resolution(tmp_path):
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    backend = MagicMock()
+    engine = _strict_engine(backend)
+    checkpoint_dir = tmp_path / "checkpoints" / "gold" / "orders"
+
+    def resolve_checkpoint(*args, **kwargs):
+        checkpoint_dir.mkdir(parents=True)
+        return str(checkpoint_dir)
+
+    engine.resolve_checkpoint_location = MagicMock(side_effect=resolve_checkpoint)
+    schema = _raw_expr_schema(
+        materialization={"type": "streaming_table", "checkpoint": "auto"},
+    )
+    schema["tables"][0]["streaming"] = True
+
+    with pytest.raises(AuthoringPolicyError, match="expr is not allowed"):
+        engine._patterns.run_process_to_table(schema, "gold", "orders")
+
+    engine.resolve_checkpoint_location.assert_not_called()
+    assert not checkpoint_dir.exists()
+
+
 def test_selected_noncompliant_rule_refusal_has_zero_backend_effects(monkeypatch):
     from skifer.core.authoring_policy import AuthoringPolicyError
     from skifer.core.registry import RuleRegistry, RuleSpec
