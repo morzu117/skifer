@@ -86,6 +86,15 @@ raisons dans `conditions`, les refus dans `blocking` et le SQL rendu dans `sql`
 quand `ok` vaut vrai. L’acceptation vaut pour un seul appel. La compilation v1
 continue de permettre les capacités conditionnelles.
 
+`preflight` accède uniquement à `capabilities` et à `resolve_fqn` sur le connecteur.
+Le contrat de `resolve_fqn` impose une résolution littérale du nom de la source, sans
+requête. Une implémentation qui interroge un catalogue sort de ce contrat.
+
+`preflight` ne reçoit aucun nom pleinement qualifié (FQN) de destination. Les refus
+statiques de `publish` sont indépendants de ce nom. Les contrôles qui dépendent de la
+cible figurent dans `requires_destination`, notamment les droits d’écriture, le format
+d’une table existante et la garantie Delta lorsque le pipeline déclare `sink: {type: delta}`.
+
 La CLI travaille hors connexion avec les noms du YAML et les modes du contrat v1.
 Le verdict statique vérifie la politique d’auteur, les capacités et le rendu SQL.
 Pour publier, il reste à vérifier sur la liaison réelle le mode pris en charge,

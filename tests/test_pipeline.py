@@ -371,6 +371,29 @@ def test_preflight_refusal(preflight_connector, yaml, dialect, kwargs, reason):
     assert result.sql is None
 
 
+@pytest.mark.parametrize("action", ["compile", "execute", "publish"])
+@pytest.mark.parametrize("yaml", [PIPELINE_YAML, DELTA_SINK_YAML], ids=["native", "delta"])
+def test_preflight_connector_surface(action, yaml):
+    from unittest.mock import Mock
+
+    from skifer.core.pipeline import preflight
+
+    memory = MemoryConnector()
+    delegate = Mock(capabilities=memory.capabilities, resolve_fqn=memory.resolve_fqn)
+    accessed = []
+
+    class RecordingConnector:
+        def __getattr__(self, name):
+            accessed.append(name)
+            return getattr(delegate, name)
+
+    result = preflight(_parsed(yaml), RecordingConnector(), action=action,
+                       mode="overwrite" if action == "publish" else None)
+
+    assert set(accessed) == {"capabilities", "resolve_fqn"}
+    assert result.ok
+
+
 def test_preflight_delta_defers_inspection(preflight_connector):
     from skifer.core.pipeline import preflight
 
