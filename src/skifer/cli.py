@@ -113,6 +113,20 @@ def main() -> None:
     )
     subparsers = parser.add_subparsers(dest="command")
 
+    from skifer.core.capability_matrix import MATRIX
+
+    capabilities_parser = subparsers.add_parser(
+        "capabilities",
+        help="Preflight one portable pipeline action offline.",
+        description="Static preflight. Exit codes: 0 OK, 2 blocked, 1 technical error.",
+    )
+    capabilities_parser.add_argument("pipeline")
+    capabilities_parser.add_argument("--target", choices=sorted(MATRIX), required=True)
+    capabilities_parser.add_argument("--action", choices=("compile", "execute", "publish"), default="compile")
+    capabilities_parser.add_argument("--mode")
+    capabilities_parser.add_argument("--accept", action="extend", nargs="+", default=[], metavar="KEY")
+    capabilities_parser.add_argument("--json", action="store_true")
+
     validate_parser = subparsers.add_parser(
         "validate",
         help="Validate one or more pipeline YAML schema files (no Spark required).",
@@ -753,6 +767,8 @@ def main() -> None:
 
     if args.command == "validate":
         _run_validate(args)
+    elif args.command == "capabilities":
+        sys.exit(run_capabilities(args))
     elif args.command == "lint":
         _run_lint(args)
     elif args.command == "audit":
@@ -786,6 +802,44 @@ def main() -> None:
     else:
         parser.print_help()
         sys.exit(1)
+
+
+def run_capabilities(args: argparse.Namespace) -> int:
+    from skifer.core.authoring_policy import AuthoringPolicyError
+    from skifer.core.connector import ConnectorCapabilities, WRITE_MODES
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.pipeline import PreflightReport, preflight
+    from skifer.core.schema_loader import load_schema
+
+    class StaticConnector:
+        capabilities = ConnectorCapabilities(args.target, frozenset(WRITE_MODES))
+        resolve_fqn = staticmethod(str)
+
+    try:
+        # Keep legacy constructs in the IR so the strict preflight can report them.
+        parsed = parse_to_ir(load_schema(args.pipeline, allow_raw_sql=True, _warn_legacy=False))
+        result = preflight(parsed, StaticConnector(), action=args.action, mode=args.mode,
+                           accepted_conditions=args.accept)
+    except AuthoringPolicyError as exc:
+        # A pipeline-local policy override is rejected even during normalization.
+        result = PreflightReport(False, {}, (str(exc),), (), None)
+    except Exception as exc:
+        # Parser diagnostics can quote arbitrary author SQL from the input.
+        print(f"Preflight failed for {args.pipeline!r} ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        print("Verdict statique —", "OK" if result.ok else "bloquant")
+        for reason in result.blocking:
+            print(reason)
+        print("Politique d’auteur —", "OK" if result.authoring_ok else "refus")
+        for key, status in result.capabilities.items():
+            print(f"{key}: {status.kind}", status.reason)
+        print("Nécessite une liaison ou une inspection de la destination —",
+              ", ".join(result.requires_destination) or "aucune vérification")
+    return 0 if result.ok else 2
 
 
 def run_candidates_command(

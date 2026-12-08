@@ -1765,3 +1765,37 @@ def test_semantic_validate_positional_usage_errors(arguments):
     assert result.returncode == 2
     assert "usage: skifer semantic validate" in result.stderr
     assert "skifer semantic validate: error:" in result.stderr
+
+
+def test_cli_capabilities_offline(tmp_path):
+    pipeline = tmp_path / "orders.yaml"
+    pipeline.write_text('tables: [{name: orders, alias: ord}]\n'
+                        'select_final: [[amount, amount, ["round:2"]]]\nsink: {type: delta}\n')
+    args = ("capabilities", str(pipeline), "--target", "duckdb", "--action", "publish",
+            "--mode", "append")
+    first = _run_cli(*args, "--json")
+    assert first.returncode == 2
+    assert first.stdout == _run_cli(*args, "--json").stdout
+    data = json.loads(first.stdout)
+    assert data == {
+        "ok": False, "authoring_ok": True, "sql": None,
+        "capabilities": {"op:round": {"kind": "conditional", "reason": data["conditions"]["op:round"]}},
+        "conditions": {"op:round": data["conditions"]["op:round"]},
+        "blocking": [f"Conditional capability 'op:round' on 'duckdb': {data['conditions']['op:round']}"],
+        "requires_destination": ["write permissions", "target existence and format",
+                                 "guarantees_table_format for delta"],
+    }
+    accepted = _run_cli(*args, "--accept", "op:round")
+    assert accepted.returncode == 0
+    assert "Verdict statique — OK" in accepted.stdout
+    assert "Nécessite une liaison ou une inspection de la destination" in accepted.stdout
+    pipeline.write_text('tables: [{name: orders, alias: ord}]\n'
+                        'select_final: [[amount, amount, ["expr:private_amount + 42"]]]\n')
+    denied = _run_cli(*args, "--json")
+    assert denied.returncode == 2
+    assert json.loads(denied.stdout)["authoring_ok"] is False
+    assert json.loads(denied.stdout)["capabilities"]["op:expr"]["kind"] == "refused"
+    assert "private_amount" not in denied.stdout + denied.stderr
+    assert "expr is not allowed in strict mode" in json.loads(denied.stdout)["blocking"][0]
+    pipeline.unlink()
+    assert _run_cli(*args).returncode == 1

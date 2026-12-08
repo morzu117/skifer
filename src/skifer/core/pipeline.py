@@ -1,11 +1,17 @@
 """Stateless orchestration shared by thin SQL connectors."""
 
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from skifer.core.authoring_policy import authoring_run_boundary
+from skifer.core.authoring_policy import AuthoringPolicyError, enforce_authoring
+from skifer.core.capability_matrix import Conditional, Status
 from skifer.core.connector import ExecutionResult
 from skifer.core.ir import ParsedSchema
 from skifer.core.sql_compiler import capability_report, compile_select
+from skifer.core.sql_compiler import SqlCompilationError
 
 
 class PublicationRefused(ValueError):
@@ -74,16 +80,9 @@ def execute(
     )
 
 
-@authoring_run_boundary
-def publish(
-    parsed: ParsedSchema,
-    connector: Any,
-    fqn: str,
-    mode: str,
-    *,
-    allow_raw_sql: bool | None = None,
+def _check_publication(
+    parsed: ParsedSchema, connector: Any, mode: str | None, *, require_mode: bool = False,
 ) -> None:
-    """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
     raw = parsed.raw
     observability_checks = declared_observability_checks(raw)
     if observability_checks:
@@ -120,12 +119,27 @@ def publish(
             f"{materialization.get('type')!r}."
         )
 
+    if require_mode and mode is None:
+        raise PublicationRefused("publication requires a write mode")
     if mode not in connector.capabilities.writes:
         raise PublicationRefused(
             f"Connector does not support write mode {mode!r}; supported modes: "
             f"{sorted(connector.capabilities.writes)}."
         )
 
+
+@authoring_run_boundary
+def publish(
+    parsed: ParsedSchema,
+    connector: Any,
+    fqn: str,
+    mode: str,
+    *,
+    allow_raw_sql: bool | None = None,
+) -> None:
+    """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
+    _check_publication(parsed, connector, mode)
+    sink = parsed.raw.get("sink")
     if sink is not None:
         try:
             guaranteed = connector.guarantees_table_format(fqn, mode, "delta")
@@ -142,4 +156,100 @@ def publish(
         fqn,
         compile(parsed, connector, allow_raw_sql=allow_raw_sql),
         mode,
+    )
+
+
+@dataclass(frozen=True)
+class PreflightReport:
+    authoring_ok: bool
+    capabilities: Mapping[str, Status]
+    blocking: tuple[str, ...]
+    requires_destination: tuple[str, ...]
+    sql: str | None
+
+    @property
+    def conditions(self) -> dict[str, str]:
+        return {key: status.reason for key, status in self.capabilities.items()
+                if isinstance(status, Conditional)}
+
+    @property
+    def ok(self) -> bool:
+        return not self.blocking
+
+    def to_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "authoring_ok": self.authoring_ok,
+            "capabilities": {key: {"kind": status.kind, "reason": status.reason}
+                             for key, status in self.capabilities.items()},
+            "conditions": self.conditions,
+            "blocking": list(self.blocking),
+            "requires_destination": list(self.requires_destination),
+            "sql": self.sql,
+        }
+
+
+@authoring_run_boundary
+def preflight(
+    parsed: ParsedSchema,
+    connector: Any,
+    *,
+    action: str,
+    mode: str | None = None,
+    accepted_conditions: Iterable[str] = (),
+    allow_raw_sql: bool = False,
+) -> PreflightReport:
+    """Assess one portable action without executing SQL or inspecting its destination."""
+    if action not in ("compile", "execute", "publish"):
+        raise ValueError(f"Unknown preflight action {action!r}.")
+
+    blocking = []
+    sql = None
+    authoring_ok = True
+    dialect = connector.capabilities.dialect
+    try:
+        # Keep the original policy diagnostic. The compiler translates it for v1 callers.
+        enforce_authoring(parsed, allow_raw_sql=allow_raw_sql)
+    except AuthoringPolicyError as exc:
+        authoring_ok = False
+        blocking.append(str(exc))
+    else:
+        try:
+            # Includes the structural guards, refused capabilities and dialect-specific render.
+            sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+        except SqlCompilationError as exc:
+            # Missing optional rendering dependencies are setup errors.
+            if isinstance(exc.__cause__, Exception) and isinstance(exc.__cause__.__cause__, ImportError):
+                raise ImportError(str(exc)) from exc
+            blocking.append(str(exc))
+
+    statuses = {}
+    try:
+        statuses = report(parsed, connector)
+    except SqlCompilationError as exc:
+        if str(exc) not in blocking:
+            blocking.append(str(exc))
+    conditions = {key for key, status in statuses.items() if isinstance(status, Conditional)}
+    accepted = set(accepted_conditions)
+    for key in sorted(conditions - accepted):
+        blocking.append(f"Conditional capability '{key}' on '{dialect}': {statuses[key].reason}")
+    for key in sorted(accepted - conditions):
+        blocking.append(f"Accepted capability '{key}' is not conditional for this pipeline on '{dialect}'.")
+
+    destination = []
+    if action == "publish":
+        try:
+            _check_publication(parsed, connector, mode, require_mode=True)
+        except PublicationRefused as exc:
+            blocking.append(str(exc))
+        destination.extend(("write permissions", "target existence and format"))
+        sink = parsed.raw.get("sink")
+        if isinstance(sink, dict) and sink.get("type") == "delta":
+            destination.append("guarantees_table_format for delta")
+    return PreflightReport(
+        authoring_ok=authoring_ok,
+        capabilities=MappingProxyType(statuses),
+        blocking=tuple(blocking),
+        requires_destination=tuple(destination),
+        sql=None if blocking else sql,
     )

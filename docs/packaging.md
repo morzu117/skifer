@@ -64,6 +64,37 @@ This is an optional connector capability outside the v1 protocols. To migrate YA
 used `sink: {type: delta}` merely to mean “a table”, remove the `sink` block; `publish()`
 will then write the connector's native table format and the supplied FQN remains sovereign.
 
+### Précontrôle
+
+Pour vérifier une action avant de l’exécuter, passez le pipeline et le dialecte à
+`skifer capabilities`. L’action par défaut est `compile`. Pour `publish`, indiquez
+le mode d’écriture. Par exemple, pour une projection qui arrondit un montant sur DuckDB,
+lancez une première fois la commande pour lire la raison associée à `op:round`.
+Si cette condition convient aux données traitées, acceptez-la pour cet appel.
+
+```bash
+skifer capabilities orders.yaml --target duckdb --action publish --mode append
+skifer capabilities orders.yaml --target duckdb --action publish --mode append --accept op:round --json
+```
+
+En Python, `preflight(parsed, connector, action="publish", mode="append",
+accepted_conditions=("op:round",))` utilise le dialecte, les noms de tables et
+les modes déclarés par le connecteur. Le verdict d’auteur (`authoring_ok`) et le statut
+de chaque capacité utilisée (`capabilities`) restent consultables même si la politique
+d’auteur bloque le rendu. Le rapport expose les conditions et leurs
+raisons dans `conditions`, les refus dans `blocking` et le SQL rendu dans `sql`
+quand `ok` vaut vrai. L’acceptation vaut pour un seul appel. La compilation v1
+continue de permettre les capacités conditionnelles.
+
+La CLI travaille hors connexion avec les noms du YAML et les modes du contrat v1.
+Le verdict statique vérifie la politique d’auteur, les capacités et le rendu SQL.
+Pour publier, il reste à vérifier sur la liaison réelle le mode pris en charge,
+les droits d’écriture, l’existence et le format de la cible. Une déclaration
+`sink: {type: delta}` exige en plus la garantie de format du connecteur pour cette
+écriture. Le champ `requires_destination` énumère les contrôles de destination.
+La commande sort avec le code `0` pour un verdict statique favorable, `2` pour
+un blocage et `1` pour une erreur technique.
+
 ### Publication transactions
 
 A connector chooses exactly one declaration, and documents it:

@@ -377,3 +377,33 @@ def test_value_keys_statuses(target):
     assert capability(target, "literal:like_backslash") == Refused(
         "'\\' is a LIKE escape on Spark and a literal character on the target"
     )
+
+
+def test_preflight_round_acceptance_is_local_to_one_call():
+    from unittest.mock import Mock
+
+    from skifer.core.connector import ConnectorCapabilities
+    from skifer.core.pipeline import preflight
+
+    connector = Mock()
+    connector.capabilities = ConnectorCapabilities("duckdb", ())
+    connector.resolve_fqn.side_effect = str
+    parsed = parse_to_ir(parse_schema("""
+tables: [{name: orders, alias: ord}]
+select_final: [[amount, amount, ["round:2"]]]
+"""))
+    before = {target: {key: (s.kind, s.reason) for key, s in row.items()}
+              for target, row in MATRIX.items()}
+    reason = before["duckdb"]["op:round"][1]
+    expected = (f"Conditional capability 'op:round' on 'duckdb': {reason}",)
+    first = preflight(parsed, connector, action="compile")
+    assert first.blocking == expected
+    assert first.sql is None
+    accepted = preflight(parsed, connector, action="compile", accepted_conditions=("op:round",))
+    assert accepted.ok and accepted.sql == compile_select(parsed, dialect="duckdb")
+    assert accepted.conditions == {"op:round": reason}
+    assert {target: {key: (s.kind, s.reason) for key, s in row.items()}
+            for target, row in MATRIX.items()} == before
+    assert preflight(parsed, connector, action="compile").blocking == expected
+    for call in connector.mock_calls:
+        assert call[0] == "resolve_fqn"
