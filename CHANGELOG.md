@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Plan 49.4 (part A) — semantic queries, certification checks and agent evidence use the same connector-resolved table identities. Historical short-key registry entries require a matching recorded target when a catalog qualifies the table.
+- Plan 49.4 (part A, re-dev 1) — the connector resolves explicit dependencies, including candidate sources, before certification lookup and rejects malformed `resolve_fqn` results. The direct constructor retains its short-name fallback for stores without promotion history pending the R2 compatibility decision.
 - **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
   write for the requested mode and destination; remove `sink` to publish a native table.
 - **Plan 49.1 re-dev 1** — legacy revalidation records nothing unless the

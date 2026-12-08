@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import copy
 from dataclasses import is_dataclass, replace
+from functools import partial
 import logging
 import os
 from pathlib import Path
@@ -61,6 +62,16 @@ from .evidence import (
 logger = logging.getLogger(__name__)
 
 
+def _resolve_literal_fqn(resolve_fqn, name: str) -> str:
+    value = resolve_fqn(name)
+    parts = value.split(".") if isinstance(value, str) else []
+    if (len(parts) not in (2, 3) or not all(part.strip() for part in parts)
+            or any(char in value for char in """'`"[]""")):
+        raise ValueError(f"resolve_fqn must return a literal, unquoted schema.table "
+                         f"or catalog.schema.table, received {value!r}")
+    return value
+
+
 class SemanticEngine:
     """
     Interface entre les modèles sémantiques YAML et l'exécution Spark.
@@ -102,6 +113,8 @@ class SemanticEngine:
         """
         self._injected_backend = _backend is not None
         self._resolve_fqn = getattr(_backend, "resolve_fqn", None)
+        if self._resolve_fqn is not None:
+            self._resolve_fqn = partial(_resolve_literal_fqn, self._resolve_fqn)
         self.core = core_engine
         if dialect not in TARGETS:
             raise ValueError(f"Unsupported semantic SQL dialect: {dialect!r}.")
@@ -626,6 +639,8 @@ class SemanticEngine:
                         if mode == "off"
                         else self._plan_dependencies(resolved, model)
                     ),
+                    # Sources compiled from bound models already carry connector identities.
+                    deps_are_resolved=isinstance(model, BoundModel),
                     count_warning=False,
                     override=override,
                 )
@@ -1011,6 +1026,7 @@ class SemanticEngine:
         *,
         mode: str | None = None,
         deps: tuple[SemanticDependency, ...] | None = None,
+        deps_are_resolved: bool = False,
         count_warning: bool = True,
         override: CertificationOverride | None = None,
     ) -> tuple[
@@ -1033,7 +1049,9 @@ class SemanticEngine:
         context = consumer_context or self._default_consumer_context()
         if deps is None:
             model = self._bind_model(model)
-        deps = resolve_dependencies(model) if deps is None else deps
+            deps = resolve_dependencies(model)
+        elif not deps_are_resolved and getattr(self, "_resolve_fqn", None) is not None:
+            deps = tuple(replace(dep, dataset=self._resolve_fqn(dep.dataset)) for dep in deps)
         certifications = (
             (None,)
             if not deps

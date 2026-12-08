@@ -1172,3 +1172,53 @@ def test_connector_refuses_uncertified_join_before_execution():
     assert names["gold.customers"] in denied.value.datasets
     assert backend.resolutions == list(names)
     assert backend.sql == []
+
+
+def test_explicit_and_candidate_dependencies_use_the_connector_catalog():
+    from skifer.candidates.validator import CandidateValidator, ValidationThresholds
+    from skifer.semantic.dependencies import SemanticDependency
+    from tests.test_semantic_certification_gate import MappingStore
+
+    short = "gold.orders"
+    physical = "cat_a.gold.orders"
+    certified = Certification(physical, "dashboard", "CERTIFIED", "1", "hash", UTC_NOW)
+    store = MappingStore({physical: certified, short: certified})
+    backend = DomainConnector({short: "cat_b.gold.orders"})
+    runtime = _domain_runtime(backend, catalog="cat_b", config=_ENFORCE, certification_store=store)
+    with pytest.raises(SemanticAccessDenied) as denied:
+        runtime.enforce_certification_gate("orders", {}, None, deps=(SemanticDependency(short),))
+    assert denied.value.datasets == ("cat_b.gold.orders",)
+
+    validator = CandidateValidator(None, runtime, None, thresholds=ValidationThresholds(),
+                                   clock=lambda: UTC_NOW)
+    candidate = SimpleNamespace(metric_name="revenue", tables_used=(short,))
+    assert validator._certification_reason(candidate)["verdict"] == "fail"
+    assert backend.resolutions == [short, short]
+    assert store.calls == [("cat_b.gold.orders", "dashboard")] * 2
+    assert backend.sql == []
+
+
+def test_direct_constructor_short_name_fallback_is_pending_decision():
+    """Pin the direct constructor fallback pending the Plan 49.4 R2 escalation."""
+    from tests.test_semantic_certification_gate import FakeCore, MappingStore
+
+    short = "gold.orders"
+    store = MappingStore({short: Certification(short, "dashboard", "CERTIFIED", "1", "hash", UTC_NOW)})
+    core = FakeCore({"semantic_certification_policy": "enforce"})
+    core.db = "cat_b"
+    models = Path(__file__).resolve().parents[1] / "examples/14_domain_graph/semantic_models"
+    runtime = SemanticEngine(core, str(models), certification_store=store)
+    runtime.query(SemanticQuery("orders", metrics=["revenue"]))
+    assert store.calls == [("cat_b.gold.orders", "dashboard"), (short, "dashboard")] * 2
+    assert "FROM `cat_b`.`gold`.`orders`" in core.backend.sql[0]
+
+
+@pytest.mark.parametrize("name", [None, "orders", "a.b.c.d", "gold.", ".gold.orders",
+                                  "cat..orders", '"gold".orders', "`cat`.`gold`.`orders`"])
+def test_invalid_connector_fqn_is_refused_before_execution(name):
+    backend = DomainConnector({"gold.orders": name})
+    runtime = _domain_runtime(backend)
+    with pytest.raises(ValueError, match="resolve_fqn") as error:
+        runtime.query(SemanticQuery("orders", metrics=["revenue"]))
+    assert repr(name) in str(error.value)
+    assert backend.sql == []
