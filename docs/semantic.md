@@ -97,7 +97,19 @@ paths, and ambiguous period/date bounds.
 
 #### `create_view(semantic_query)`
 
+Publishes a persistent SQL view after certification. The connector receives the unquoted name
+(`catalog.schema.view` or `schema.view`) and the SELECT through `create_or_replace_view()`.
+It quotes the name and executes the DDL. A legacy Databricks backend uses `CREATE OR REPLACE VIEW`.
+
+Metric views use `publish_metric_views()`, a Unity Catalog service. Outside the Databricks dialect,
+publication raises `PublicationRefused` before any SQL, even with `dry_run=True`.
+See [Genie on metric views](genie_metric_views.md).
+
+**Session-local Spark view** — `semantic.query(q).createOrReplaceTempView("my_view")`
+
 Executes the query and registers the result as a Spark temp view.
+
+**Persistent semantic view**
 
 ```python
 q.mode = "query"

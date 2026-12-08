@@ -842,6 +842,13 @@ class SemanticEngine:
                 "semantic_query.view_name)."
             )
 
+        backend = self.core._get_backend()
+        publish_view = getattr(backend, "create_or_replace_view", None)
+        if not callable(publish_view) and self.dialect != "databricks":
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused("Semantic view publication requires create_or_replace_view")
+
         model = self._get_model(semantic_query.model_name)
         model = self._bind_model(model)
         mode, context, deps, _certifications = self.enforce_certification_gate(
@@ -873,22 +880,22 @@ class SemanticEngine:
         )
 
         target_schema = self._resolve_view_schema()
-        view_fqn = f"`{self.core.db}`.`{target_schema}`.`{name}`"
-
-        ddl = f"CREATE OR REPLACE VIEW {view_fqn} AS\n{resolved.full_sql}"
+        select_sql = resolved.full_sql
         if mode != "off":
             definition_comment = self._semantic_definition_comment(
                 semantic_query.model_name,
                 mode,
                 certifications,
             )
-            ddl = (
-                f"CREATE OR REPLACE VIEW {view_fqn} AS\n"
-                f"{definition_comment}\n"
-                f"{resolved.full_sql}"
-            )
+            select_sql = f"{definition_comment}\n{select_sql}"
+
+        parts = (target_schema, name) if catalog_fqn is None else (catalog_fqn, target_schema, name)
+        view_fqn = ".".join(parts) if callable(publish_view) else ".".join(f"`{part}`" for part in parts)
         print(f"🏗️  [SemanticEngine] Création de la vue : {view_fqn}")
-        self.core._get_backend().execute_sql(ddl)
+        if callable(publish_view):
+            publish_view(view_fqn, select_sql)
+        else:
+            backend.execute_sql(f"CREATE OR REPLACE VIEW {view_fqn} AS\n{select_sql}")
         print(f"✅ [SemanticEngine] Vue créée : {view_fqn}")
         return view_fqn
 
@@ -912,6 +919,13 @@ class SemanticEngine:
 
         `dry_run=True` n'exécute aucun DDL : le rapport porte ce qui aurait été exécuté.
         """
+        if self.dialect != "databricks":
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused(
+                f"Metric views are a Unity Catalog service unavailable for dialect '{self.dialect}'"
+            )
+
         from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
 
         keys = model_keys if model_keys is not None else [m["key"] for m in self.list_models()]

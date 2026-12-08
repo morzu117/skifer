@@ -1222,3 +1222,61 @@ def test_invalid_connector_fqn_is_refused_before_execution(name):
         runtime.query(SemanticQuery("orders", metrics=["revenue"]))
     assert repr(name) in str(error.value)
     assert backend.sql == []
+
+
+@pytest.mark.parametrize("catalog,expected", [
+    (None, "semantic_views.daily"),
+    ("memory", "memory.semantic_views.daily"),
+])
+def test_v1_only_connector_creates_readable_view(catalog, expected, monkeypatch):
+    from unittest.mock import Mock
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    with duckdb.connect() as db:
+        db.execute("CREATE SCHEMA gold")
+        db.execute("CREATE TABLE gold.orders AS SELECT * FROM (VALUES (3), (4)) AS t(amount)")
+        db.execute("CREATE SCHEMA semantic_views")
+        backend = DuckDBConnector(connection=db)
+        monkeypatch.setattr(backend, "capabilities", ConnectorCapabilities("duckdb", frozenset()))
+        publish = Mock(wraps=backend.create_or_replace_view)
+        monkeypatch.setattr(backend, "create_or_replace_view", publish)
+        config = {"environments": {"dev": {"semantic_certification_policy": "warn"}}}
+        engine = _domain_runtime(backend, catalog=catalog, config=config)
+
+        name = engine.create_view(SemanticQuery("orders", metrics=["revenue"]), "daily")
+
+        assert name == expected
+        publish.assert_called_once()
+        fqn, select = publish.call_args.args
+        assert fqn == name
+        assert select.startswith("-- skifer semantic definition: ")
+        result = backend.execute_sql_with_metadata(f"SELECT revenue FROM {name}")
+        assert backend.fetch_rows(result.dataframe, 1) == [{"revenue": 7}]
+
+
+def test_legacy_non_databricks_view_refused_before_certification():
+    from skifer.core.pipeline import PublicationRefused
+    from tests.test_semantic_certification_gate import MappingStore
+
+    backend = FakeBackend()
+    store = MappingStore({})
+    engine = _domain_runtime(backend, dialect="duckdb", config=_ENFORCE, certification_store=store)
+    with pytest.raises(PublicationRefused) as exc:
+        engine.create_view(SemanticQuery("orders", metrics=["revenue"]), "daily")
+    assert str(exc.value) == "Semantic view publication requires create_or_replace_view"
+    assert backend.sql == []
+    assert store.calls == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_metric_views_refused_before_schema_creation(dry_run):
+    from skifer.core.pipeline import PublicationRefused
+    from tests.test_semantic_certification_gate import MappingStore
+
+    backend = DomainConnector({"gold.orders": "gold.orders"})
+    store = MappingStore({})
+    engine = _domain_runtime(backend, config=_ENFORCE, certification_store=store)
+    with pytest.raises(PublicationRefused, match="Unity Catalog.*duckdb"):
+        engine.publish_metric_views(["orders"], dry_run=dry_run)
+    assert backend.sql == []
+    assert store.calls == []
