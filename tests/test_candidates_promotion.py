@@ -450,3 +450,26 @@ def test_apply_measured_report_refuses_missing_capabilities(store, knowledge, di
     assert store.get_candidate(candidate.candidate_id) == candidate
     assert store.list_events(metric_id=candidate.candidate_id) == store.list_runs(candidate.candidate_id) == []
     assert knowledge.list_nodes() == knowledge.list_edges() == []
+
+
+def test_level1_tags_alone_require_databricks(store, monkeypatch):
+    from skifer.core.connector import ConnectorCapabilities
+    from skifer.core.pipeline import PublicationRefused
+    from skifer.core.spark_connector import SparkConnector
+    from skifer.services.binding import Binding
+
+    monkeypatch.setattr(promotion, "LEVEL1_PUBLISHES_METRIC_VIEW", False)
+    backend = RecordingBackend()
+    connector = SparkConnector(backend, catalog="main")
+    connector.capabilities = ConnectorCapabilities("duckdb", set())
+    binding = Binding(connector, object(), unity_catalog_services={"tags"})
+    candidate = joined_candidate(stability_score=0.25)
+    store.upsert_candidate(candidate)
+
+    with pytest.raises(PublicationRefused, match="databricks dialect for Unity Catalog tags/metric views"):
+        promotion.apply_report(_Report(candidate.candidate_id, "validated"), store=store,
+                               backend=backend, catalog="main", schema="semantic",
+                               clock=lambda: NOW, binding=binding)
+    assert backend.executed == []
+    assert store.get_candidate(candidate.candidate_id) == candidate
+    assert store.list_events(metric_id=candidate.candidate_id) == store.list_runs(candidate.candidate_id) == []

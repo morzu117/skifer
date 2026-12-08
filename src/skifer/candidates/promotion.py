@@ -299,8 +299,8 @@ def require_level1(binding, catalog, backend):
             required.add("metric views")
         services = binding.unity_catalog_services if binding is not None else frozenset()
         missing.extend(sorted(required - services))
-        if "metric views" in required and dialect != "databricks":
-            missing.append("databricks dialect for metric views")
+        if dialect != "databricks":
+            missing.append("databricks dialect for Unity Catalog tags/metric views")
     if missing:
         from skifer.core.pipeline import PublicationRefused
 

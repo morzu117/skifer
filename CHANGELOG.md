@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 49.8 (part B) — Level 1 promotion requires the Databricks dialect for Unity Catalog tags even when metric view publication is disabled.
+
 - Plan 49.8 (part B) — Level 1 checks ordinary view and requested Unity Catalog services before measuring stability or publishing. A missing capability leaves the candidate, catalog and index intact. Historical `knowledge sync --config` resolves local artifacts against the specified project.
 
 - Plan 49.7 (part B, re-dev 1) — Pipeline writes reserve startup filenames across case variants and file aliases. Closing or expiring a session immediately revokes the binding while an active job drains. Session-backed quarantine and incident reads materialize before releasing the binding.

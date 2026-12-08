@@ -107,6 +107,11 @@ A provider factory declares ordinary view support through its connector's
 binding supplies these services. Level 1 reads its lineage evidence from the knowledge index.
 A separate `knowledge sync --schema` requests live UC lineage and requires that service and runtime.
 
+Level 1 uses the Unity Catalog services declared by the operator-selected binding. The
+non-local Databricks Spark runtime declares these services. A connector supplies only
+the services its factory declares. Level 1 does not probe for services, and a request
+cannot declare them. Tags require the Databricks dialect even when metric views are disabled.
+
 Both `validate` and `approve` refuse the entire promotion if a required capability is missing.
 The diagnostic names the missing capability. No DDL, stability run, score update, decision event
 or index update is written for that refusal. The CLI returns `1`. The existing batch priority
