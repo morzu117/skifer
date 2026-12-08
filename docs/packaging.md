@@ -15,7 +15,7 @@ remains `skifer` in every case.
 | Local PySpark and Delta | `pip install 'skifer-engine[spark]'` | The pipeline engine plus PySpark and Delta |
 | Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
 | Databricks SQL warehouse driver | `pip install skifer-databricks` | SQL DB-API driver and language core with dialects |
-| Databricks SQL warehouse connector | `pip install skifer-databricks` | `skifer.databricks.warehouse.DatabricksWarehouseConnector` on a borrowed DB-API connection. Live qualification pending (Plan 49.6 B). |
+| Databricks SQL warehouse connector | `pip install skifer-databricks` | `skifer.databricks.warehouse.DatabricksWarehouseConnector` on a borrowed DB-API connection. Live evidence for reads, catalog inspection and ordinary views is recorded below. |
 | ↳ Warehouse connector result cursor | | For statements returning rows, the caller owns the live cursor and releases its server handle with `connector.fetch_rows(result.dataframe, limit)` or `result.dataframe.close()`. |
 | Databricks workspace helpers | `pip install 'skifer-databricks[services]'` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | Workspace services, MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
@@ -40,12 +40,13 @@ The caller supplies the open connection, catalog and schema and owns the connect
 The connector reads the driver's `Cursor.query_id` after execution. An unavailable ID yields
 `None`. Consume a query cursor with `fetch_rows(cursor, limit)` or close it directly.
 
-| Capability | Warehouse status after offline tests |
+| Capability | SQL warehouse qualification (Plan 49.6 C) |
 |---|---|
-| SQL execution, bounded rows and Unity Catalog inspection | Implemented, unqualified on a real warehouse |
-| Ordinary view creation or replacement | DDL implemented, publication atomicity and caller transaction behavior unqualified |
-| Table append and overwrite | Both unqualified and refused before execution |
-| Table format | Unqualified for every mode and format (`guarantees_table_format` returns `False`) |
+| SQL execution, bounded rows and Unity Catalog inspection | Executed on the warehouse, including server-issued statement IDs and the Board semantic query |
+| Ordinary view creation or replacement | Qualified outside caller transactions. A failed replacement preserves the existing rows and schema. The warehouse refuses view DDL inside a transaction. |
+| Table append | Refused by the connector. Native INSERT preserved the target after a runtime error. The conformance transaction marker failed on a default Delta table. |
+| Table overwrite | Refused by the connector. Native replacement preserved the target after a runtime error. Replacement DDL was refused inside the caller transaction, and the conformance transaction marker failed. |
+| Table format | Delta observed after native append and overwrite. Neither connector mode qualifies for a format guarantee (`guarantees_table_format` returns `False`). |
 
 Bounded reads preserve values delivered by the DB-API driver. The conversion depends on
 the Python value returned by the driver, including its configured handling of complex types.

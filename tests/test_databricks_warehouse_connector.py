@@ -13,6 +13,9 @@ from skifer.core.connector import (
     WRITE_MODES, CatalogContract, ColumnInfo, ExecutionContract, PublicationContract, RowsContract,
 )
 from skifer.databricks.warehouse import DatabricksWarehouseConnector
+from skifer.testing.connector_conformance import ConnectorConformance
+
+pytest_plugins = ("tests.warehouse_live",)
 
 
 class Cursor:
@@ -242,3 +245,147 @@ def _semantic_roundtrip():
 def test_warehouse_semantic_query_and_view_without_engine():
     subprocess.run([sys.executable, "-c", "import runpy, sys\n"
                     "runpy.run_path(sys.argv[1])['_semantic_roundtrip']()", __file__], check=True)
+
+
+def _candidate_sql(mode, target, select):
+    prefix = {"view": "CREATE OR REPLACE VIEW", "overwrite": "CREATE OR REPLACE TABLE",
+              "append": "INSERT INTO"}[mode]
+    clause = {"view": "AS", "overwrite": "USING DELTA AS", "append": "BY NAME"}[mode]
+    return f"{prefix} {target} {clause} {select}"
+
+
+@pytest.mark.live("databricks_warehouse")
+@pytest.mark.parametrize("mode", ["view", "append", "overwrite"])
+@pytest.mark.parametrize("measurement", ["statement_id", "preservation", "transaction"])
+def test_warehouse_publication_measurement(warehouse_session, mode, measurement):
+    from databricks.sql.exc import ServerOperationError
+
+    session = warehouse_session
+    target = session.name(f"{mode}_{measurement}")
+    initial_mode = "view" if mode == "view" else "overwrite"
+    session.execute(_candidate_sql(initial_mode, target, "SELECT 1 AS id"))
+
+    def snapshot():
+        statement_id, rows = session.execute(f"SELECT * FROM {target} ORDER BY id")
+        assert statement_id
+        return rows, session.connector.columns(target)
+
+    before = snapshot()
+    statement = _candidate_sql(mode, target, "SELECT 2 AS id")
+    if measurement == "statement_id":
+        statement_id, _ = session.execute(statement)
+        assert statement_id
+        assert [row[0] for row in snapshot()[0]] == ([1, 2] if mode == "append" else [2])
+        print(f"{mode} statement_id={statement_id}")
+        if mode != "view":
+            _, detail = session.execute(f"DESCRIBE DETAIL {target}")
+            assert detail[0].format == "delta"
+            print(f"{mode} format=delta")
+    elif measurement == "preservation":
+        # Views analyze their definition at DDL time. Table writes evaluate the rows.
+        invalid = ("SELECT missing_column AS id" if mode == "view" else
+                   "SELECT CAST(raise_error('qualification') AS INT) AS id FROM range(2)")
+        with pytest.raises(ServerOperationError) as error:
+            session.execute(_candidate_sql(mode, target, invalid))
+        assert ("UNRESOLVED_COLUMN" if mode == "view" else "qualification") in str(error.value)
+        assert snapshot() == before
+        print(f"{mode} rows_and_schema_preserved=True")
+    else:
+        with pytest.raises(ServerOperationError, match="PARSE_SYNTAX_ERROR"):
+            session.execute("BEGIN")
+        begin_id, _ = session.execute("BEGIN TRANSACTION")
+        verdict = ("TRANSACTION_NOT_SUPPORTED.WRITE_NON_CATALOG_MANAGED_TABLE"
+                   if mode == "append" else "TRANSACTION_NOT_SUPPORTED.COMMAND")
+        try:
+            if mode != "view":
+                with pytest.raises(ValueError, match="is not qualified"):
+                    session.connector.write_table(target, "SELECT 2 AS id", mode)
+            with pytest.raises(ServerOperationError) as error:
+                if mode == "view":
+                    session.connector.create_or_replace_view(target, "SELECT 2 AS id")
+                else:
+                    session.execute(statement)
+            assert f"[{verdict}]" in str(error.value)
+        finally:
+            rollback_id, _ = session.execute("ROLLBACK")
+        assert snapshot() == before
+        print(f"{mode} BEGIN=syntax_error BEGIN_TRANSACTION={begin_id} "
+              f"write={verdict} ROLLBACK={rollback_id} target_restored=True")
+
+
+@pytest.mark.live("databricks_warehouse")
+def test_warehouse_semantic_query_and_view_live(warehouse_session, monkeypatch, tmp_path):
+    from skifer.semantic.access_policy import ConsumerContext
+    from skifer.semantic.semantic import SemanticEngine
+    from skifer.semantic.resolver import SemanticQuery
+    from tests import test_board_semantic_contract as board
+
+    session = warehouse_session
+    target = session.name("board")
+    session.execute(
+        f"CREATE TABLE {target} AS SELECT * FROM VALUES "
+        "('A','North',12,true),('A','South',5,false),"
+        "('B','North',100,true),('B','South',7,false) AS orders(tenant,region,amount,active)"
+    )
+    monkeypatch.setitem(board.MODEL, "table", target)
+    engine = SemanticEngine.from_backend(session.connector, models_dir=board._models_dir(tmp_path))
+    query = SemanticQuery("orders", metrics=["revenue"], group_by=["region"])
+    for tenant, totals in [("A", [12, 5]), ("B", [100, 7])]:
+        consumer = ConsumerContext(tenant, "dashboard", attributes={"tenant": tenant})
+        result = engine.query_with_evidence(query, consumer_context=consumer)
+        assert result.evidence.statement_id
+        rows = session.connector.fetch_rows(result.dataframe, 3)
+        assert sorted((r["region"], r["revenue"]) for r in rows) == list(zip(["North", "South"], totals))
+
+    # Publish an ordinary view that retains the policy column for downstream consumers.
+    view = session.name("board_view")
+    session.connector.create_or_replace_view(view, f"SELECT tenant, region, amount FROM {target}")
+    result = session.connector.execute_sql_with_metadata(f"SELECT * FROM {view} ORDER BY tenant, region")
+    assert result.statement_id
+    assert [(r["tenant"], r["region"], r["amount"]) for r in session.connector.fetch_rows(
+        result.dataframe, 5
+    )] == [("A", "North", 12), ("A", "South", 5), ("B", "North", 100), ("B", "South", 7)]
+
+
+@pytest.mark.live("databricks_warehouse")
+class TestWarehouseConformance(ConnectorConformance):
+    supports_caller_transactions = True
+    joins_caller_transaction = False
+    caller_begin_sql = "BEGIN TRANSACTION"
+    caller_rollback_sql = "ROLLBACK"
+
+    @pytest.fixture(autouse=True)
+    def borrowed_connection(self, warehouse_session, request):
+        self.session = warehouse_session
+        writes = self.session.connector.capabilities.writes
+        inapplicable = {
+            "test_write_table_overwrites_with_an_empty_result": "overwrite",
+            "test_failed_overwrite_preserves_existing_table": "overwrite",
+            "test_append_refuses_an_absent_table": "append",
+            "test_append_refuses_a_view": "append",
+            "test_append_refuses_additional_columns": "append",
+            "test_append_refuses_missing_columns": "append",
+            "test_append_type_check_matches_declaration": "append",
+        }
+        mode = inapplicable.get(request.node.name)
+        if mode and mode not in writes:
+            pytest.skip(f"Requires qualified {mode}")
+        self.server_statement_id = None
+        yield
+        assert self.server_statement_id, "The conformance case did not use the warehouse"
+
+    def _relation_name(self, role):
+        return self.session.prefix + role
+
+    def make_connector(self):
+        # Even the inherited protocol and name-only cases must reach the service.
+        base = self.session.connector
+        connector = DatabricksWarehouseConnector(base.connection, catalog=base.catalog, schema=base.schema)
+        result = connector.execute_sql_with_metadata("SELECT 1 AS connected")
+        self.server_statement_id = result.statement_id
+        assert self.server_statement_id
+        assert connector.fetch_rows(result.dataframe, 1) == [{"connected": 1}]
+        return connector
+
+    def seed_table(self, connector, name, select_sql):
+        self.session.execute(f"CREATE OR REPLACE TABLE {connector.resolve_fqn(name)} AS {select_sql}")
