@@ -56,6 +56,7 @@ def run_three_way(spark, duck, yaml_text) -> Outcome:
         assert sorted(actual) == list(columns), (
             f"{route} columns differ from Spark DataFrame: {actual!r} != {columns!r}\n{sqls}"
         )
+    _assert_declared_schema(yaml_text, dataframe, spark_sql, duck_result.description)
     return Outcome(
         columns,
         _rows(dataframe.collect(), dataframe.columns, columns),
@@ -83,3 +84,53 @@ def assert_three_way(spark, duck, yaml_text):
             f"Spark SQL:\n{outcome.sql_spark}\nDuckDB SQL:\n{outcome.sql_duckdb}"
         )
     return outcome
+
+
+# Spark DataFrame, Spark SQL, DuckDB (native schema names in route order).
+_PROMISED_TYPES = {
+    "cast:string": ("string", "string", "VARCHAR"),
+    "cast:double": ("double", "double", "DOUBLE"),
+    "count": ("bigint", "bigint", "BIGINT"),
+    "count_distinct": ("bigint", "bigint", "BIGINT"),
+    # See test_integer_sum_type_diverges in test_divergences.py.
+    "integer_sum": ("bigint", "bigint", "HUGEINT"),
+}
+
+
+def _assert_declared_schema(yaml_text, dataframe, spark_sql, duck_description):
+    import yaml
+    from tests.parity.dataset import TABLES
+
+    declaration = yaml.safe_load(yaml_text)
+    expected_types = {}
+    if "select_final" in declaration:
+        projection = declaration["select_final"]
+        columns = [target for _, target, *_ in projection]
+        for _, target, *operations in projection:
+            if operations and operations[0] and isinstance(operations[0][-1], str):
+                final_op = operations[0][-1]
+                if final_op.startswith("cast:"):
+                    expected_types[target] = _PROMISED_TYPES[final_op]
+    elif "aggregate" in declaration:
+        aggregate = declaration["aggregate"]
+        columns = list(aggregate["group_by"])
+        integer_inputs = {
+            name for table in declaration["tables"]
+            for name, _, sql_type in TABLES[table["name"]][0] if sql_type == "INTEGER"
+        }
+        for source, target, function in aggregate["measures"]:
+            columns.append(target)
+            if function in ("count", "count_distinct"):
+                expected_types[target] = _PROMISED_TYPES[function]
+            elif function == "sum" and source in integer_inputs:
+                expected_types[target] = _PROMISED_TYPES["integer_sum"]
+    else:
+        return
+
+    routes = (dataframe.dtypes, spark_sql.dtypes,
+              [(name, str(dtype)) for name, dtype, *_ in duck_description])
+    for index, (route, fields) in enumerate(zip(("Spark DataFrame", "Spark SQL", "DuckDB"), routes)):
+        assert [name for name, _ in fields] == columns, route
+        types = dict(fields)
+        for column, expected in expected_types.items():
+            assert types[column] == expected[index], (route, column)

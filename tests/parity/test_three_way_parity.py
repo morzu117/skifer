@@ -196,6 +196,20 @@ for _join_type in ("inner", "left", "right", "full", "cross", "left_semi", "left
     CASES.append(ParityCase(f"join_{_join_type}", yaml.safe_dump(_schema)))
 
 
+DUPLICATE_NULLS = ParityCase("duplicate_nulls", _yaml(
+    table={"name": "orders", "alias": "ord", "filter": ["country:is_null"]},
+    select_final=[["country", "country"]],
+))
+INTEGER_SUM = ParityCase("integer_sum", _yaml(aggregate={
+    "group_by": ["country"], "measures": [["order_id", "total_ids", "sum"]],
+}))
+
+
+def test_duplicate_nulls_three_way(parity_spark, duck):
+    outcome = assert_three_way(parity_spark, duck, DUPLICATE_NULLS.yaml)
+    assert outcome.rows_dataframe == [(None,)] * 6
+
+
 REFUSED_CASES = [
     ("filter:sql", _yaml(table={"name": "orders", "alias": "ord", "filter": ["amount:sql:amount > 0"]},
                          select_final=[["order_id", "order_id"]])),
@@ -215,6 +229,7 @@ def test_three_way_parity(parity_spark, duck, case):
 
 @pytest.mark.parametrize(
     "column,operator,compact_value,entry_value",
+    FILTER_FORM_CASES :=
     [
         ("text_value", "less_than", "10", 10),
         ("numeric_value", "less_than", "10", 10),
@@ -224,11 +239,20 @@ def test_three_way_parity(parity_spark, duck, case):
 def test_filter_forms_agree_across_dialects(
     parity_spark, duck, column, operator, compact_value, entry_value
 ):
+    forms = filter_forms(column, operator, compact_value, entry_value)
+    _assert_filter_forms(parity_spark, duck, column, forms)
+
+
+def filter_forms(column, operator, compact_value, entry_value):
     forms = [
         [f"{column}:{operator}:{compact_value}"],
         [{"column": column, "operator": operator, "value": entry_value}],
         {column: {operator: entry_value}},
     ]
+    return forms
+
+
+def _assert_filter_forms(parity_spark, duck, column, forms):
     outcomes = [
         assert_three_way(
             parity_spark,

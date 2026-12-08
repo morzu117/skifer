@@ -187,3 +187,14 @@ Download `wheel-manifest` from the CI job or read the local JSON file.
 and `wheels_sha256` the exact four archives. `versions` records Python, DuckDB
 and sqlglot separately for each environment. Without `--manifest`, the script
 prints the location of `manifest.json` under `--keep DIR` or a temporary directory.
+
+### Qualification sur une surface réelle
+
+Marquer chaque test qui exerce le service réel avec `@pytest.mark.live("warehouse")`
+pour Databricks SQL warehouse (49.6), `@pytest.mark.live("snowflake")` ou
+`@pytest.mark.live("fabric")`. Dans le job de qualification, lancer par exemple
+`SKIFER_LIVE_QUALIFICATION=warehouse python -m pytest tests/ -m live`.
+Au moins un test marqué pour cette surface doit réussir. Si la sélection est
+vide, si tous ses tests sont sautés ou si seule une autre surface réussit, la
+session échoue avec `Live qualification did not execute: warehouse`. En dehors
+de ces jobs, laisser la variable absente pour conserver le comportement de pytest.
