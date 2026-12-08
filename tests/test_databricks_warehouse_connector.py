@@ -349,10 +349,11 @@ def test_warehouse_semantic_query_and_view_live(warehouse_session, monkeypatch, 
 
 @pytest.mark.live("databricks_warehouse")
 class TestWarehouseConformance(ConnectorConformance):
-    supports_caller_transactions = True
+    # BEGIN TRANSACTION succeeds, but DDL fails with TRANSACTION_NOT_SUPPORTED.COMMAND
+    # and INSERT on default Delta tables with TRANSACTION_NOT_SUPPORTED.WRITE_NON_CATALOG_MANAGED_TABLE.
+    # Participation on catalogManaged tables remains unmeasured.
+    supports_caller_transactions = False
     joins_caller_transaction = False
-    caller_begin_sql = "BEGIN TRANSACTION"
-    caller_rollback_sql = "ROLLBACK"
 
     @pytest.fixture(autouse=True)
     def borrowed_connection(self, warehouse_session, request):

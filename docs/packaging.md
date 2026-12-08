@@ -44,8 +44,9 @@ The connector reads the driver's `Cursor.query_id` after execution. An unavailab
 |---|---|
 | SQL execution, bounded rows and Unity Catalog inspection | Executed on the warehouse, including server-issued statement IDs and the Board semantic query |
 | Ordinary view creation or replacement | Qualified outside caller transactions. A failed replacement preserves the existing rows and schema. The warehouse refuses view DDL inside a transaction. |
-| Table append | Refused by the connector. Native INSERT preserved the target after a runtime error. The conformance transaction marker failed on a default Delta table. |
-| Table overwrite | Refused by the connector. Native replacement preserved the target after a runtime error. Replacement DDL was refused inside the caller transaction, and the conformance transaction marker failed. |
+| Table append | Refused by the connector. Native INSERT preserved the target after a runtime error. The warehouse refused INSERT inside a caller transaction on a default Delta table. |
+| Table overwrite | Refused by the connector. Native replacement preserved the target after a runtime error. The warehouse refused replacement DDL inside a caller transaction. |
+| Caller transactions for writes | Unsupported on the qualified surface (`supports_caller_transactions = False`). Participation on `catalogManaged` tables remains unmeasured. |
 | Table format | Delta observed after native append and overwrite. Neither connector mode qualifies for a format guarantee (`guarantees_table_format` returns `False`). |
 
 Bounded reads preserve values delivered by the DB-API driver. The conversion depends on
