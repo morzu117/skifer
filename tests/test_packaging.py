@@ -538,6 +538,7 @@ def test_databricks_serving_includes_every_services_requirement_verbatim():
     assert set(extras["services"]) <= set(extras["serving"])
 
 
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
 def test_databricks_platform_wheel_owns_the_three_platform_carriers():
     owners, _ = _check_wheels_module().ownership()
     assert owners["skifer/analyzer/history.py"] == ["skifer-databricks"]
@@ -545,6 +546,7 @@ def test_databricks_platform_wheel_owns_the_three_platform_carriers():
     assert owners["skifer/semantic/metric_views.py"] == ["skifer-databricks"]
 
 
+@pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
 def test_warehouse_package_belongs_to_databricks_wheel():
     owners, _ = _check_wheels_module().ownership()
     assert owners["skifer/databricks/__init__.py"] == ["skifer-databricks"]
