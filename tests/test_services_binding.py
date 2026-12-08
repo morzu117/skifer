@@ -256,3 +256,44 @@ assert not guard.attempts, guard.attempts
         check=True,
         cwd=Path(__file__).resolve().parents[1],
     )
+
+
+def test_only_startup_config_can_name_factory(tmp_path, factory):
+    other = tmp_path / "other.yaml"
+    other.write_text(yaml.safe_dump({"providers": {"local": SPEC}}))
+    environment = {"SKIFER_PROVIDER": "local", "SKIFER_CONFIG_PATH": str(other)}
+    with pytest.raises(TypeError):
+        api.open_binding(tmp_path, factory=SPEC["factory"], environ=environment)
+    with pytest.raises(TypeError):
+        api.open_binding(tmp_path, config_path=other, environ=environment)
+    with pytest.raises(api.BindingConfigError, match="config.yaml"):
+        api.open_binding(tmp_path, environ=environment)
+    factory[0].assert_not_called()
+
+
+@pytest.mark.parametrize("stage", ["load", "open"])
+def test_factory_failure_discards_original_exception(tmp_path, factory, stage):
+    options = {"schema": "private-schema", "dsn": "private-connection"}
+    config(tmp_path, {"local": dict(SPEC, options=options)})
+    importer, create, _ = factory
+    failing_call = importer if stage == "load" else create
+    failing_call.side_effect = RuntimeError(str(options))
+    with pytest.raises(api.BindingFactoryError) as caught:
+        api.open_binding(tmp_path, provider="local", environ={})
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None
+    assert all(value not in str(caught.value) for value in options.values())
+
+
+def test_close_rejects_new_lookups_on_retained_resources(factory):
+    _, create, connector = factory
+    connector.client = SimpleNamespace()
+    connector.client.name = "borrowed"
+    binding = create()
+    resource = binding.connector
+    client = resource.client
+    binding.close()
+    for name in ("client", "resolve_fqn", "execute_sql_with_metadata", "fetch_rows"):
+        with pytest.raises(api.BindingClosedError):
+            getattr(resource, name)
+    assert client.name == "borrowed"

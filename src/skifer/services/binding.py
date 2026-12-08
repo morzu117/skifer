@@ -55,6 +55,11 @@ class _Resource:
 
 
 class _Connector(_Resource):
+    def __getattribute__(self, name):
+        if name in ("execute_sql_with_metadata", "fetch_rows"):
+            self._binding._check_open()
+        return super().__getattribute__(name)
+
     # Explicit protocol methods also support Python 3.12 static protocol checks.
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
         return self.__getattr__("execute_sql_with_metadata")(sql)
@@ -64,7 +69,17 @@ class _Connector(_Resource):
 
 
 class Binding:
+    (
     """A factory supplies live resources and cleanup callbacks for owned resources."""
+    """
+
+    A binding's lock serializes guarded operations. close() waits for the
+    current operation to finish. Closing rejects new resource attribute
+    lookups and calls through previously obtained guarded methods. A
+    non-callable value already returned, such as a nested client, remains
+    outside the binding's guard.
+    """
+    )
 
     def __init__(
         self,
@@ -232,7 +247,16 @@ def open_binding(
     provider: str | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> Binding:
+    (
     """Open from the trusted startup root. Only configured keys can select code."""
+    """
+
+    Under Plan 49 D5, project_dir is an operator-controlled startup root and
+    must never be derived from a request. Its config.yaml names the factory
+    that this function executes. provider= and SKIFER_PROVIDER select a
+    configured key.
+    """
+    )
     root = Path(project_dir).resolve()
     config = root / "config.yaml"
     try:
@@ -263,7 +287,11 @@ def open_binding(
         for part in path.split("."):
             factory = getattr(factory, part)
     except Exception:
-        raise BindingFactoryError("Provider factory could not be loaded.") from None
+        loaded = False
+    else:
+        loaded = True
+    if not loaded:
+        raise BindingFactoryError("Provider factory could not be loaded.")
     if not callable(factory):
         raise BindingFactoryError("Provider factory is not callable.")
     if environ is None:
@@ -271,9 +299,11 @@ def open_binding(
     try:
         binding = factory(**spec.get("options", {}))
     except Exception:
-        raise BindingFactoryError(
-            "Provider factory failed to open the binding."
-        ) from None
+        opened = False
+    else:
+        opened = True
+    if not opened:
+        raise BindingFactoryError("Provider factory failed to open the binding.")
     if not isinstance(binding, Binding):
         raise BindingFactoryError("Provider factory must return a Binding.")
     return binding

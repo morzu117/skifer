@@ -53,6 +53,9 @@ The `certification_override` scope is deliberately absent from both
 
 Depuis Python, `open_binding(project_dir, *, provider=None, environ=None)` ouvre
 une liaison à partir du `config.yaml` situé à la racine du projet de confiance.
+Le plan 49 D5 réserve le choix de `project_dir` à l’opérateur au démarrage.
+Ce chemin ne doit jamais provenir d’une requête, car `open_binding` exécute la
+fabrique nommée dans le `config.yaml` de cette racine.
 Cette API convient à un notebook ou à un programme hors HTTP. Le raccordement
 des routes de session relève de la partie B du Plan 49.7.
 
@@ -101,6 +104,12 @@ liaison, elle passe leurs rappels de libération, par exemple `owned=[store.clos
 le propriétaire appelle `close()` sur l’ancienne liaison. Les appels ultérieurs
 sur celle-ci, même via une méthode de connecteur déjà obtenue, lèvent
 `BindingClosedError`. La connexion prêtée reste utilisable par son propriétaire.
+
+Le verrou de chaque liaison sérialise ses opérations protégées. `close()` attend
+la fin de l’opération en cours. Après fermeture, toute nouvelle lecture d’un
+attribut de ressource via la liaison lève `BindingClosedError`. Un objet non
+appelable obtenu avant la fermeture, tel qu’un client imbriqué, échappe à cette
+protection une fois transmis à l’appelant.
 
 Sans bloc `providers:` et sans sélection, l’appel explicite à `open_binding`
 constitue la demande de démarrage Spark. Il utilise la fabrique d’exécution
