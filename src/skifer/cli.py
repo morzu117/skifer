@@ -486,7 +486,7 @@ def main() -> None:
     )
     knowledge_sync_parser.add_argument(
         "--schema", action="append", default=None, metavar="CAT.SCHEMA",
-        help="Unity Catalog schema to sync (repeatable); opens a Spark session.",
+        help="Unity Catalog schema to sync (repeatable); requires Unity Catalog.",
     )
     knowledge_sync_parser.add_argument("--dry-run", action="store_true",
                                        help="Report what would change; write nothing.")
@@ -500,7 +500,7 @@ def main() -> None:
     knowledge_sync_parser.add_argument("--rules", action="append", default=None, metavar="MODULE",
                                        help="Rule module to import so its rules are indexed (repeatable).")
     knowledge_sync_parser.add_argument("--config", default=None, metavar="PATH",
-                                       help="Path to config.yaml, used with --schema.")
+                                       help="Operator project configuration file or project directory.")
     knowledge_sync_parser.add_argument(
         "--embed", default=None, metavar="MODEL",
         help="Also embed new or changed nodes (multilingual-e5-small | bge-m3); "
@@ -1392,6 +1392,48 @@ def _knowledge_benchmark(args, *, store=None, questions=None, load_embedder=None
     return KNOWLEDGE_EXIT_OK
 
 
+@contextlib.contextmanager
+def open_cli_binding(args, *, legacy_runtime=True):
+    """Yield the binding, resolved stage settings and a scoped local/Delta store selector."""
+    from skifer.core.schema_loader import _find_file_upwards
+    from skifer.project_session import ProjectSession
+    from skifer.services.binding import _legacy_binding, _open_binding_file
+
+    config = Path(args.config or _find_file_upwards("config.yaml") or "config.yaml").resolve()
+    if config.is_dir():
+        config = config / "config.yaml"
+    with contextlib.ExitStack() as resources:
+        binding = None
+        settings = {}
+        if args.config or config.exists() or legacy_runtime or os.environ.get("SKIFER_PROVIDER"):
+            binding = _open_binding_file(
+                config, None, None, legacy=_legacy_binding if legacy_runtime else lambda _: None,
+            )
+        if binding is not None:
+            resources.callback(binding.close)
+            stage = ProjectSession(binding).env
+            if hasattr(binding, "stage_settings"):
+                settings = binding.stage_settings.get(stage.upper() if stage else None, {})
+            else:
+                settings = binding.runtime.context.env_config()
+
+        def select_store(local, delta, *, mode="auto"):
+            if mode not in ("auto", "sqlite", "delta"):
+                raise ValueError("Store must be auto, sqlite or delta.")
+            runtime = binding.runtime if binding is not None else None
+            if mode != "sqlite" and runtime is not None and not runtime.is_local and runtime.db:
+                store = delta(runtime)
+            elif mode == "delta":
+                raise ValueError("Delta store requires a Spark runtime with a catalog.")
+            else:
+                store = local()
+            if hasattr(store, "close"):
+                resources.callback(store.close)
+            return store
+
+        yield binding, settings, select_store
+
+
 def _knowledge_sync(args, domains, *, store=None, engine=None) -> int:
     from skifer.knowledge.store import SqliteKnowledgeStore, default_knowledge_store
     from skifer.knowledge.sync import KnowledgeSynchronizer
@@ -1403,26 +1445,50 @@ def _knowledge_sync(args, domains, *, store=None, engine=None) -> int:
         return KNOWLEDGE_EXIT_USAGE
 
     try:
-        if engine is None and domains:
-            from skifer import SkiferEngine
+        with contextlib.ExitStack() as resources:
+            root = Path.cwd()
+            settings = None
+            if engine is None:
+                binding, settings, select_store = resources.enter_context(
+                    open_cli_binding(args, legacy_runtime=bool(domains))
+                )
+                if binding is not None:
+                    engine = binding.runtime
+                    if hasattr(binding, "stage_settings"):
+                        root = binding.project_root
+                if domains is None:
+                    domains = settings.get("knowledge_domains")
+            if domains and (engine is None or engine.is_local or not engine.db):
+                raise ValueError("Knowledge domains require a Unity Catalog service.")
 
-            engine = SkiferEngine(config_path=args.config)
-        if store is None:
-            store = default_knowledge_store(engine) if engine is not None else SqliteKnowledgeStore(args.db)
-        metadata = SqliteMetadataStore(args.metadata_db) if os.path.exists(args.metadata_db) else None
-        embedder = None
-        if getattr(args, "embed", None):
-            from skifer.knowledge import embeddings
+            if store is None:
+                if settings is None:  # Python caller supplied its own engine
+                    store = default_knowledge_store(engine)
+                    if hasattr(store, "close"):
+                        resources.callback(store.close)
+                else:
+                    db = args.db if args.db == ":memory:" else str(root / args.db)
+                    store = select_store(
+                        lambda: SqliteKnowledgeStore(db), default_knowledge_store,
+                        mode=settings.get("knowledge_store", "auto"),
+                    )
+            metadata_db = root / args.metadata_db
+            metadata = SqliteMetadataStore(metadata_db) if metadata_db.exists() else None
+            if metadata is not None:
+                resources.callback(metadata.close)
+            embedder = None
+            if getattr(args, "embed", None):
+                from skifer.knowledge import embeddings
 
-            embedder = embeddings.load_embedder(args.embed, cache_dir=args.model_cache)
-        report = KnowledgeSynchronizer(
-            store, engine=engine, metadata_store=metadata, domains=domains,
-            models_dir=os.path.abspath(args.models_dir),
-        ).sync(dry_run=args.dry_run)
-        embedded = None
-        if embedder is not None:
-            embedded = (len(store.nodes_to_embed(embedder.model_name)) if args.dry_run
-                        else embeddings.embed_nodes(store, embedder))
+                embedder = embeddings.load_embedder(args.embed, cache_dir=args.model_cache)
+            report = KnowledgeSynchronizer(
+                store, engine=engine, metadata_store=metadata, domains=domains,
+                models_dir=str(root / args.models_dir), env_config=settings,
+            ).sync(dry_run=args.dry_run)
+            embedded = None
+            if embedder is not None:
+                embedded = (len(store.nodes_to_embed(embedder.model_name)) if args.dry_run
+                            else embeddings.embed_nodes(store, embedder))
     except Exception as exc:
         print(f"[knowledge] sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return KNOWLEDGE_EXIT_ERROR

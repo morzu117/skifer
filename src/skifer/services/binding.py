@@ -340,7 +340,12 @@ def open_binding(
     """
     )
     root = Path(project_dir).resolve()
-    config = root / "config.yaml"
+    return _open_binding_file(root / "config.yaml", provider, environ, legacy=_legacy_binding)
+
+
+def _open_binding_file(config, provider, environ, *, legacy):
+    """Select from this operator-owned file. The caller supplies its legacy opener."""
+    root = config.parent
     try:
         raw = yaml.safe_load(config.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, yaml.YAMLError):
@@ -358,7 +363,7 @@ def open_binding(
         if "providers" not in raw:
             if environ is None:
                 load_dotenv(dotenv_path, override=False)
-            return _legacy_binding(config)
+            return legacy(config)
         raise BindingConfigError("Select a configured provider with SKIFER_PROVIDER.")
     if not isinstance(key, str) or key not in providers:
         raise BindingConfigError("Unknown provider key.")

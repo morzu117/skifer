@@ -253,6 +253,24 @@ The exit codes are the contract a job or a CI step reads.
 
 ### `skifer knowledge sync`, `search`, `benchmark`
 
+With a project `providers:` mapping, `sync` opens the binding selected by
+`SKIFER_PROVIDER` (process environment or project `.env`). Use `sync --config PATH`
+to select a project directory or configuration file. Relative model, metadata and
+SQLite paths for that binding resolve from the configuration file's directory.
+
+The selected environment can set `knowledge_store: auto|sqlite|delta`. The default,
+`auto`, uses SQLite (`--db`, default `.skifer_knowledge.db`) or Delta in
+`<catalog>._skifer_knowledge` for a remote Spark runtime with a catalog.
+An explicit Delta requirement fails if that runtime is unavailable.
+`--schema` overrides the environment's `knowledge_domains`. Either requires
+Unity Catalog access before the command opens the knowledge store.
+
+Without `providers:`, a sync without `--schema` indexes local sources directly
+in SQLite. Supplying `--schema` selects the historical Spark runtime.
+`search` and `benchmark` open the SQLite index directly, including on projects
+with providers. Run them in the project directory or pass the index path with
+`--db`. Benchmark's repeatable `--config` selects retrieval configurations such as `bm25`.
+
 | Code | Meaning |
 |---|---|
 | `0` | done |
