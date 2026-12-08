@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 49.6 (part B) — Document caller ownership of warehouse result cursors and reject semicolons in view names before execution.
 - Plan 49.4 (part B) — connectors publish ordinary semantic views using their own DDL. Metric view publication requires the Databricks dialect, including dry runs.
   Ordinary view publication validates the view name, target schema and catalog before model resolution or certification lookup. Hyphenated Unity Catalog names remain supported.
 - Plan 49.4 (part A) — the semantic engine infers the connector SQL dialect and rejects conflicting overrides.

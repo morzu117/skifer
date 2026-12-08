@@ -16,6 +16,7 @@ remains `skifer` in every case.
 | Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
 | Databricks SQL warehouse driver | `pip install skifer-databricks` | SQL DB-API driver and language core with dialects |
 | Databricks SQL warehouse connector | `pip install skifer-databricks` | `skifer.databricks.warehouse.DatabricksWarehouseConnector` on a borrowed DB-API connection. Live qualification pending (Plan 49.6 B). |
+| ↳ Warehouse connector result cursor | | For statements returning rows, the caller owns the live cursor and releases its server handle with `connector.fetch_rows(result.dataframe, limit)` or `result.dataframe.close()`. |
 | Databricks workspace helpers | `pip install 'skifer-databricks[services]'` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | Workspace services, MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |

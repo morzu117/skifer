@@ -60,6 +60,16 @@ def test_server_statement_id_and_bounded_native_rows(warehouse, query_id):
     cursor.close.assert_called_once_with()
 
 
+def test_caller_can_release_unread_result(warehouse):
+    connector, cursor = warehouse
+    result = connector.execute_sql_with_metadata("SELECT 1")
+    assert result.dataframe is cursor
+    cursor.close.assert_not_called()
+    result.dataframe.close()
+    cursor.close.assert_called_once_with()
+    cursor.fetchmany.assert_not_called()
+
+
 def test_driver_row_recursive_conversion(warehouse):
     connector, cursor = warehouse
     row = Mock()
@@ -135,6 +145,22 @@ def test_view_requires_one_query(warehouse, sql):
     connector, cursor = warehouse
     with pytest.raises(ValueError):
         connector.create_or_replace_view("v", sql)
+    cursor.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("name, sql", [
+    ("v", "SELECT 1; DROP TABLE x"),
+    ("v", "SELECT 1 -- x\n; DROP TABLE x"),
+    ("v", "DROP TABLE x"),
+    ("v", "SELECT 1 /* */; DELETE FROM t"),
+    ("main.gold.v`x", "SELECT 1"),
+    ("main.gold.v;x", "SELECT 1"),
+    ("main.gold.v.x", "SELECT 1"),
+])
+def test_unsafe_view_refused_before_execute(warehouse, name, sql):
+    connector, cursor = warehouse
+    with pytest.raises(ValueError):
+        connector.create_or_replace_view(name, sql)
     cursor.execute.assert_not_called()
 
 

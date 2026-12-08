@@ -15,7 +15,12 @@ def _parts(name: str) -> list[str]:
 
 
 class DatabricksWarehouseConnector:
+    (
     """Contract v1. Live warehouse qualification is pending for this transport."""
+        "\n\nFor statements returning rows, the caller owns the live cursor in "
+        "result.dataframe and its server handle. Release it with "
+        "connector.fetch_rows(result.dataframe, limit) or result.dataframe.close()."
+    )
 
     capabilities = ConnectorCapabilities("databricks", frozenset())
 
@@ -90,6 +95,8 @@ class DatabricksWarehouseConnector:
         from sqlglot.errors import ParseError
 
         target = ".".join(f"`{part}`" for part in self.resolve_fqn(fqn).split("."))
+        if ";" in target:
+            raise ValueError("A view name cannot contain a semicolon")
         try:
             statements = parse(select_sql, read="databricks")
         except ParseError as exc:
