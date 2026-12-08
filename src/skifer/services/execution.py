@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import uuid4
 
+from skifer.services.binding import Binding, BindingClosedError, open_binding
 from skifer.services.context import (
     HARD_MAX_QUERY_ROWS,
     InvalidRequest,
@@ -76,6 +79,8 @@ class _Job:
     error: str | None = None
     logs: list[tuple[float, str, str]] = field(default_factory=list)
     result: ResultView | None = None
+    spark: Any = None
+    certification_store: Any = None
     cancel_requested: bool = False
     _thread: threading.Thread | None = None
 
@@ -166,33 +171,49 @@ def _default_engine_factory(config_path: str | None, force_env: str | None):
     from skifer.observability.history import SqliteHistoryStore
     from skifer.observability.monitor import DataMonitor
 
-    store = SqliteCertificationStore()
-    engine = SkiferEngine(
-        config_path=config_path,
-        force_env=force_env,
-        certification_store=store,
-    )
-    engine.monitor = DataMonitor(engine.backend, history_store=SqliteHistoryStore())
-    return engine
+    root = Path(config_path).parent if config_path else Path.cwd()
+    with ExitStack() as cleanup:
+        store = SqliteCertificationStore(str(root / ".skifer_certification.db"))
+        cleanup.callback(store.close)
+        engine = SkiferEngine(
+            config_path=config_path,
+            force_env=force_env,
+            certification_store=store,
+        )
+        if engine._spark_mode == "local":
+            cleanup.callback(engine.spark.stop)
+        history = SqliteHistoryStore(str(root / ".skifer_observability.db"))
+        cleanup.callback(history.close)
+        engine.monitor = DataMonitor(engine.backend, history_store=history)
+        cleanup.pop_all()
+        return engine
 
 
 class ExecutionService:
     def __init__(
         self,
         *,
+        project_dir: str | Path = ".",
+        environment: str = "DEV",
+        is_production: bool = False,
+        provider: str | None = None,
         engine_factory: EngineFactory | None = None,
         clock: Callable[[], float] = time.monotonic,
         session_ttl_seconds: float = 3600.0,
         job_ttl_seconds: float = 3600.0,
     ):
-        self._engine_factory = engine_factory or _default_engine_factory
+        self._project_dir = Path(project_dir).resolve()
+        self._provider = provider
+        self._environment = environment
+        self._is_production = is_production
+        self._engine_factory = engine_factory
+        self._binding: Binding | None = None
         self._clock = clock
         self._session_ttl = session_ttl_seconds
         self._job_ttl = job_ttl_seconds
         self._lock = threading.RLock()
         self._engine = None
         self._session: SessionView | None = None
-        self._session_key: tuple[str | None, str | None] | None = None
         self._last_access: float = 0.0
         self._job = None
 
@@ -203,27 +224,19 @@ class ExecutionService:
         force_env: str | None = None,
     ) -> SessionView:
         require_scope(ctx, SCOPE_EXECUTE_RUN)
-        key = (config_path, force_env)
+        if config_path is not None:
+            requested = self._project_dir / config_path
+            if requested != self._project_dir / "config.yaml":
+                raise InvalidRequest("config_path must match the startup config.yaml.")
+        if force_env is not None:
+            raise InvalidRequest("force_env is selected at startup.")
         session_id = str(uuid4())
 
         with self._lock:
             self._sweep_ttl_locked()
-            if (
-                self._session is not None
-                and self._session_key == key
-                and self._session.state == "ready"
-            ):
+            if self._session is not None and self._session.state in {"connecting", "ready"}:
                 self._last_access = self._clock()
                 return self._session
-            if (
-                self._session is not None
-                and self._session_key == key
-                and self._session.state == "connecting"
-            ):
-                self._last_access = self._clock()
-                return self._session
-            if self._session is not None and self._session_key != key:
-                self._close_locked()
 
             connecting = SessionView(
                 session_id=session_id,
@@ -239,12 +252,26 @@ class ExecutionService:
             )
             self._engine = None
             self._session = connecting
-            self._session_key = key
             self._last_access = self._clock()
 
+        binding = None
         try:
-            engine = self._engine_factory(config_path, force_env)
+            if self._engine_factory is None:
+                binding = open_binding(self._project_dir, provider=self._provider)
+                engine = binding.runtime
+            else:
+                engine = self._engine_factory(str(self._project_dir / "config.yaml"), None)
+            if engine is None:
+                ready = SessionView(
+                    session_id=session_id, mode="connector", env=self._environment, catalog=None,
+                    user="", sandbox_suffix="", is_production=self._is_production, state="ready",
+                    config_path=config_path,
+                )
+            else:
+                ready = self._view_from_engine(engine, session_id, config_path, force_env)
         except Exception as exc:
+            if binding is not None:
+                binding.close()
             failed = SessionView(
                 session_id=session_id,
                 mode="unknown",
@@ -262,20 +289,28 @@ class ExecutionService:
                 if self._session is not None and self._session.session_id == session_id:
                     self._engine = None
                     self._session = failed
-                    self._session_key = key
                     self._last_access = self._clock()
             return failed
 
-        ready = self._view_from_engine(engine, session_id, config_path, force_env)
         with self._lock:
             if self._session is not None and self._session.session_id == session_id:
+                self._binding = binding
                 self._engine = engine
                 self._session = ready
-                self._session_key = key
                 self._last_access = self._clock()
+                return ready
+            if binding is not None:
+                binding.close()
             else:
                 self._stop_engine_if_local(engine, ready.mode)
-        return ready
+            raise BindingClosedError("BindingClosedError: session closed while connecting.")
+
+    def active_binding(self) -> Binding | None:
+        with self._lock:
+            self._sweep_ttl_locked()
+            if self._binding is not None:
+                self._last_access = self._clock()
+            return self._binding
 
     def session(self, ctx: RequestContext) -> SessionView | None:
         require_scope(ctx, SCOPE_EXECUTE_RUN)
@@ -311,17 +346,22 @@ class ExecutionService:
 
         with self._lock:
             self._sweep_ttl_locked()
-            if (
-                self._session is None
-                or self._session.state != "ready"
-                or self._engine is None
-            ):
+            if self._session is None or self._session.state != "ready":
                 raise NoActiveSession("A ready execution session is required to submit a job.")
+            if self._engine is None:
+                raise ResourceUnavailable(f"SparkRuntimeRequired: {kind} requires a Spark runtime.")
             if self._job is not None and self._job.state == "running":
                 raise JobConflict(
                     f"A job is already running (job_id={self._job.job_id}); "
                     "v1 allows one active job per project."
                 )
+            if kind == "run" and self._binding is not None:
+                self._binding.require_run_registry()
+            job.spark = getattr(self._engine, "spark", None)
+            job.certification_store = (
+                self._binding.certification_store if self._binding is not None
+                else getattr(self._engine, "certification_store", None)
+            )
             self._job = job
             self._append_log_locked(job, "info", f"submitted {kind} job")
             thread = threading.Thread(
@@ -403,13 +443,16 @@ class ExecutionService:
     def _close_locked(self) -> None:
         if self._job is not None and self._job.state == "running":
             self._cancel_job_locked(self._job, self._clock(), "cancelled by session close")
-        if self._engine is not None:
-            mode = self._session.mode if self._session is not None else "unknown"
-            self._stop_engine_if_local(self._engine, mode)
-        self._engine = None
-        self._session = None
-        self._session_key = None
-        self._last_access = 0.0
+        try:
+            if self._binding is not None:
+                self._binding.close()
+            elif self._engine is not None:
+                self._stop_engine_if_local(self._engine, self._session.mode)
+        finally:
+            self._binding = None
+            self._engine = None
+            self._session = None
+            self._last_access = 0.0
 
     def _sweep_ttl_locked(self) -> None:
         now = self._clock()
@@ -465,6 +508,7 @@ class ExecutionService:
                 return
             job = self._job
             engine = self._engine
+            binding = self._binding
             if engine is None:
                 job.state = "failed"
                 job.finished_at = self._clock()
@@ -474,9 +518,10 @@ class ExecutionService:
             job.started_at = self._clock()
             self._append_log_locked(job, "info", "started")
 
-        self._set_spark_job_group(engine, job)
         try:
-            result = self._execute_job(engine, job)
+            with binding.operation() if binding is not None else nullcontext():
+                self._set_spark_job_group(engine, job)
+                result = self._execute_job(engine, job)
         except Exception as exc:
             self._finish_job_failed_or_cancelled(job_id, exc)
             return
@@ -581,7 +626,7 @@ class ExecutionService:
         schema: list[dict] = []
         decision = None
         quarantine = None
-        store = getattr(engine, "certification_store", None)
+        store = job.certification_store
         if store is not None:
             governance = GovernanceService(store)
             outcome = governance.get_run(self._governance_context(), job.job_id)
@@ -715,10 +760,7 @@ class ExecutionService:
         job.finished_at = now
         job.result = self._empty_result(job, "cancelled")
         self._append_log_locked(job, "warning", message)
-        engine = self._engine
-        if engine is None:
-            return
-        spark = getattr(engine, "spark", None)
+        spark = job.spark
         sc = getattr(spark, "sparkContext", None)
         cancel_group = getattr(sc, "cancelJobGroup", None)
         if callable(cancel_group):

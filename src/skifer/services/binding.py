@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from importlib import import_module
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ from dotenv import dotenv_values, load_dotenv
 import yaml
 
 from skifer.core.connector import ExecutionContract, ExecutionResult, RowsContract
-from skifer.mcp.config import MCPConfigError, _import_target
+from skifer.services.context import ResourceUnavailable
 
 
 class BindingConfigError(ValueError):
@@ -27,7 +27,7 @@ class BindingFactoryError(RuntimeError):
     """The selected factory could not be loaded or could not open a binding."""
 
 
-class BindingClosedError(RuntimeError):
+class BindingClosedError(ResourceUnavailable, RuntimeError):
     """The binding no longer admits operations."""
 
 
@@ -110,7 +110,14 @@ class Binding:
 
     def _check_open(self):
         if self._closed:
-            raise BindingClosedError("Binding has been closed or replaced.")
+            raise BindingClosedError("BindingClosedError: binding has been closed or replaced.")
+
+    @contextmanager
+    def operation(self):
+        """Keep a compound operation, including bounded row reads, on one binding."""
+        with self._lock:
+            self._check_open()
+            yield
 
     @property
     def connector(self):
@@ -134,6 +141,14 @@ class Binding:
     def runtime(self):
         self._check_open()
         return self._runtime
+
+    def require_run_registry(self) -> None:
+        """Publication and outcome reads must use the same physical registry."""
+        with self.operation():
+            if getattr(self.runtime, "certification_store", None) is not self._store._resource:
+                raise ResourceUnavailable(
+                    "The Spark runtime must publish to the binding's certification store."
+                )
 
     def resolve_destination(self, layer: str, table: str) -> str:
         with self._lock:
@@ -166,6 +181,8 @@ def _validate_options(value):
 
 
 def _provider_config(raw):
+    from skifer.mcp.config import MCPConfigError, _import_target
+
     if not isinstance(raw, dict):
         raise BindingConfigError("providers must be a mapping.")
     for key, spec in raw.items():
@@ -205,7 +222,7 @@ def _legacy_binding(config: Path) -> Binding:
     with ExitStack() as cleanup:
         cleanup.callback(engine.certification_store.close)
         cleanup.callback(engine.monitor.history.close)
-        if engine.is_local:
+        if engine._spark_mode == "local":
             cleanup.callback(engine.spark.stop)
         connector = SparkConnector(engine.backend, catalog=engine.db)
         binding = Binding(

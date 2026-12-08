@@ -29,6 +29,7 @@ from skifer.services.context import (
     InvalidRequest,
     RequestContext,
     ResourceNotFound,
+    ResourceUnavailable,
     SCOPE_EXECUTE_RUN,
     ScopeDenied,
 )
@@ -301,38 +302,58 @@ def test_connect_failure_is_exposed_not_raised():
     assert view.is_production is False
 
 
-def test_session_recreated_on_config_change():
+def test_session_recreated_after_close(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding, BindingClosedError
+
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
     engines: list[FakeEngine] = []
 
-    def factory(_config_path, _force_env):
+    def factory(root, *, provider):
+        assert root == tmp_path
         engine = FakeEngine()
         engines.append(engine)
-        return engine
+        return Binding(connector, object(), runtime=engine, owned=[engine.spark.stop])
 
-    service = ExecutionService(engine_factory=factory)
+    monkeypatch.setattr("skifer.services.execution.open_binding", factory)
+    service = ExecutionService(project_dir=tmp_path)
     ctx = _context(SCOPE_EXECUTE_RUN)
 
-    first = service.connect(ctx, config_path="a")
-    second = service.connect(ctx, config_path="b")
+    with pytest.raises(InvalidRequest, match="config_path"):
+        service.connect(ctx, config_path=str(tmp_path.parent / "config.yaml"))
+    assert len(engines) == 0
+    first = service.connect(ctx)
+    retained = service.active_binding().execution.execute_sql_with_metadata
+    service.close(ctx)
+    second = service.connect(ctx)
 
     assert second.session_id != first.session_id
     assert engines[0].closed is True
     assert service.session(ctx) == second
+    with pytest.raises(BindingClosedError):
+        retained("SELECT 1")
+    connector.execute_sql_with_metadata.assert_not_called()
 
 
-def test_same_config_reuses_session():
+def test_same_config_reuses_session(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding
+
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
     calls = 0
 
-    def factory(_config_path, _force_env):
+    def factory(root, *, provider):
         nonlocal calls
         calls += 1
-        return FakeEngine()
+        assert root == tmp_path
+        return Binding(connector, object())
 
-    service = ExecutionService(engine_factory=factory)
+    monkeypatch.setattr("skifer.services.execution.open_binding", factory)
+    service = ExecutionService(project_dir=tmp_path)
     ctx = _context(SCOPE_EXECUTE_RUN)
 
-    first = service.connect(ctx, config_path="a", force_env="DEV")
-    second = service.connect(ctx, config_path="a", force_env="DEV")
+    first = service.connect(ctx, config_path=str(tmp_path / "config.yaml"))
+    second = service.connect(ctx)
 
     assert second.session_id == first.session_id
     assert calls == 1
@@ -829,3 +850,96 @@ def test_failed_and_cancelled_jobs_return_empty_result_views():
     assert cancelled.rows == ()
     assert cancelled.total == 0
     release.set()
+
+
+def test_ttl_replaces_binding_and_revokes_retained_execution(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding, BindingClosedError
+
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
+    owned = Mock()
+    first = Binding(connector, object(), owned=[owned])
+    second = Binding(connector, object())
+    opening = Mock(side_effect=[first, second])
+    monkeypatch.setattr("skifer.services.execution.open_binding", opening)
+    clock = Mock(return_value=0)
+    service = ExecutionService(project_dir=tmp_path, clock=clock, session_ttl_seconds=1)
+    ctx = _context(SCOPE_EXECUTE_RUN)
+    original = service.connect(ctx)
+    retained = service.active_binding().execution.execute_sql_with_metadata
+    clock.return_value = 2
+    replacement = service.connect(ctx)
+    assert replacement.session_id != original.session_id
+    assert service.active_binding() is second
+    assert opening.call_count == 2
+    owned.assert_called_once_with()
+    with pytest.raises(BindingClosedError):
+        retained("SELECT 1")
+    connector.execute_sql_with_metadata.assert_not_called()
+
+
+def test_superseded_connect_closes_only_its_own_binding(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding, BindingClosedError
+
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
+    release = Mock()
+    stale = Binding(connector, object(), owned=[release])
+    active = Binding(connector, object())
+    entered, finish = threading.Event(), threading.Event()
+
+    def opening(root, *, provider):
+        assert root == tmp_path
+        if entered.is_set():
+            return active
+        entered.set()
+        assert finish.wait(5)
+        return stale
+
+    monkeypatch.setattr("skifer.services.execution.open_binding", opening)
+    service = ExecutionService(project_dir=tmp_path)
+    ctx = _context(SCOPE_EXECUTE_RUN)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(service.connect, ctx)
+        try:
+            assert entered.wait(5)
+            assert service.connect(ctx).state == "connecting"
+            service.close(ctx)
+            ready = service.connect(ctx)
+        finally:
+            finish.set()
+        with pytest.raises(BindingClosedError):
+            pending.result(timeout=5)
+    assert service.session(ctx) == ready
+    assert service.active_binding() is active
+    with pytest.raises(BindingClosedError):
+        stale.execution.execute_sql_with_metadata("SELECT 1")
+    connector.execute_sql_with_metadata.assert_not_called()
+    release.assert_called_once_with()
+
+
+def test_admitted_run_uses_runtime_and_registry_from_binding(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding
+
+    store = FakeCertificationStore()
+    engine = FakeEngine(certification_store=store)
+    store.get_run = Mock(wraps=store.get_run)
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
+    binding = Binding(connector, store, runtime=engine)
+    monkeypatch.setattr("skifer.services.execution.open_binding", Mock(return_value=binding))
+    service = ExecutionService(project_dir=tmp_path)
+    ctx = _context(SCOPE_EXECUTE_RUN)
+    service.connect(ctx)
+    job = service.submit(ctx, "run", "orders.yaml", {"target_layer": "gold", "target_table": "orders"})
+    assert _wait_for_state(service, ctx, job, {"succeeded", "failed"}).state == "succeeded"
+    assert engine.run_calls[0]["run_id"] == job
+    store.get_run.assert_called_once_with(job)
+    assert service.result(ctx, job).publication_decision == "PROMOTED"
+    engine.certification_store = FakeCertificationStore()
+    with pytest.raises(ResourceUnavailable, match="certification store"):
+        service.submit(ctx, "run", "orders.yaml", {"target_layer": "gold", "target_table": "orders"})
+    assert len(engine.run_calls) == 1
+    service.close(ctx)
+    assert not engine.closed

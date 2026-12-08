@@ -56,8 +56,8 @@ une liaison à partir du `config.yaml` situé à la racine du projet de confianc
 Le plan 49 D5 réserve le choix de `project_dir` à l’opérateur au démarrage.
 Ce chemin ne doit jamais provenir d’une requête, car `open_binding` exécute la
 fabrique nommée dans le `config.yaml` de cette racine.
-Cette API convient à un notebook ou à un programme hors HTTP. Le raccordement
-des routes de session relève de la partie B du Plan 49.7.
+Le serveur local utilise cette même fonction au premier `POST /session/connect`.
+Le catalogue reste consultable avant la connexion et après la déconnexion.
 
 L’opérateur installe la fabrique dans l’environnement Python et la déclare dans
 le fichier de démarrage. Par exemple, pour une fabrique du projet :
@@ -141,7 +141,28 @@ public status and response code.
 
 ## Async execution
 
-Connect once, submit a job, then poll its status, logs, and result:
+Send `{}` to `POST /session/connect`. The operator supplies the project root and
+provider at startup. An optional `config_path` must match the startup file
+(`config.yaml` relative to the project root, or its absolute path). Supplying
+another path or a non-null `force_env` returns HTTP 400 before opening a binding.
+Connector sessions use the operator’s `default_env` (default `DEV`).
+Spark sessions use the environment selected by the runtime.
+Pipeline writes also refuse the operator’s `config.yaml` and `.env`.
+
+Repeated connects reuse the current session ID. Semantic queries use the
+binding’s connector and certification store. Spark jobs use its runtime and
+read their publication outcome from the same store. A `run` requires its runtime
+to publish to that registry. Connector-only sessions
+refuse all four Spark job kinds with HTTP 503 and `SparkRuntimeRequired` before
+starting a worker. A factory failure appears in `GET /session` as `failed` with
+a named cause.
+
+Use `DELETE /session` to disconnect and `POST /session/connect` to open a new
+session. Closing or expiring a session invalidates its binding, including
+retained calls, and releases owned resources. Idle expiry is checked on access.
+A connect superseded during opening closes the obsolete binding.
+
+Submit a Spark job and poll its result:
 
 ```text
 POST /session/connect

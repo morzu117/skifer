@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- Plan 49.7 (part B, D5) — API sessions use the operator’s startup configuration. Alternate `config_path` and request-supplied `force_env` now return HTTP 400. Semantic queries and Spark jobs share the active binding and certification store. `DELETE /session` closes the binding.
+
 - Plan 49.4 (part A, R2) — when a catalog qualifies the table, the direct semantic engine constructor accepts a short-key certificate only if promotion history confirms the exact physical target. Third-party stores without promotion history must key certificates by the fully qualified table name.
 - Plan 49.6 (part A) — Direct users of `pip install skifer-databricks` who use workspace helpers, Unity Catalog mirroring, query history or metric views must install `pip install 'skifer-databricks[services]'`. The bare distribution now installs the SQL DB-API driver and language core. Existing `skifer[databricks]` and serving installations retain their helpers.
   Governed calls that need a missing platform module now name `skifer-databricks` and give the install command for metric views or serving. Packaging tests check that serving includes every services requirement verbatim.

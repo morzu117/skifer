@@ -293,6 +293,9 @@ class ProjectService:
         if not isinstance(text, str):
             raise InvalidRequest("Pipeline text must be a string.")
         target = self._resolve_project_path(path)
+        startup_files = {(self._root / name).resolve() for name in ("config.yaml", ".env")}
+        if target in startup_files:
+            raise InvalidRequest("Pipeline writes cannot replace operator startup configuration.")
         normalized, issues = parse_schema_localized(text, base_dir=str(target.parent))
         if normalized is None or issues:
             raise InvalidRequest("Pipeline schema is invalid.")

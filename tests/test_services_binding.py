@@ -180,7 +180,7 @@ def test_legacy_config_opens_spark_only_on_demand(tmp_path, monkeypatch):
 
     config_file = tmp_path / "config.yaml"
     config_file.write_text("environments: {}\n")
-    engine = Mock(db="cat", is_local=True)
+    engine = Mock(db="cat", is_local=True, _spark_mode="local")
     engine.get_target_schema.return_value = "silver_dev"
     create = Mock(return_value=engine)
     monkeypatch.setattr(execution, "_default_engine_factory", create)
