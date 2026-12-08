@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from .core.spark_backend import SparkBackend
     from .core.registry import RuleRegistry
     from .core.config import ConfigurationManager
+    from .project_session import open_project
     from .utils import safe_columns
     from .utils import setup_notebook
     from .utils import configure_logging
@@ -37,6 +38,7 @@ _EXPORTS = {
     "RuleRegistry": "core.registry",
     "ConfigurationManager": "core.config",
     "safe_columns": "utils",
+    "open_project": "project_session",
     "setup_notebook": "utils",
     "configure_logging": "utils",
     "load_schema": "core.schema_loader",
@@ -158,6 +160,7 @@ __all__ = [
     "RuleRegistry",
     "ConfigurationManager",
     "safe_columns",
+    "open_project",
     "setup_notebook",
     "configure_logging",
     "load_schema",

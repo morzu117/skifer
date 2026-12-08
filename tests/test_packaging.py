@@ -906,3 +906,9 @@ def test_installed_archive_fingerprint(installed_recipe, monkeypatch, tmp_path,
             installed_recipe.check_install(expected)
     else:
         installed_recipe.check_install(expected)
+
+
+@pytest.mark.skipif(tomllib is None, reason="wheel ownership requires tomllib")
+def test_project_session_belongs_to_governed_wheel():
+    owners, _ = _check_wheels_module().ownership()
+    assert owners["skifer/project_session.py"] == ["skifer"]

@@ -113,6 +113,8 @@ class Binding:
         if certification_store is None:
             raise BindingFactoryError("Binding requires a certification store.")
         self._lock = RLock()
+        self.provider_stages: tuple[str, ...] = ()
+        self.project_environments: tuple[tuple[str, str | None], ...] = ()
         self._closed = False
         self._connector = _Connector(self, connector)
         self._store = _Resource(self, certification_store)
@@ -274,6 +276,18 @@ def _legacy_binding(config: Path) -> Binding:
 
 def _project_dotenv(root: Path) -> Path:
     path = root / ".env"
+    if path.is_symlink():
+        target = path.resolve()
+        if any((p / ".git").exists() for p in target.parents):
+            try:
+                tracked_target = subprocess.run(
+                    ["git", "--literal-pathspecs", "-C", str(target.parent), "ls-files", "-z", "--", target.name],
+                    capture_output=True, check=True, timeout=3,
+                ).stdout
+            except (OSError, subprocess.SubprocessError):
+                raise BindingConfigError("Cannot verify that the .env target is untracked.") from None
+            if tracked_target:
+                raise BindingConfigError("Use an untracked .env target.")
     if path.is_file() and any((p / ".git").exists() for p in (root, *root.parents)):
         try:
             tracked = subprocess.run(
@@ -333,6 +347,16 @@ def open_binding(
         raise BindingConfigError("Unknown provider key.")
 
     spec = providers[key]
+    # Snapshot only this provider's stages before acquiring any resources.
+    declared = spec.get("environments", [])
+    environments = raw.get("environments", {})
+    priority = raw.get("priority_check", declared)
+    if declared and (not isinstance(priority, list) or not isinstance(environments, dict)):
+        raise BindingConfigError("Expected a priority_check list and an environments mapping.")
+    project_environments = tuple(
+        (name, environments[name].get("catalog"))
+        for name in priority if name in declared and isinstance(environments.get(name), dict)
+    ) if declared else ()
     module, path = spec["factory"].split(":")
     try:
         factory = import_module(module)
@@ -358,4 +382,6 @@ def open_binding(
         raise BindingFactoryError("Provider factory failed to open the binding.")
     if not isinstance(binding, Binding):
         raise BindingFactoryError("Provider factory must return a Binding.")
+    binding.provider_stages = tuple(declared)
+    binding.project_environments = project_environments
     return binding

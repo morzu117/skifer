@@ -40,6 +40,31 @@ reads the table back explicitly to print it.
 See `examples/01_first_pipeline/` for the input rows, YAML, expected table, and an
 explanation of each removed row.
 
+### Preview a published table in a notebook
+
+From the project directory, read the orders table through the operator's binding:
+
+```python
+from skifer import open_project
+
+with open_project() as project:
+    print(project.preview("silver", "orders", limit=20))
+```
+
+`open_project()` looks for `config.yaml` in the current directory. From another directory,
+pass the project directory as `root=`. The binding resolves the physical table, including
+any sandbox suffix. The result is a list of dictionaries. The default limit is 20 and the
+accepted range is 1 through 1,000.
+
+With a [configured provider factory](services_and_api.md), set `SKIFER_PROVIDER` in the
+process environment or in an untracked `.env` at the project root. A Python caller can
+override either with `provider=`. A project without a provider selection or a
+`providers:` block uses its historical Spark configuration. To inspect the stage, read
+`project.env`. For SQL bindings, stage detection uses the provider's declared environment
+names in project priority order and the connector's catalog or catalog-access check.
+The first preview or access to `project.env` detects the stage. A binding without stage
+declarations can preview its destination directly.
+
 ## 4. Add a contract and certification
 
 ```bash

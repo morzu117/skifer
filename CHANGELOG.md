@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 50.8 (part A, D1) — notebooks can open an operator-selected project with `open_project()` and preview up to 1,000 rows from its resolved destination.
+
 - Plan 49.7 (part A, D5) — Python callers can open an operator-selected binding outside HTTP, resolve destinations and use bounded connector reads. Closing a binding invalidates its operations and releases owned resources.
 - Plan 49.6 (part B) — Added `DatabricksWarehouseConnector` for borrowed SQL warehouse DB-API connections. Bounded reads, catalog inspection and ordinary view DDL are tested offline. Table publication is refused pending live qualification.
 - Plan 49.5 (D3) — `preflight` and the offline `skifer capabilities` command report portable action refusals, per-call conditional capability acceptances, rendered SQL and pending destination checks.
