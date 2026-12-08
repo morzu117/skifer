@@ -1,9 +1,12 @@
 """Portable notebook access to the operator's project binding."""
 
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
+from importlib.machinery import PathFinder
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -29,6 +32,46 @@ def _validate_destination(layer: str, table: str) -> None:
     for name in (layer, table):
         if not isinstance(name, str) or not name.isidentifier():
             raise ValueError("Destination layer and table must each be a single identifier.")
+
+
+def _validate_rule_module(name: str, root: Path) -> None:
+    root = root.resolve()
+
+    def in_project(path):
+        resolved = Path(path).resolve()
+        return resolved.is_relative_to(root) and not {
+            "site-packages", "dist-packages"
+        }.intersection(resolved.relative_to(root).parts)
+
+    # find_spec("pkg.child") imports pkg. Walk its search path instead so
+    # every declaration can be checked before any package initializer runs.
+    parts = name.split(".")
+    locations = None
+    for index in range(len(parts)):
+        prefix = ".".join(parts[:index + 1])
+        try:
+            if index == 0 or prefix in sys.modules:
+                spec = find_spec(prefix)
+            else:
+                # Search for the child relative to its parent locations. A
+                # dotted namespace spec would require an imported parent.
+                spec = PathFinder.find_spec(parts[index], locations)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is None:
+            break
+        locations = spec.submodule_search_locations
+        if spec.origin is None:
+            if index + 1 == len(parts) or not locations or not all(map(in_project, locations)):
+                break
+        elif (spec.origin in {"built-in", "frozen"} or not in_project(spec.origin)
+              or not Path(spec.origin).is_file()):
+            break
+        if index + 1 == len(parts):
+            return
+        if locations is None:
+            break
+    raise BindingConfigError(f"rule_modules entry {name!r} must resolve to a project file.")
 
 
 class ProjectSession:
@@ -73,19 +116,23 @@ class ProjectSession:
     @authoring_run_boundary
     def run_from_yaml(
         self, path: str | Path, target_layer: str, target_table_name: str | None = None,
-        params: dict | None = None, *, accepted_conditions=(),
+        params: dict | None = None, *, mode="overwrite", accepted_conditions=(),
     ) -> ProjectRun:
         """Publish a project pipeline and return its run ID and physical target."""
         binding = self._binding
+        if mode not in ("overwrite", "append"):
+            raise ValueError(f"Unsupported write mode {mode!r}; expected overwrite or append.")
         with binding.operation():
             source = binding.project_root / path
             table = source.stem if target_table_name is None else target_table_name
             _validate_destination(target_layer, table)
             if not source.is_file():
                 raise FileNotFoundError(source)
+            if mode == "append" and binding.runtime is not None:
+                raise ValueError("The Spark runtime does not support a project write mode of append.")
             env = self._resolve_environment()
             if binding.runtime is None:
-                return self._publish_sql(source, target_layer, table, params, env, accepted_conditions)
+                return self._publish_sql(source, target_layer, table, params, env, mode, accepted_conditions)
 
             target = binding.resolve_destination(target_layer, table)
             # Let the engine merge params and load the YAML exactly once. Its hook
@@ -100,6 +147,8 @@ class ProjectSession:
                 if sink.get("type") in ("jdbc", "postgres"):
                     target = f"{sink.get('schema') or target_layer}.{sink.get('table') or table}"
                 for module in binding.rule_modules:
+                    _validate_rule_module(module, binding.project_root)
+                for module in binding.rule_modules:
                     import_module(module)
 
             run_id = binding.runtime.run_from_yaml(
@@ -107,7 +156,7 @@ class ProjectSession:
             )
             return ProjectRun(run_id, target)
 
-    def _publish_sql(self, source, layer, table, params, env, accepted_conditions):
+    def _publish_sql(self, source, layer, table, params, env, mode, accepted_conditions):
         binding = self._binding
         settings = binding.stage_settings.get(env, {})
         defaults = settings.get("params")
@@ -117,7 +166,6 @@ class ProjectSession:
         allow_raw_sql = resolve_allow_raw_sql(settings)
         schema = load_schema(str(source), params=merged, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
         parsed = parse_to_ir(schema)
-        mode = merged.get("write_mode", "overwrite")
         check = pipeline.preflight(
             parsed, binding.connector, action="publish", mode=mode,
             accepted_conditions=accepted_conditions, allow_raw_sql=allow_raw_sql,

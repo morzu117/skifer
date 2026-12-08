@@ -265,6 +265,7 @@ def test_sql_binding_refuses_rule_before_import(sql_project, monkeypatch):
     session, db, root = sql_project
     imported = Mock()
     monkeypatch.setattr(project_session, "import_module", imported)
+    assert session._binding.rule_modules == ("rules.orders",)
     write = Mock()
     monkeypatch.setattr(db, "write_table", write)
     path = _pipeline_file(root, _ORDERS + "business_rules: [flag_order]\n")
@@ -276,7 +277,7 @@ def test_sql_binding_refuses_rule_before_import(sql_project, monkeypatch):
 
 @pytest.mark.parametrize(("extra", "params", "reason"), [
     ("data_product: {id: order, version: 1.0.0, owner: sales}\n", {}, "data_product"),
-    ("", {"write_mode": "merge"}, "write mode 'merge'"),
+    ("", {"mode": "merge"}, "write mode 'merge'"),
 ])
 def test_sql_refuses_before_staging(sql_project, monkeypatch, extra, params, reason):
     session, db, root = sql_project
@@ -285,8 +286,43 @@ def test_sql_refuses_before_staging(sql_project, monkeypatch, extra, params, rea
         monkeypatch.setattr(db, name, getattr(effects, name), raising=False)
     path = _pipeline_file(root, _ORDERS + extra)
     with pytest.raises(ValueError, match=reason):
-        session.run_from_yaml(path, "silver", params=params)
+        session.run_from_yaml(path, "silver", **params)
     assert effects.mock_calls == []
+
+
+def test_write_mode_template_does_not_select_publication_mode(sql_project):
+    session, db, root = sql_project
+    path = _pipeline_file(root, _ORDERS.replace("[amount, amount]", '[amount, "{{ write_mode }}"]'))
+    db.connection.execute("CREATE TABLE silver.orders AS SELECT 0 AS append")
+    session.run_from_yaml(path, "silver", params={"write_mode": "append"})
+    assert session.preview("silver", "orders") == [{"append": 7}]
+    session.run_from_yaml(path, "silver", params={"write_mode": "append"}, mode="append")
+    assert session.preview("silver", "orders") == [{"append": 7}, {"append": 7}]
+
+
+def test_invalid_mode_precedes_stage_detection_and_loading(sql_project, mocker):
+    session, db, root = sql_project
+    stage = mocker.spy(session, "_resolve_environment")
+    load = mocker.patch("skifer.project_session.load_schema")
+    write = mocker.spy(db, "write_table")
+    with pytest.raises(ValueError, match="write mode 'drop'"):
+        session.run_from_yaml(_pipeline_file(root, _ORDERS), "silver", mode="drop")
+    stage.assert_not_called()
+    load.assert_not_called()
+    write.assert_not_called()
+
+
+def test_unadvertised_append_refused_by_preflight(sql_project, monkeypatch, mocker):
+    from skifer.core.pipeline import PublicationRefused
+
+    session, db, root = sql_project
+    monkeypatch.setattr(db, "capabilities", ConnectorCapabilities("duckdb", {"overwrite"}))
+    publish = mocker.patch("skifer.project_session.pipeline.publish")
+    destination = mocker.spy(session._binding, "resolve_destination")
+    with pytest.raises(PublicationRefused, match="Connector does not support write mode 'append'"):
+        session.run_from_yaml(_pipeline_file(root, _ORDERS), "silver", mode="append")
+    destination.assert_not_called()
+    publish.assert_not_called()
 
 
 def test_run_merges_params_once_and_preserves_conditions(sql_project, monkeypatch):
@@ -372,6 +408,23 @@ def test_identical_notebook_spark_duckdb(tmp_path, monkeypatch, spark):
         spark.sql(f"DROP DATABASE {schema} CASCADE")
 
 
+@pytest.fixture
+def local_rule_modules(tmp_path, monkeypatch, request):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "__init__.py").touch()
+    (rules / "orders.py").touch()
+    installed = tmp_path / ".venv/lib/site-packages"
+    installed.mkdir(parents=True)
+    (installed / "installed_rule.py").touch()
+    monkeypatch.syspath_prepend(str(installed))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for module in ("rules", "rules.orders"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+        request.addfinalizer(lambda name=module: sys.modules.pop(name, None))
+
+
+@pytest.mark.usefixtures("local_rule_modules")
 def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, monkeypatch, mocker):
     from skifer import project_session
     from skifer.core import schema_loader
@@ -385,7 +438,9 @@ def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, mon
     engine.monitor = None
     engine.context.config = {"environments": {"test": {"params": {"threshold": 100}}}}
     execute = mocker.patch.object(engine._patterns, "run_process_to_table")
+    import_rule = project_session.import_module
     imported = mocker.patch.object(project_session, "import_module")
+    imported.side_effect = import_rule
     loader = mocker.spy(schema_loader, "load_schema")
     db = DuckDBConnector()
     binding = api.Binding(db, engine.certification_store, runtime=engine, owned=[db.close])
@@ -398,6 +453,22 @@ def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, mon
             session.run_from_yaml(path, "silver")
         imported.assert_not_called()
         execute.assert_not_called()
+        registry = engine.certification_store
+        engine.certification_store = None
+        with pytest.raises(ResourceUnavailable, match="certification store"):
+            session.run_from_yaml(path, "silver")
+        imported.assert_not_called()
+        execute.assert_not_called()
+        engine.certification_store = registry
+        path.write_text(_ORDERS)
+        for invalid in ("os", "json", "sys", "yaml", "installed_rule", "missing_skifer_rule", "yaml.missing_rule"):
+            binding.rule_modules = ("rules.orders", invalid)
+            with pytest.raises(api.BindingConfigError, match=invalid):
+                session.run_from_yaml(path, "silver")
+            imported.assert_not_called()
+            execute.assert_not_called()
+            assert "rules" not in sys.modules
+        binding.rule_modules = ("rules.orders",)
         path.write_text(_ORDERS.replace(":0", ":{{ threshold }}"))
         loader.reset_mock()
         result = session.run_from_yaml(path, "silver", params={"threshold": 5})

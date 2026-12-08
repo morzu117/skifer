@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 50.8 (part B) — SQL project runs select overwrite or append through the keyword-only `mode` argument. Spark checks every declared rule module belongs to the project before importing any of them.
 - Plan 49.7 (part A, D5) — Factory failures discard the original exception. Closed bindings reject fresh connector method lookups. Document operator control of the startup root, serialized operations and the lifetime of nested resources.
 - Plan 49.6 (part C, D4) — Qualified warehouse reads, ordinary views and 39 three-way parity cases on a real SQL warehouse. Append and overwrite remain refused because the caller-transaction conformance check failed on its default Delta marker table.
 - Plan 49.6 (part B) — Document caller ownership of warehouse result cursors and reject semicolons in view names before execution.
