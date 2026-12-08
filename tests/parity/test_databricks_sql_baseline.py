@@ -80,3 +80,21 @@ def test_databricks_sql_baseline_bytes():
             )
             pytest.fail(b"".join(diff).decode("utf-8", errors="backslashreplace"))
     assert set(GOLDENS.iterdir()) == expected, "Unexpected Databricks golden files"
+
+
+def test_databricks_goldens_disable_git_text_conversion():
+    import shutil
+    import subprocess
+
+    root = Path(__file__).resolve().parents[2]
+    paths = sorted(path.relative_to(root).as_posix() for path in GOLDENS.resolve().rglob("*.sql"))
+    assert paths
+    if shutil.which("git") and (root / ".git").exists():
+        result = subprocess.run(
+            ["git", "check-attr", "text", "--", *paths], cwd=root,
+            check=True, capture_output=True, text=True,
+        )
+        assert result.stdout.splitlines() == [f"{path}: text: unset" for path in paths]
+    else:
+        rules = (root / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        assert "tests/parity/goldens/**/*.sql -text" in rules

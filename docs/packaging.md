@@ -198,3 +198,5 @@ Au moins un test marqué pour cette surface doit réussir. Si la sélection est
 vide, si tous ses tests sont sautés ou si seule une autre surface réussit, la
 session échoue avec `Live qualification did not execute: warehouse`. En dehors
 de ces jobs, laisser la variable absente pour conserver le comportement de pytest.
+La garde vérifie uniquement qu’au moins un test marqué `live(<surface>)` a réussi : même un test vide la satisfait.
+Chaque test doit appeler la surface et vérifier un identifiant qu’elle a émis, comme le `statement_id` renvoyé par le warehouse que vérifiera le test de 49.6.

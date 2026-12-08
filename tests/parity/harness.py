@@ -130,6 +130,9 @@ def _assert_declared_schema(yaml_text, dataframe, spark_sql, duck_description):
     routes = (dataframe.dtypes, spark_sql.dtypes,
               [(name, str(dtype)) for name, dtype, *_ in duck_description])
     for index, (route, fields) in enumerate(zip(("Spark DataFrame", "Spark SQL", "DuckDB"), routes)):
+        present = [name for name, _ in fields]
+        for column in expected_types:
+            assert column in present, f"{route} missing column {column!r}; present columns: {present!r}"
         assert [name for name, _ in fields] == columns, route
         types = dict(fields)
         for column, expected in expected_types.items():

@@ -339,3 +339,14 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
     assert len(MATRIX["duckdb"]) == 62
+
+
+def test_declared_schema_reports_missing_typed_column():
+    from types import SimpleNamespace
+    from tests.parity.harness import _assert_declared_schema
+
+    declaration = _yaml(select_final=[["amount", "total", ["cast:double"]]])
+    spark_result = SimpleNamespace(dtypes=[("total", "double")])
+    with pytest.raises(AssertionError) as error:
+        _assert_declared_schema(declaration, spark_result, spark_result, [("amount", "DOUBLE")])
+    assert "DuckDB missing column 'total'; present columns: ['amount']" in str(error.value)
