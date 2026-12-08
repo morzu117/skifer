@@ -110,6 +110,11 @@ def _raise_if_distribution_missing(name, exc):
     if not missing.startswith("skifer."):
         return
     distribution = _distribution_of(missing)
+    if distribution == "skifer" and _distribution_of(name) == "skifer-databricks":
+        raise ModuleNotFoundError(
+            f"`{name}` requires the `{distribution}` distribution: "
+            "`pip install 'skifer-databricks[services]'`.", name=missing,
+        ) from exc
     raise ModuleNotFoundError(
         f"`{name}` ships in the `{distribution}` distribution: "
         f"`{_install_hint(missing, distribution)}` "

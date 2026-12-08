@@ -68,6 +68,7 @@ IMPORT_NAMES = {
     "python-dotenv": "dotenv",
     "google-generativeai": "google",
     "fpdf2": "fpdf",
+    "databricks-sql-connector": "databricks",
     "databricks-sdk": "databricks",
     "databricks-connect": "databricks",
     "opentelemetry-sdk": "opentelemetry",
@@ -474,6 +475,77 @@ def check_databricks_boundary(python: pathlib.Path) -> list[str]:
     return problems
 
 
+DATABRICKS_INSTALL_PROBE = r'''
+import importlib, json, runpy, sys
+from importlib import metadata
+
+stage, expected, modules = sys.argv[1:]
+runpy.run_path("installed_duckdb.py")["check_install"](json.loads(expected))
+from databricks import sql
+assert callable(sql.connect)
+excluded = {"pyspark", "delta-spark"}
+if stage != "serving":
+    excluded.update(("databricks-connect", "mlflow"))
+if stage == "base":
+    excluded.update(("skifer", "databricks-sdk"))
+installed = {d.metadata["Name"].lower().replace("_", "-") for d in metadata.distributions()}
+assert not installed & excluded, sorted(installed & excluded)
+
+for module in json.loads(modules):
+    if stage == "base":
+        try:
+            importlib.import_module(module)
+        except ModuleNotFoundError as exc:
+            assert "`skifer` distribution" in str(exc) and "skifer-databricks[services]" in str(exc), exc
+        else:
+            raise AssertionError(f"{module} imported without governed services")
+    else:
+        importlib.import_module(module)
+if stage != "base":
+    import skifer.services
+forbidden = {"pyspark", "mlflow"} if stage != "serving" else set()
+if stage == "base":
+    forbidden.add("skifer.services")
+assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+print(json.dumps({"driver": metadata.version("databricks-sql-connector")}))
+'''
+
+
+def check_databricks_installs(built, work):
+    """Resolve each extra independently, constraining sibling wheels to local candidates."""
+    from hashlib import sha256
+
+    (work / "installed_duckdb.py").write_bytes((ROOT / "scripts/installed_duckdb.py").read_bytes())
+    constraints = work / "candidates.txt"
+    constraints.write_text("".join(
+        f"{name} @ {path.resolve().as_uri()}\n" for name, path in built.items()
+    ))
+    hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in built.items()}
+    sections = {}
+    for stage, siblings in (("base", ()), ("services", ("skifer",)),
+                            ("serving", ("skifer", "skifer-engine"))):
+        python = _make_venv(work / stage)
+        pip = [python, "-I", "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+        # The ensurepip resolver in Python 3.12 (pip 25.0.1) crashes on a direct
+        # wheel constraint when a transitive requirement requests its extras.
+        subprocess.run([*pip, "pip>=26.3"], check=True, cwd=work)
+        requirement = "skifer-databricks" if stage == "base" else f"skifer-databricks[{stage}]"
+        subprocess.run([*pip, "-c", constraints, requirement], check=True, cwd=work)
+        expected = {name: hashes[name] for name in ("skifer-core", "skifer-databricks", *siblings)}
+        result = subprocess.run(
+            [python, "-I", "-c", DATABRICKS_INSTALL_PROBE, stage, json.dumps(expected),
+             json.dumps([*DATABRICKS_MODULES, "skifer.serving"])],
+            cwd=work, text=True, capture_output=True,
+        )
+        label = f"installed skifer-databricks ({stage})"
+        if result.returncode:
+            sections[label] = [result.stderr.strip()]
+        else:
+            driver = json.loads(result.stdout)["driver"]
+            sections[f"{label}, DB-API {driver}"] = []
+    return sections
+
+
 # ---------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -507,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
         report["governed without engine: Databricks boundary"] = check_databricks_boundary(
             governed_venv
         )
+        with tempfile.TemporaryDirectory(prefix="skifer-databricks-") as db_dir:
+            report.update(check_databricks_installs(built, pathlib.Path(db_dir)))
         from installed_duckdb import run_recipe
 
         manifest = args.manifest

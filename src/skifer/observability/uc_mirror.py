@@ -3,8 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from skifer import _raise_if_distribution_missing
 from skifer.core.sql_compiler import quote_fqn, sql_literal
-from skifer.observability.certification_store import Certification
+
+try:
+    from skifer.observability.certification_store import Certification
+except ModuleNotFoundError as exc:
+    _raise_if_distribution_missing(__name__, exc)
+    raise
 
 _ALLOWED = frozenset(
     {"skifer_owner", "skifer_domain", "contract_version", "certification", "definition_hash"}

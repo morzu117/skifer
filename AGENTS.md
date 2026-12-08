@@ -426,7 +426,7 @@ An environment in `config.yaml` may declare an optional `params:` mapping; these
 - **Deploy**: `log_agent(config, models_dir, llm_endpoint, registered_model_name=…)` (`serving/deploy.py`) logs artifacts, `model_config`, resources and pinned requirements; `scripts/deploy_to_databricks.py` wraps it. Runbook, Genie space and supervisor: `docs/databricks_supervisor.md`.
 - **LLM provider**: `DatabricksProvider` in `llm_provider.py` — OpenAI-compatible client pointing at `{DATABRICKS_HOST}/serving-endpoints`. No default model: `model=` or `DATABRICKS_LLM_MODEL` is required.
 - **Certification store**: `default_certification_store(engine)` — SQLite locally, Delta in `<catalog>._skifer_certification` on Databricks. `uc_certification_tags: true` tags each promoted table in Unity Catalog (best-effort).
-- **Install**: `pip install "skifer-databricks[serving]"` adds MLflow, OpenAI, Databricks Connect and bare `skifer-engine`; never combine it with `skifer-engine[spark]`.
+- **Install**: `pip install skifer-databricks` installs the SQL DB-API driver and language core. Use `skifer-databricks[services]` for workspace and UC helpers. `pip install "skifer-databricks[serving]"` includes services and adds MLflow, OpenAI, Databricks Connect and bare `skifer-engine`; never combine it with `skifer-engine[spark]`.
 
 ### Metric views for Genie (Plan 42)
 

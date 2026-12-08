@@ -23,7 +23,13 @@ import re
 
 import yaml
 
-from skifer.semantic.resolver import QueryResolver, SemanticQueryError
+from skifer import _raise_if_distribution_missing
+
+try:
+    from skifer.semantic.resolver import QueryResolver, SemanticQueryError
+except ModuleNotFoundError as exc:
+    _raise_if_distribution_missing(__name__, exc)
+    raise
 
 # Même contrainte que SemanticValidator._SAFE_IDENTIFIER : un nom de dimension, de
 # mesure ou de vue devient un identifiant SQL dans le DDL généré ici.

@@ -1,7 +1,7 @@
 # Installing Skifer on Databricks
 
 The Skifer pipeline runtime is published on PyPI as `skifer-engine`; Databricks platform
-helpers are published as `skifer-databricks`. No token or manually built wheel is needed.
+helpers are available with `skifer-databricks[services]`. The bare package installs the SQL DB-API driver. No token or manually built wheel is needed.
 
 ## Prerequisites
 
@@ -77,7 +77,8 @@ time, so version constraints stay consistent:
 
 | Feature | Install |
 |---|---|
-| Databricks workspace API (SQL warehouses, materialized views) | `skifer-databricks` |
+| SQL warehouse DB-API driver | `skifer-databricks` |
+| Databricks workspace API (SQL warehouses, materialized views) | `skifer-databricks[services]` |
 | LLM — OpenAI | `skifer[llm-openai]` |
 | LLM — Anthropic | `skifer[llm-anthropic]` |
 | LLM — Google Gemini | `skifer[llm-google]` |
@@ -90,7 +91,7 @@ time, so version constraints stay consistent:
 Combine them in one install:
 
 ```python
-%pip install skifer-databricks "skifer[llm-anthropic]"
+%pip install "skifer-databricks[services]" "skifer[llm-anthropic]"
 dbutils.library.restartPython()
 ```
 
@@ -98,7 +99,7 @@ The same names work in the cluster **Libraries** tab, in the PyPI package field.
 
 Do not install `skifer-databricks[serving]` on a cluster: it adds `databricks-connect`, which must
 not sit next to the runtime's own PySpark. That extra is for the serving endpoint; from a notebook,
-install `skifer-engine skifer-databricks "mlflow>=3,<4" "openai>=1.0"` instead. See
+install `skifer-engine "skifer-databricks[services]" "mlflow>=3,<4" "openai>=1.0"` instead. See
 [Skifer behind a Databricks supervisor](databricks_supervisor.md).
 
 ---

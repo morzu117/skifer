@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+- Plan 49.6 (part A) — Direct users of `pip install skifer-databricks` who use workspace helpers, Unity Catalog mirroring, query history or metric views must install `pip install 'skifer-databricks[services]'`. The bare distribution now installs the SQL DB-API driver and language core. Existing `skifer[databricks]` and serving installations retain their helpers.
 - Plan 50.7 (part B) — every engine entry (process-to-table, materialized view, split, union, streaming, preloaded DataFrames) checks the authoring policy before any effect (no namespace, clone, read, staging or DDL on refusal); a waiver never grants a capability to a target; migration guide in `docs/strict_authoring.md`.
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 

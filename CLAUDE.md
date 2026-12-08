@@ -184,7 +184,9 @@ pytest tests/test_core.py          # single file
 ruff check src/                    # lint
 pip install -e ".[dev]"            # dev mode
 pip install -e ".[llm-anthropic]"  # with LLM support (also: llm-openai, llm-google, semantic-full)
-pip install "skifer-databricks[serving]" # MLflow 3 + OpenAI + Connect + bare engine; never with skifer-engine[spark]
+pip install skifer-databricks            # SQL DB-API driver and language core
+pip install "skifer-databricks[services]" # governed layer and workspace SDK
+pip install "skifer-databricks[serving]" # services + MLflow 3 + OpenAI + Connect + bare engine; never with skifer-engine[spark]
 pip install -e ".[api]"            # FastAPI + Uvicorn for the loopback local API
 pip install -e ".[docs]"           # mkdocs + material theme
 mkdocs build --strict              # build the site; must stay warning-free

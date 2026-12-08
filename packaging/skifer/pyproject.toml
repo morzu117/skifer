@@ -55,7 +55,7 @@ llm-openai = ["openai>=1.0.0"]
 llm-anthropic = ["anthropic>=0.30.0"]
 llm-google = ["google-generativeai>=0.5.0"]
 semantic-pdf = ["fpdf2>=2.7.0", "matplotlib>=3.7.0"]
-databricks = ["skifer-databricks==4.2.0"]
+databricks = ["skifer-databricks[services]==4.2.0"]
 # The MLflow serving layer now lives in the skifer-databricks distribution.
 serving = ["skifer-databricks[serving]==4.2.0"]
 tracing = [

@@ -207,12 +207,19 @@ def test_packaging_wheels_are_disjoint():
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
 def test_all_packaging_distributions_share_one_version():
+    from packaging.requirements import Requirement
+
     # The distributions pin each other by exact version; a drifting pair would be
     # unco-installable. Keep every [project] version aligned.
     versions = {}
     for pyproject in sorted((ROOT / "packaging").glob("*/pyproject.toml")):
         project = _load(str(pyproject.relative_to(ROOT)))["project"]
         versions[project["name"]] = project["version"]
+        groups = [project.get("dependencies", []), *project.get("optional-dependencies", {}).values()]
+        for requirements in groups:
+            for requirement in map(Requirement, requirements):
+                if requirement.name.lower().startswith("skifer"):
+                    assert str(requirement.specifier) == f"=={project['version']}", requirement
     assert len(set(versions.values())) == 1, versions
     shared = next(iter(versions.values()))
     # The dev root pyproject is the single source of truth release.py bumps from;
@@ -225,7 +232,12 @@ def test_all_packaging_distributions_share_one_version():
     engine = _load("packaging/skifer-engine/pyproject.toml")["project"]
     assert f"skifer=={shared}" in engine["dependencies"]
     databricks = _load("packaging/skifer-databricks/pyproject.toml")["project"]
-    assert f"skifer=={shared}" in databricks["dependencies"]
+    assert databricks["dependencies"] == [
+        f"skifer-core[dialects]=={shared}", "databricks-sql-connector>=4.1.2,<5"
+    ]
+    assert databricks["optional-dependencies"]["services"] == [
+        f"skifer=={shared}", "databricks-sdk>=0.20.0"
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -486,6 +498,7 @@ def test_databricks_platform_and_engine_extras_have_connect_safe_dependencies():
     engine = _load("packaging/skifer-engine/pyproject.toml")["project"]
     databricks = _load("packaging/skifer-databricks/pyproject.toml")["project"]
 
+    assert _check_wheels_module().IMPORT_NAMES["databricks-sql-connector"] == "databricks"
     assert governed["optional-dependencies"]["spark"] == [
         f"skifer-engine[spark]=={version}"
     ]
@@ -493,7 +506,7 @@ def test_databricks_platform_and_engine_extras_have_connect_safe_dependencies():
         f"skifer-engine[spark]=={version}"
     ]
     assert governed["optional-dependencies"]["databricks"] == [
-        f"skifer-databricks=={version}"
+        f"skifer-databricks[services]=={version}"
     ]
     assert governed["optional-dependencies"]["serving"] == [
         f"skifer-databricks[serving]=={version}"
@@ -502,10 +515,16 @@ def test_databricks_platform_and_engine_extras_have_connect_safe_dependencies():
     assert engine["optional-dependencies"]["spark"] == [
         "pyspark>=3.3.0", "delta-spark>=2.0.0"
     ]
+    # The DB-API base excludes the governed layer, SDK, Spark, Connect and MLflow.
     assert databricks["dependencies"] == [
+        f"skifer-core[dialects]=={version}", "databricks-sql-connector>=4.1.2,<5"
+    ]
+    assert databricks["optional-dependencies"]["services"] == [
         f"skifer=={version}", "databricks-sdk>=0.20.0"
     ]
+    # Connect supplies its own PySpark. Serving must use the bare engine.
     assert databricks["optional-dependencies"]["serving"] == [
+        f"skifer=={version}", "databricks-sdk>=0.20.0",
         "mlflow>=3.0,<4",
         "openai>=1.0.0",
         "databricks-connect>=16.1",

@@ -14,8 +14,9 @@ remains `skifer` in every case.
 | Local API | `pip install 'skifer[api]'` | The governed layer plus FastAPI and Uvicorn |
 | Local PySpark and Delta | `pip install 'skifer-engine[spark]'` | The pipeline engine plus PySpark and Delta |
 | Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
-| Databricks workspace helpers only | `pip install skifer-databricks` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
-| Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
+| Databricks SQL warehouse driver | `pip install skifer-databricks` | SQL DB-API driver and language core with dialects |
+| Databricks workspace helpers | `pip install 'skifer-databricks[services]'` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
+| Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | Workspace services, MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
 | Snowflake | `pip install skifer-snowflake` | The external Snowflake connector and the language core |
 | Microsoft Fabric Warehouse | `pip install skifer-fabric` | The external Fabric connector and the language core; **not yet published (Plan 48 D4: real Warehouse run 48.9 first)** |

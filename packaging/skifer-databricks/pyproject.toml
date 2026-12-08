@@ -14,10 +14,9 @@ authors = [
 ]
 keywords = ["databricks", "mlflow", "model-serving", "genie", "responses-agent", "semantic-layer"]
 requires-python = ">=3.10"
-# Databricks platform helpers depend on the governed layer and workspace SDK only.
 dependencies = [
-    "skifer==4.2.0",
-    "databricks-sdk>=0.20.0",
+    "skifer-core[dialects]==4.2.0",
+    "databricks-sql-connector>=4.1.2,<5",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -36,9 +35,15 @@ Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
 
 [project.optional-dependencies]
+services = [
+    "skifer==4.2.0",
+    "databricks-sdk>=0.20.0",
+]
 # databricks-connect brings its own pyspark. The bare engine supplies SkiferEngine
 # without pulling pyspark/delta-spark, avoiding the incompatible classic runtime.
 serving = [
+    "skifer==4.2.0",
+    "databricks-sdk>=0.20.0",
     "mlflow>=3.0,<4",
     "openai>=1.0.0",
     "databricks-connect>=16.1",
