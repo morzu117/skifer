@@ -102,6 +102,7 @@ class Binding:
         certification_store,
         *,
         runtime=None,
+        unity_catalog_services: Iterable[str] = (),
         resolve_destination: Callable[[str, str], str] | None = None,
         owned: Iterable[Callable[[], None]] = (),
     ):
@@ -116,6 +117,7 @@ class Binding:
         self._lock = RLock()
         self.provider_stages: tuple[str, ...] = ()
         self.project_environments: tuple[tuple[str, str | None], ...] = ()
+        self.unity_catalog_services = frozenset(unity_catalog_services)
         self._closed = False
         self._connector = _Connector(self, connector)
         self._store = _Resource(self, certification_store)
@@ -280,6 +282,7 @@ def _legacy_binding(config: Path) -> Binding:
             connector,
             engine.certification_store,
             runtime=engine,
+            unity_catalog_services=("metric views", "tags", "lineage") if not engine.is_local else (),
             resolve_destination=lambda layer, table: connector.resolve_fqn(
                 f"{engine.get_target_schema(layer)}.{table}"
             ),

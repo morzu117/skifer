@@ -207,7 +207,7 @@ class CandidateValidator:
         """
         t = self.thresholds
         if execute:
-            sql = level1_sql(candidate)
+            sql = level1_sql(candidate, dialect=self.engine.dialect)
             hashes = [self._stability_run(candidate, sql) for _ in range(t.stability_runs)]
         else:
             runs = self.store.list_runs(candidate.candidate_id, purpose="stability")
@@ -241,7 +241,7 @@ class CandidateValidator:
 
     # --- report ------------------------------------------------------------------------
 
-    def validate(self, candidate_id: str, *, execute: bool = True) -> ValidationReport:
+    def validate(self, candidate_id: str, *, execute: bool = True, before_stability=None) -> ValidationReport:
         candidate = self.store.get_candidate(candidate_id)
         if candidate is None:
             raise KeyError(f"Unknown candidate {candidate_id!r}.")
@@ -253,6 +253,8 @@ class CandidateValidator:
         elif not frequency.passed:
             outcome = "pending"
         if coherence.passed and frequency.passed:
+            if before_stability is not None:
+                before_stability()
             stability = self.stability(candidate, execute=execute)
             outcome = "validated" if stability.passed else "needs_review"
             if stability.reasons[0]["code"] == "stability_not_measured":

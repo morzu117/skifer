@@ -93,7 +93,7 @@ def test_missing_subcommand_and_bad_kind_are_usage_errors(project, monkeypatch, 
 
 
 @pytest.fixture
-def portable_cli(project, monkeypatch):
+def portable_command(project, monkeypatch):
     support = project / "support"
     support.mkdir()
     (support / "sitecustomize.py").write_text("""
@@ -127,11 +127,16 @@ environments:
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(support), os.environ.get("PYTHONPATH", "")]))
 
     def run(*args):
-        return subprocess.run([str(Path(sys.executable).with_name("skifer")), "knowledge", *args],
+        return subprocess.run([str(Path(sys.executable).with_name("skifer")), *args],
                               capture_output=True, text=True, timeout=30)
 
     yield run
     assert not (project / "blocked-import").exists()
+
+
+@pytest.fixture
+def portable_cli(portable_command):
+    return lambda *args: portable_command("knowledge", *args)
 
 
 def test_knowledge_sync_models_without_engine(project, portable_cli):
@@ -214,3 +219,18 @@ def test_legacy_schema_sync_indexes_catalog_table_in_delta(project, monkeypatch,
     ids = {node.node_id for node in default_knowledge_store(runtime).list_nodes()}
     assert {"table:main.gold.shipments", "column:main.gold.shipments.tracking"} <= ids
     assert not (project / ".skifer_knowledge.db").exists()
+
+def test_explicit_legacy_knowledge_project_from_another_directory(project, portable_cli, monkeypatch):
+    monkeypatch.delenv("SKIFER_PROVIDER")
+    config = project / "operator.yaml"
+    config.write_text("environments: {local: {catalog: null}}")
+    caller = project / "elsewhere"
+    caller.mkdir()
+    monkeypatch.chdir(caller)
+    result = portable_cli("sync", "--config", str(config), "--json")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["added"] == 6
+    with sqlite3.connect(project / ".skifer_knowledge.db") as db:
+        assert db.execute("SELECT count(*) FROM knowledge_nodes WHERE node_id = ?",
+                          ("metric:sales.orders.total_revenue",)).fetchone() == (1,)
+    assert not (caller / ".skifer_knowledge.db").exists()

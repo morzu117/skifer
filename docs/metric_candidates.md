@@ -88,6 +88,38 @@ The fallback only triggers on `no_model`, or on `needs_clarification` without a 
 | 1 — `promoted` | `candidates validate` when all criteria pass, or a human `approve` | a view and a Unity Catalog metric view in `<schema>_candidates`, tagged `certification = CANDIDATE` | no |
 | 2 — certified | a human, through a pull request | the pipeline YAML and semantic model written by `candidates promote` under `.drafts/`, merged, then `semantic sync --promote` | yes |
 
+### Project binding and level 1 publication
+
+Every `skifer candidates` command opens the operator-selected project binding. With
+`providers:`, the selected stage supplies the validation thresholds, identity policy and
+storage settings. Candidate and knowledge stores default to SQLite in the project directory
+when the binding has no remote Spark runtime. Delta storage requires a non-local Spark runtime
+with a catalog. Historical projects retain their Spark runtime and store selection.
+
+| Target | Capabilities required for the whole promotion |
+|---|---|
+| No catalog | Ordinary view publication. The report includes the local metric-view skip note. |
+| With a catalog | Ordinary view publication, the Databricks dialect, Unity Catalog metric views and Unity Catalog tags on both views. |
+
+A provider factory declares ordinary view support through its connector's
+`create_or_replace_view` method and UC services through
+`Binding(..., unity_catalog_services={"metric views", "tags"})`. The historical remote Spark
+binding supplies these services. Level 1 reads its lineage evidence from the knowledge index.
+A separate `knowledge sync --schema` requests live UC lineage and requires that service and runtime.
+
+Both `validate` and `approve` refuse the entire promotion if a required capability is missing.
+The diagnostic names the missing capability. No DDL, stability run, score update, decision event
+or index update is written for that refusal. The CLI returns `1`. The existing batch priority
+for `validate` still gives `2` if another candidate moved to `needs_review`.
+
+A backend can still fail after preflight, for example on a permission check. DDL runs in order.
+The diagnostic reports the failed statement number and the number of preceding statements that
+completed. Those objects or tags can remain in the catalog. Inspect the failed statement's
+target before retrying. The registry records a `promotion` run with the backend exception class.
+The candidate retains its prior state and score. Any stability measurements already completed
+remain in the run history. The promotion writes its decision events and updates the index only
+after all DDL succeeds.
+
 **Level 1.**
 
 - The level 1 SQL is `compile_select()` of the candidate's `schema_dict`, the same function the

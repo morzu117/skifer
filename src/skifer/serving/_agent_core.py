@@ -59,7 +59,7 @@ def build_hub(
     return hub
 
 
-def _build_candidate_agent(engine: Any, semantic: Any, llm: Any) -> Any:
+def _build_candidate_agent(engine: Any, semantic: Any, llm: Any, *, index=None, store=None) -> Any:
     """The Plan 44 fallback agent, or None — nothing is opened when ``candidate_fallback`` is off."""
     from skifer.core.config import candidate_fallback_mode
 
@@ -71,12 +71,11 @@ def _build_candidate_agent(engine: Any, semantic: Any, llm: Any) -> Any:
     from skifer.candidates import default_candidate_store
     from skifer.knowledge import KnowledgeIndex, default_knowledge_store
 
+    if index is None:
+        index = KnowledgeIndex.from_config(default_knowledge_store(engine),
+                                           env_config if isinstance(env_config, dict) else None)
     return MetricCandidateAgent(
-        semantic,
-        llm,
-        KnowledgeIndex.from_config(default_knowledge_store(engine),
-                                   env_config if isinstance(env_config, dict) else None),
-        default_candidate_store(engine),
+        semantic, llm, index, store if store is not None else default_candidate_store(engine),
         policy=getattr(semantic.tracer, "attribute_policy", None),
     )
 

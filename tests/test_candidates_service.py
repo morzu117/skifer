@@ -439,3 +439,30 @@ def test_demote_drops_views_and_history_tells_replacement(full, store, models_di
                     replaced_by="model:sales.orders.total_revenue")
     assert store.list_events(metric_id="model:sales.orders.total_revenue")[0].replaces_metric == (
         z.candidate_id)
+
+
+@pytest.mark.parametrize("services, succeeds", [((), False), (("metric views", "tags"), True)])
+def test_approve_requires_every_uc_service(full, store, models_dir, services, succeeds):
+    from skifer.core.pipeline import PublicationRefused
+    from skifer.core.spark_connector import SparkConnector
+    from skifer.services.binding import Binding
+
+    arbiter, backend, knowledge = full
+    arbiter.binding = Binding(SparkConnector(backend, catalog="main"), object(),
+                              unity_catalog_services=services)
+    candidate = seeded(store, models_dir, state="validated")
+    events = store.list_events(metric_id=candidate.candidate_id)
+    before = knowledge.list_nodes(), knowledge.list_edges()
+    if succeeds:
+        assert arbiter.approve(candidate.candidate_id, decider="alice", reason="ok").state == "promoted"
+        assert len(backend.executed) == 5
+        assert "WITH METRICS" in backend.executed[2]
+        assert all("SET TAGS" in statement for statement in backend.executed[3:])
+    else:
+        with pytest.raises(PublicationRefused, match="metric views, tags"):
+            arbiter.approve(candidate.candidate_id, decider="alice", reason="ok")
+        assert store.get_candidate(candidate.candidate_id) == candidate
+        assert backend.executed == []
+        assert store.list_events(metric_id=candidate.candidate_id) == events
+        assert store.list_runs(candidate.candidate_id) == []
+        assert (knowledge.list_nodes(), knowledge.list_edges()) == before

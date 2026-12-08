@@ -421,3 +421,32 @@ def test_local_level1_view_runs_on_spark(spark):
     finally:
         spark.sql("DROP SCHEMA IF EXISTS plan44_candidates CASCADE")
         spark.sql("DROP SCHEMA IF EXISTS plan44_promotion CASCADE")
+
+
+@pytest.mark.parametrize("dialect, services, expected", [
+    ("databricks", ("metric views",), "tags"),
+    ("databricks", ("tags",), "metric views"),
+    ("duckdb", ("metric views", "tags"), "databricks dialect"),
+])
+def test_apply_measured_report_refuses_missing_capabilities(store, knowledge, dialect, services, expected):
+    from types import SimpleNamespace
+    from skifer.core.connector import ConnectorCapabilities
+    from skifer.core.pipeline import PublicationRefused
+    from skifer.core.spark_connector import SparkConnector
+    from skifer.services.binding import Binding
+
+    backend = RecordingBackend()
+    connector = SparkConnector(backend, catalog="main")
+    connector.capabilities = ConnectorCapabilities(dialect, set())
+    binding = Binding(connector, object(), unity_catalog_services=services)
+    candidate = joined_candidate(stability_score=0.25)
+    store.upsert_candidate(candidate)
+    report = _Report(candidate.candidate_id, "validated")
+    report.criterion = lambda name: SimpleNamespace(reasons=[{"code": "min_stability", "observed": 1.0}])
+    with pytest.raises(PublicationRefused, match=expected):
+        promotion.apply_report(report, store=store, backend=backend, catalog="main", schema="semantic",
+                               clock=lambda: NOW, binding=binding, knowledge_store=knowledge)
+    assert backend.executed == []
+    assert store.get_candidate(candidate.candidate_id) == candidate
+    assert store.list_events(metric_id=candidate.candidate_id) == store.list_runs(candidate.candidate_id) == []
+    assert knowledge.list_nodes() == knowledge.list_edges() == []

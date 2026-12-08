@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 49.8 (part B) — Candidate validation, arbitration, reference sets, evaluation and drift use the project binding and resolved stage.
 - Plan 49.8 (part A) — `knowledge sync` opens the operator-selected project binding and indexes semantic models on SQLite without Spark. Requests for unavailable Unity Catalog access or Delta storage fail before the knowledge store is opened.
 - Plan 50.8 (part B) — SQL project runs select overwrite or append through the keyword-only `mode` argument. Spark checks every declared rule module belongs to the project before importing any of them.
 - Plan 49.7 (part A, D5) — Factory failures discard the original exception. Closed bindings reject fresh connector method lookups. Document operator control of the startup root, serialized operations and the lifetime of nested resources.
@@ -34,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+
+- Plan 49.8 (part B) — Level 1 checks ordinary view and requested Unity Catalog services before measuring stability or publishing. A missing capability leaves the candidate, catalog and index intact. Historical `knowledge sync --config` resolves local artifacts against the specified project.
 
 - Plan 49.7 (part B, re-dev 1) — Pipeline writes reserve startup filenames across case variants and file aliases. Closing or expiring a session immediately revokes the binding while an active job drains. Session-backed quarantine and incident reads materialize before releasing the binding.
 - Plan 49.4 (part A) — semantic queries, certification checks and agent evidence use the same connector-resolved table identities. Historical short-key registry entries require a matching recorded target when a catalog qualifies the table.
