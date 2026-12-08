@@ -1,0 +1,279 @@
+"""Operator-selected, transport-independent execution bindings."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
+from importlib import import_module
+import os
+from pathlib import Path
+import re
+import subprocess
+from threading import RLock
+from typing import Any
+
+from dotenv import dotenv_values, load_dotenv
+import yaml
+
+from skifer.core.connector import ExecutionContract, ExecutionResult, RowsContract
+from skifer.mcp.config import MCPConfigError, _import_target
+
+
+class BindingConfigError(ValueError):
+    """Startup configuration or provider selection was refused."""
+
+
+class BindingFactoryError(RuntimeError):
+    """The selected factory could not be loaded or could not open a binding."""
+
+
+class BindingClosedError(RuntimeError):
+    """The binding no longer admits operations."""
+
+
+class _Resource:
+    """Check at lookup and invocation, including previously captured methods."""
+
+    def __init__(self, binding: Binding, resource: Any):
+        self._binding = binding
+        self._resource = resource
+
+    def __getattr__(self, name):
+        binding = self._binding
+        with binding._lock:
+            binding._check_open()
+            value = getattr(self._resource, name)
+        if not callable(value):
+            return value
+
+        def invoke(*args, **kwargs):
+            with binding._lock:
+                binding._check_open()
+                return value(*args, **kwargs)
+
+        return invoke
+
+
+class _Connector(_Resource):
+    # Explicit protocol methods also support Python 3.12 static protocol checks.
+    def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
+        return self.__getattr__("execute_sql_with_metadata")(sql)
+
+    def fetch_rows(self, result: Any, limit: int) -> list[dict[str, Any]]:
+        return self.__getattr__("fetch_rows")(result, limit)
+
+
+class Binding:
+    """A factory supplies live resources and cleanup callbacks for owned resources."""
+
+    def __init__(
+        self,
+        connector,
+        certification_store,
+        *,
+        runtime=None,
+        resolve_destination: Callable[[str, str], str] | None = None,
+        owned: Iterable[Callable[[], None]] = (),
+    ):
+        if not isinstance(connector, ExecutionContract) or not isinstance(
+            connector, RowsContract
+        ):
+            raise BindingFactoryError(
+                "Binding requires an execution and bounded-row connector."
+            )
+        if certification_store is None:
+            raise BindingFactoryError("Binding requires a certification store.")
+        self._lock = RLock()
+        self._closed = False
+        self._connector = _Connector(self, connector)
+        self._store = _Resource(self, certification_store)
+        self._runtime = None if runtime is None else _Resource(self, runtime)
+        self._destination = resolve_destination
+        self._cleanup = ExitStack()
+        for release in owned:
+            self._cleanup.callback(release)
+
+    def _check_open(self):
+        if self._closed:
+            raise BindingClosedError("Binding has been closed or replaced.")
+
+    @property
+    def connector(self):
+        self._check_open()
+        return self._connector
+
+    @property
+    def execution(self) -> ExecutionContract:
+        return self.connector
+
+    @property
+    def rows(self) -> RowsContract:
+        return self.connector
+
+    @property
+    def certification_store(self):
+        self._check_open()
+        return self._store
+
+    @property
+    def runtime(self):
+        self._check_open()
+        return self._runtime
+
+    def resolve_destination(self, layer: str, table: str) -> str:
+        with self._lock:
+            self._check_open()
+            if self._destination is not None:
+                return self._destination(layer, table)
+            return self.connector.resolve_fqn(f"{layer}.{table}")
+
+    def close(self) -> None:
+        """Invalidate this binding before releasing owned resources in reverse order."""
+        with self._lock:
+            self._closed = True
+            self._cleanup.close()
+
+
+def _validate_options(value):
+    if isinstance(value, dict):
+        for name, child in value.items():
+            if not isinstance(name, str):
+                raise BindingConfigError("Provider option names must be strings.")
+            credential = name.casefold().endswith(("token", "password", "secret", "key"))
+            if credential and child not in (None, "", [], {}):
+                raise BindingConfigError(
+                    "Supply provider credentials through the environment."
+                )
+            _validate_options(child)
+    elif isinstance(value, list):
+        for child in value:
+            _validate_options(child)
+
+
+def _provider_config(raw):
+    if not isinstance(raw, dict):
+        raise BindingConfigError("providers must be a mapping.")
+    for key, spec in raw.items():
+        if not isinstance(key, str) or not key.strip() or ":" in key:
+            raise BindingConfigError("Expected a provider key.")
+        if not isinstance(spec, dict) or set(spec) - {
+            "factory",
+            "options",
+            "environments",
+        }:
+            raise BindingConfigError("Invalid provider fields.")
+        try:
+            target = _import_target(spec.get("factory"), "factory")
+        except MCPConfigError:
+            raise BindingConfigError(
+                "Provider factory must use 'module:callable' syntax."
+            ) from None
+        if not all(part.isidentifier() for part in re.split(r"[.:]", target)):
+            raise BindingConfigError("Invalid dotted provider factory name.")
+        options = spec.get("options", {})
+        if not isinstance(options, dict):
+            raise BindingConfigError("Provider options must be a mapping.")
+        _validate_options(options)
+        envs = spec.get("environments", [])
+        if not isinstance(envs, list) or not all(
+            isinstance(e, str) and e.strip() for e in envs
+        ):
+            raise BindingConfigError("Provider environments must be a list of names.")
+    return raw
+
+
+def _legacy_binding(config: Path) -> Binding:
+    from skifer.core.spark_connector import SparkConnector
+    from skifer.services.execution import _default_engine_factory
+
+    engine = _default_engine_factory(str(config), None)
+    with ExitStack() as cleanup:
+        cleanup.callback(engine.certification_store.close)
+        cleanup.callback(engine.monitor.history.close)
+        if engine.is_local:
+            cleanup.callback(engine.spark.stop)
+        connector = SparkConnector(engine.backend, catalog=engine.db)
+        binding = Binding(
+            connector,
+            engine.certification_store,
+            runtime=engine,
+            resolve_destination=lambda layer, table: connector.resolve_fqn(
+                f"{engine.get_target_schema(layer)}.{table}"
+            ),
+        )
+        binding._cleanup.enter_context(cleanup.pop_all())
+    return binding
+
+
+def _project_dotenv(root: Path) -> Path:
+    path = root / ".env"
+    if path.is_file() and any((p / ".git").exists() for p in (root, *root.parents)):
+        try:
+            tracked = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-z", "--", ".env"],
+                capture_output=True,
+                check=True,
+                timeout=3,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            raise BindingConfigError(
+                "Cannot verify that the project .env is untracked."
+            ) from None
+        if tracked:
+            raise BindingConfigError(
+                "Use an untracked .env or the process environment."
+            )
+    return path
+
+
+def open_binding(
+    project_dir: str | Path,
+    *,
+    provider: str | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> Binding:
+    """Open from the trusted startup root. Only configured keys can select code."""
+    root = Path(project_dir).resolve()
+    config = root / "config.yaml"
+    try:
+        raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        raise BindingConfigError("Cannot read project config.yaml as YAML.") from None
+    if not isinstance(raw, dict):
+        raise BindingConfigError("Project configuration must be a mapping.")
+    providers = _provider_config(raw.get("providers", {}))
+    dotenv_path = _project_dotenv(root)
+    environment = os.environ if environ is None else environ
+    key = provider if provider is not None else environment.get("SKIFER_PROVIDER")
+    if key is None:
+        key = dotenv_values(dotenv_path).get("SKIFER_PROVIDER")
+    if key is None:
+        if "providers" not in raw:
+            if environ is None:
+                load_dotenv(dotenv_path, override=False)
+            return _legacy_binding(config)
+        raise BindingConfigError("Select a configured provider with SKIFER_PROVIDER.")
+    if not isinstance(key, str) or key not in providers:
+        raise BindingConfigError("Unknown provider key.")
+
+    spec = providers[key]
+    module, path = spec["factory"].split(":")
+    try:
+        factory = import_module(module)
+        for part in path.split("."):
+            factory = getattr(factory, part)
+    except Exception:
+        raise BindingFactoryError("Provider factory could not be loaded.") from None
+    if not callable(factory):
+        raise BindingFactoryError("Provider factory is not callable.")
+    if environ is None:
+        load_dotenv(dotenv_path, override=False)
+    try:
+        binding = factory(**spec.get("options", {}))
+    except Exception:
+        raise BindingFactoryError(
+            "Provider factory failed to open the binding."
+        ) from None
+    if not isinstance(binding, Binding):
+        raise BindingFactoryError("Provider factory must return a Binding.")
+    return binding
