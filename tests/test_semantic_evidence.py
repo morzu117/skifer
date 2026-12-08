@@ -928,7 +928,7 @@ def _joined_query():
 
 
 def test_multi_model_query_certifies_all_of_its_datasets(tmp_path):
-    engine = _joined_engine(tmp_path, certified={"gold.orders", "gold.customers"})
+    engine = _joined_engine(tmp_path, certified={"main.gold.orders", "main.gold.customers"})
 
     result = engine.query_with_evidence(_joined_query())
 
@@ -943,7 +943,7 @@ def test_uncertified_joined_dataset_is_denied_not_silently_read(tmp_path):
     # strict subset of what a multi-model query reads. Without the plan-wide
     # recheck, `gold.customers` was read under `enforce` having never been
     # certified at all.
-    engine = _joined_engine(tmp_path, certified={"gold.orders"})
+    engine = _joined_engine(tmp_path, certified={"main.gold.orders"})
 
     with pytest.raises(SemanticAccessDenied) as error:
         engine.query_with_evidence(_joined_query())
@@ -952,7 +952,7 @@ def test_uncertified_joined_dataset_is_denied_not_silently_read(tmp_path):
 
 
 def test_certification_snapshot_is_frozen_against_later_store_changes(tmp_path):
-    engine = _joined_engine(tmp_path, certified={"gold.orders", "gold.customers"})
+    engine = _joined_engine(tmp_path, certified={"main.gold.orders", "main.gold.customers"})
     result = engine.query_with_evidence(_joined_query())
     before = result.evidence.to_dict()
 
@@ -1198,8 +1198,7 @@ def test_explicit_and_candidate_dependencies_use_the_connector_catalog():
     assert backend.sql == []
 
 
-def test_direct_constructor_short_name_fallback_is_pending_decision():
-    """Pin the direct constructor fallback pending the Plan 49.4 R2 escalation."""
+def test_direct_constructor_refuses_unproven_short_name_certificate(monkeypatch):
     from tests.test_semantic_certification_gate import FakeCore, MappingStore
 
     short = "gold.orders"
@@ -1208,9 +1207,15 @@ def test_direct_constructor_short_name_fallback_is_pending_decision():
     core.db = "cat_b"
     models = Path(__file__).resolve().parents[1] / "examples/14_domain_graph/semantic_models"
     runtime = SemanticEngine(core, str(models), certification_store=store)
-    runtime.query(SemanticQuery("orders", metrics=["revenue"]))
-    assert store.calls == [("cat_b.gold.orders", "dashboard"), (short, "dashboard")] * 2
-    assert "FROM `cat_b`.`gold`.`orders`" in core.backend.sql[0]
+    def unexpected_sql(*args, **kwargs):
+        pytest.fail("Preflight denial must precede SQL compilation")
+
+    monkeypatch.setattr(QueryResolver, "resolve", unexpected_sql)
+    with pytest.raises(SemanticAccessDenied) as denied:
+        runtime.query(SemanticQuery("orders", metrics=["revenue"]))
+    assert denied.value.reasons == ("MISSING",)
+    assert store.calls == [("cat_b.gold.orders", "dashboard")]
+    assert core.backend.sql == []
 
 
 @pytest.mark.parametrize("name", [None, "orders", "a.b.c.d", "gold.", ".gold.orders",

@@ -1191,8 +1191,7 @@ class SemanticEngine:
                         return None
                     short = self.certification_store.get_certification(dataset, consumer_class)
                     return short if latest(dataset) == before else None
-                if self._injected_backend:
-                    return None
+                return None
             return self.certification_store.get_certification(dataset, consumer_class)
         except Exception:
             return None

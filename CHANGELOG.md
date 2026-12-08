@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Breaking
+
+- Plan 49.4 (part A, R2) — when a catalog qualifies the table, the direct semantic engine constructor accepts a short-key certificate only if promotion history confirms the exact physical target. Third-party stores without promotion history must key certificates by the fully qualified table name.
 - Plan 49.6 (part A) — Direct users of `pip install skifer-databricks` who use workspace helpers, Unity Catalog mirroring, query history or metric views must install `pip install 'skifer-databricks[services]'`. The bare distribution now installs the SQL DB-API driver and language core. Existing `skifer[databricks]` and serving installations retain their helpers.
   Governed calls that need a missing platform module now name `skifer-databricks` and give the install command for metric views or serving. Packaging tests check that serving includes every services requirement verbatim.
 - Plan 50.7 (part B) — every engine entry (process-to-table, materialized view, split, union, streaming, preloaded DataFrames) checks the authoring policy before any effect (no namespace, clone, read, staging or DDL on refusal); a waiver never grants a capability to a target; migration guide in `docs/strict_authoring.md`.
@@ -27,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Plan 49.4 (part A) — semantic queries, certification checks and agent evidence use the same connector-resolved table identities. Historical short-key registry entries require a matching recorded target when a catalog qualifies the table.
-- Plan 49.4 (part A, re-dev 1) — the connector resolves explicit dependencies, including candidate sources, before certification lookup and rejects malformed `resolve_fqn` results. The direct constructor retains its short-name fallback for stores without promotion history pending the R2 compatibility decision.
+- Plan 49.4 (part A, re-dev 1) — the connector resolves explicit dependencies, including candidate sources, before certification lookup and rejects malformed `resolve_fqn` results.
 - **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
   write for the requested mode and destination; remove `sink` to publish a native table.
 - **Plan 49.1 re-dev 1** — legacy revalidation records nothing unless the

@@ -117,11 +117,11 @@ class MappingStore:
 
 class FlippingStore:
     def __init__(self):
-        self.calls = 0
+        self.calls = []
 
     def get_certification(self, dataset: str, consumer_class: str = "default"):
-        self.calls += 1
-        status = "CERTIFIED" if self.calls == 1 else "UNCERTIFIED"
+        self.calls.append((dataset, consumer_class))
+        status = "CERTIFIED" if len(self.calls) == 1 else "UNCERTIFIED"
         return Certification(
             dataset=dataset,
             consumer_class=consumer_class,
@@ -451,8 +451,8 @@ def test_warn_uncertified_continues(models_dir, semantic_query):
 
     engine.query(semantic_query)
 
-    # Preflight + recheck, each trying the catalog-qualified name before the bare one.
-    assert store.calls == [("main.gold.fact_orders", "agent_read"), ("gold.fact_orders", "agent_read")] * 2
+    # Preflight and recheck both read the physical key.
+    assert store.calls == [("main.gold.fact_orders", "agent_read")] * 2
     assert len(engine.core.backend.sql) == 1
     assert engine.certification_warning_count == 1
 
@@ -512,8 +512,8 @@ def test_recheck_denies_before_execute_when_certification_changes(
         engine.query(semantic_query)
 
     assert exc_info.value.decision == CertificationDecision.DENY
-    # Preflight certified on the qualified name; the recheck finds neither name.
-    assert store.calls == 3
+    # The recheck sees the revocation on the same physical key.
+    assert store.calls == [("main.gold.fact_orders", "agent_read")] * 2
     assert engine.core.backend.sql == []
 
 
@@ -550,8 +550,8 @@ def test_create_view_sql_uses_real_certification_provenance(
 ):
     store = MappingStore(
         {
-            "gold.fact_orders": Certification(
-                dataset="gold.fact_orders",
+            "main.gold.fact_orders": Certification(
+                dataset="main.gold.fact_orders",
                 consumer_class="agent_read",
                 status="CERTIFIED",
                 contract_version="contract-v2026.09",
@@ -573,9 +573,8 @@ def test_create_view_sql_uses_real_certification_provenance(
     assert "contract_version=None" not in ddl
     assert "definition_hash=None" not in ddl
     # preflight + recheck only; the recheck's certifications are reused for the
-    # comment (bug_003 review follow-up removed the 3rd re-fetch). Each pass tries
-    # the catalog-qualified name first, absent from this store.
-    assert store.calls == [("main.gold.fact_orders", "agent_read"), ("gold.fact_orders", "agent_read")] * 2
+    # comment (bug_003 review follow-up removed the 3rd re-fetch).
+    assert store.calls == [("main.gold.fact_orders", "agent_read")] * 2
 
 
 def test_create_view_with_no_resolved_dependencies_writes_readable_comment(
@@ -1172,8 +1171,8 @@ def test_enforce_still_denies_when_neither_name_is_certified(models_dir, semanti
 
     with pytest.raises(SemanticAccessDenied):
         engine.query(semantic_query)
-    assert ("main.gold.fact_orders", "agent_read") in store.calls
-    assert ("gold.fact_orders", "agent_read") in store.calls
+    assert store.calls == [("main.gold.fact_orders", "agent_read")]
+    assert engine.core.backend.sql == []
 
 
 def test_a_store_returning_plain_objects_is_still_keyed_on_the_model_name(

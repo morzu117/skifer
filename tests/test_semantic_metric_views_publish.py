@@ -125,7 +125,7 @@ def test_enforce_refuses_an_uncertified_model_and_drops_its_view(models_dir):
     core = FakeCore(
         {"semantic_certification_policy": "enforce", "semantic_consumer_class": "agent_read"}
     )
-    store = MappingStore({"gold.kpi_orders": "CERTIFIED"})  # kpi_customers absent → MISSING
+    store = MappingStore({"sts_demo_catalog.gold.kpi_orders": "CERTIFIED"})  # kpi_customers absent → MISSING
     engine = SemanticEngine(core, models_dir=models_dir, certification_store=store)
 
     report = engine.publish_metric_views()
@@ -145,7 +145,7 @@ def test_warn_mode_still_publishes_and_counts_the_warning(models_dir):
     core = FakeCore(
         {"semantic_certification_policy": "warn", "semantic_consumer_class": "agent_read"}
     )
-    store = MappingStore({"gold.kpi_orders": "CERTIFIED"})
+    store = MappingStore({"sts_demo_catalog.gold.kpi_orders": "CERTIFIED"})
     engine = SemanticEngine(core, models_dir=models_dir, certification_store=store)
 
     report = engine.publish_metric_views()

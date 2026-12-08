@@ -398,11 +398,11 @@ class _CertifiedStore:
 
 class _FlippingStore:
     def __init__(self):
-        self.calls = 0
+        self.calls = []
 
     def get_certification(self, dataset: str, consumer_class: str = "default"):
-        self.calls += 1
-        status = "CERTIFIED" if self.calls == 1 else "UNCERTIFIED"
+        self.calls.append((dataset, consumer_class))
+        status = "CERTIFIED" if len(self.calls) == 1 else "UNCERTIFIED"
         return Certification(
             dataset=dataset,
             consumer_class=consumer_class,
@@ -501,8 +501,8 @@ def test_agent_query_mode_recheck_denies_when_certification_changes(tmp_path):
     assert response.mode == "error"
     assert response.access_denied is True
     assert response.policy_decision == CertificationDecision.DENY.value
-    # Preflight certified on the catalog-qualified name; the recheck finds neither name.
-    assert store.calls == 3
+    # Preflight and recheck both read the physical key.
+    assert store.calls == [("main.gold.fact_orders", "agent_read")] * 2
     assert core.backend.sql == []
 
 
