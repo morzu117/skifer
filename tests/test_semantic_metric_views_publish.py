@@ -191,3 +191,17 @@ def test_a_translation_refusal_does_not_block_the_other_models(tmp_path):
     [refusal] = report.refused
     assert refusal["model"] == "sales.orders"
     assert "relationships" in refusal["reason"]
+
+
+def test_missing_metric_views_names_distribution_before_backend(models_dir, block_module, monkeypatch):
+    core = FakeCore({})
+    engine = SemanticEngine(core, models_dir=models_dir)
+    block_module("skifer.semantic.metric_views")
+    monkeypatch.setattr(core, "_get_backend", lambda: pytest.fail("unexpected backend access"))
+
+    with pytest.raises(ModuleNotFoundError) as error:
+        engine.publish_metric_views()
+
+    assert error.value.name == "skifer.semantic.metric_views"
+    assert "skifer-databricks" in str(error.value)
+    assert "pip install 'skifer[databricks]'" in str(error.value)

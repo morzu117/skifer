@@ -1799,3 +1799,23 @@ def test_cli_capabilities_offline(tmp_path):
     assert "expr is not allowed in strict mode" in json.loads(denied.stdout)["blocking"][0]
     pipeline.unlink()
     assert _run_cli(*args).returncode == 1
+
+
+def test_candidates_evaluate_names_missing_serving_wheel(block_module, capsys):
+    from skifer.cli import CANDIDATES_EXIT_ERROR, run_candidates_evaluate
+
+    block_module("skifer.serving._agent_core")
+    assert run_candidates_evaluate(argparse.Namespace(mlflow=False)) == CANDIDATES_EXIT_ERROR
+    message = capsys.readouterr().err
+    assert "skifer-databricks" in message
+    assert "pip install 'skifer[serving]'" in message
+
+
+def test_hub_render_names_missing_serving_wheel(block_module):
+    from skifer.cli import _render_response
+
+    block_module("skifer.serving._response_serializer")
+    with pytest.raises(ModuleNotFoundError) as error:
+        _render_response(None, None)
+    assert "skifer-databricks" in str(error.value)
+    assert "pip install 'skifer[serving]'" in str(error.value)

@@ -123,6 +123,15 @@ def _raise_if_distribution_missing(name, exc):
     ) from exc
 
 
+def _require_platform_module(module, feature):
+    """Load a platform helper before a governed operation touches its backend."""
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        _raise_if_distribution_missing(feature, exc)
+        raise
+
+
 def __getattr__(name):
     module = _EXPORTS.get(name)
     if module is None:

@@ -1170,6 +1170,13 @@ def run_candidates_evaluate(
     opened = []
     try:
         if hub is None or index is None or store is None:
+            try:
+                _import_optional_skifer_module("skifer.serving._agent_core", "skifer candidates evaluate")
+            except ModuleNotFoundError as exc:
+                if exc.name not in {"skifer.serving", "skifer.serving._agent_core"}:
+                    raise
+                print(f"[candidates] {exc}", file=sys.stderr)
+                return CANDIDATES_EXIT_ERROR
             from skifer.agentic.hub import AgenticHub
             from skifer.candidates.store import default_candidate_store
             from skifer import SkiferEngine
@@ -3069,6 +3076,7 @@ def _render_response(console: object, response: object) -> None:
         LineageResponse,
         QualityResponse,
     )
+    _import_optional_skifer_module("skifer.serving._response_serializer", "skifer hub")
     from .serving._response_serializer import hub_response_to_text
 
     if isinstance(response, AgentResponse):

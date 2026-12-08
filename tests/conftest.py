@@ -72,3 +72,19 @@ class _LiveQualification:
                 reporter.write_line("")
                 reporter.write_line(f"Live qualification did not execute: {self.surface}")
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture
+def block_module(monkeypatch):
+    from importlib.abc import MetaPathFinder
+
+    def block(module):
+        class BlockedModule(MetaPathFinder):
+            def find_spec(self, fullname, path, target=None):
+                if fullname == module:
+                    raise ModuleNotFoundError(f"No module named '{fullname}'", name=fullname)
+
+        monkeypatch.delitem(sys.modules, module, raising=False)
+        monkeypatch.setattr(sys, "meta_path", [BlockedModule(), *sys.meta_path])
+
+    return block

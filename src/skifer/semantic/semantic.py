@@ -949,7 +949,13 @@ class SemanticEngine:
                 f"Metric views are a Unity Catalog service unavailable for dialect '{self.dialect}'"
             )
 
-        from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
+        from skifer import _raise_if_distribution_missing
+
+        try:
+            from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
+        except ModuleNotFoundError as exc:
+            _raise_if_distribution_missing("SemanticEngine.publish_metric_views", exc)
+            raise
 
         keys = model_keys if model_keys is not None else [m["key"] for m in self.list_models()]
         catalog_fqn = self.core.db

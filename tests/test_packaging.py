@@ -533,6 +533,11 @@ def test_databricks_platform_and_engine_extras_have_connect_safe_dependencies():
 
 
 @pytest.mark.skipif(tomllib is None, reason="tomllib requires Python 3.11+")
+def test_databricks_serving_includes_every_services_requirement_verbatim():
+    extras = _load("packaging/skifer-databricks/pyproject.toml")["project"]["optional-dependencies"]
+    assert set(extras["services"]) <= set(extras["serving"])
+
+
 def test_databricks_platform_wheel_owns_the_three_platform_carriers():
     owners, _ = _check_wheels_module().ownership()
     assert owners["skifer/analyzer/history.py"] == ["skifer-databricks"]
