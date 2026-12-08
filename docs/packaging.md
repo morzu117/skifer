@@ -159,3 +159,31 @@ publication, atomicity and the declared transaction mode, platform-issued statem
 IDs, bounded rows and resource cleanup. Run it alongside the connector's own dialect
 and live-integration tests; structural protocol conformance alone is not proof of SQL
 result parity.
+
+## Recette sur wheels installés
+
+`python scripts/check_wheels.py --manifest wheel-manifest.json` builds four
+candidate wheels, then installs two fresh environments outside the checkout.
+Pip resolves the dependencies of each local wheel and the pinned Git connector.
+
+1. With `skifer-core[dialects]` and `skifer-duckdb`, the recipe parses a YAML
+   projection and filter, compiles and executes the SELECT, reads at most one row
+   through `RowsContract`, and publishes a DuckDB table through `core.pipeline.publish`.
+2. The second environment adds the governed wheel with its `semantic-full` extra
+   and requests the connector's `semantic` extra. It reopens the same database
+   read-only and queries the published table through `query_with_evidence`.
+   The total must include both published rows, and the evidence hash must match
+   the SQL observed at execution. The probe checks that `pyspark`, `delta`,
+   `mlflow` and `databricks` are absent from the loaded modules.
+
+**Empreintes, jamais un numéro de version.** Before running either workload, the
+recipe compares pip's installed archive fingerprints with the SHA-256 digests
+of the candidate files, verifies the connector's installed Git commit, and
+rejects unexpected Skifer distributions. In particular, the first environment
+excludes the governed wheel and both exclude the engine.
+
+Download `wheel-manifest` from the CI job or read the local JSON file.
+`git_sha` identifies the Skifer checkout, `connector_sha` the connector revision,
+and `wheels_sha256` the exact four archives. `versions` records Python, DuckDB
+and sqlglot separately for each environment. Without `--manifest`, the script
+prints the location of `manifest.json` under `--keep DIR` or a temporary directory.

@@ -480,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keep", type=pathlib.Path, default=None,
                         help="work in DIR and keep the wheels and venvs (default: a temp dir)")
+    parser.add_argument("--manifest", type=pathlib.Path, help="installed recipe JSON manifest")
     args = parser.parse_args(argv)
     if tomllib is None:
         print("check_wheels.py needs Python 3.11+ (tomllib)", file=sys.stderr)
@@ -506,8 +507,18 @@ def main(argv: list[str] | None = None) -> int:
         report["governed without engine: Databricks boundary"] = check_databricks_boundary(
             governed_venv
         )
+        from installed_duckdb import run_recipe
+
+        manifest = args.manifest
+        if manifest is None:
+            output_dir = args.keep or pathlib.Path(tempfile.mkdtemp(prefix="skifer-manifest-"))
+            manifest = output_dir / "manifest.json"
+        with tempfile.TemporaryDirectory(prefix="skifer-duckdb-") as recipe_dir:
+            run_recipe(built, pathlib.Path(recipe_dir), manifest, _make_venv)
+        report["installed DuckDB pipeline and semantic evidence"] = []
         sizes = {wheel: (path.name, len(record_files(path))) for wheel, path in built.items()}
 
+    print(f"DuckDB manifest: {manifest}")
     failed = False
     for section, problems in report.items():
         status = "FAIL" if problems else "ok"

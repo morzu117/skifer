@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 49.3 (part A) — CI exercises candidate wheels with the pinned DuckDB connector, checks semantic evidence and publishes a fingerprint manifest.
 - Plan 50.13 (part B, analyzer) — simple arithmetic projections translate to verified `calc:` operations. The emission report identifies divergent formulas for the same output.
   Divisions marked typed by the source dialect require curation.
 - Plan 50.12 (D8) — the three filter forms (compact string, entry, mapping) now give the same result: filter values are rendered as text literals and compared in the column's type, on compiled SQL and the Spark DataFrame path; materialized views whose entry-form filter carries a YAML number are recreated once.

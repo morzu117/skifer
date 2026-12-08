@@ -639,3 +639,209 @@ def test_each_wheel_readme_opens_with_its_role_and_installs_by_platform(wheel):
             f"packaging/{distribution}/pyproject.toml"
         )
         assert extra in _extras(manifest), f"{distribution}[{extra}] is not a declared extra"
+
+
+@pytest.fixture
+def installed_recipe(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import installed_duckdb
+
+    return installed_duckdb
+
+
+@pytest.mark.parametrize("refusal", [None, "skifer", "fingerprint", "RowsContract",
+                                     "skifer.core.pipeline"])
+def test_installed_duckdb_pipeline_without_governed_wheel(installed_recipe, monkeypatch,
+                                                         tmp_path, refusal):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from skifer.core import connector, pipeline
+
+    recipe = installed_recipe
+    expected = {"skifer-core": "candidate", "skifer-duckdb": recipe.CONNECTOR_SHA}
+    actual = expected.copy()
+    db = MagicMock()
+    backend = db.return_value.__enter__.return_value
+    backend.fetch_rows = MagicMock()
+    monkeypatch.setitem(sys.modules, "skifer_duckdb", SimpleNamespace(DuckDBConnector=db))
+    monkeypatch.setattr(recipe, "installed_artifacts", lambda: actual)
+    monkeypatch.setattr(recipe.metadata, "version", lambda _: "1")
+    monkeypatch.chdir(tmp_path)
+
+    if refusal:
+        if refusal == "skifer":
+            actual["skifer"] = "unexpected"
+            message = "Unexpected installed distribution: skifer"
+        elif refusal == "fingerprint":
+            actual["skifer-core"] = "other archive, same version"
+            message = "Candidate fingerprint mismatch: skifer-core"
+        else:
+            if refusal == "RowsContract":
+                monkeypatch.delattr(connector, refusal)
+            else:
+                monkeypatch.setitem(sys.modules, refusal, None)
+            message = f"Connector contract v1 unavailable: {refusal}"
+        with pytest.raises(RuntimeError) as error:
+            recipe.probe("pipeline", expected)
+        assert str(error.value) == message
+        db.assert_not_called()
+        assert list(tmp_path.iterdir()) == []
+        return
+
+    calls = []
+    def compile_schema(parsed, db):
+        assert parsed.raw["tables"][0]["name"] == "main.recipe_input"
+        calls.append("compile")
+        return "compiled"
+
+    monkeypatch.setattr(pipeline, "compile", compile_schema)
+    backend.execute_sql_with_metadata.side_effect = lambda sql: (
+        calls.append(sql) or SimpleNamespace(dataframe="relation")
+    )
+    backend.fetch_rows.side_effect = lambda relation, limit: (
+        calls.append((relation, limit)) or [{"amount": 7}]
+    )
+    monkeypatch.setattr(pipeline, "publish", lambda parsed, db, fqn, mode: calls.append((fqn, mode)))
+    recipe.probe("pipeline", expected)
+    assert calls == ["compile", "compiled", ("relation", 1), ("main.recipe_output", "overwrite")]
+
+
+@pytest.mark.parametrize("refusal", [None, "engine", "evidence"])
+def test_installed_duckdb_semantic_without_engine(installed_recipe, monkeypatch, tmp_path, refusal):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from skifer.semantic.evidence import hash_sql
+
+    recipe = installed_recipe
+    expected = {"skifer": "governed", "skifer-core": "candidate",
+                "skifer-duckdb": recipe.CONNECTOR_SHA}
+    actual = expected.copy()
+    db = MagicMock()
+    backend = db.return_value.__enter__.return_value
+    backend.fetch_rows = MagicMock(return_value=[{"total": 14}])
+    sql = "SELECT SUM(amount) AS total FROM main.recipe_output"
+
+    def query(query, evidence_policy):
+        assert query.model_name == "orders" and query.metrics == ["total"]
+        backend.execute_sql_with_metadata(sql)
+        return SimpleNamespace(dataframe="relation", evidence=SimpleNamespace(
+            sql_hash=hash_sql("another query" if refusal == "evidence" else sql)))
+
+    def engine(directory, connector):
+        assert connector is backend and pathlib.Path(directory) == tmp_path
+        assert "main.recipe_output" in (tmp_path / "orders.yaml").read_text()
+        return SimpleNamespace(query_with_evidence=query)
+
+    monkeypatch.setitem(sys.modules, "skifer_duckdb",
+                        SimpleNamespace(DuckDBConnector=db, semantic_engine=engine))
+    monkeypatch.setattr(recipe, "installed_artifacts", lambda: actual)
+    monkeypatch.setattr(recipe.metadata, "version", lambda _: "1")
+    monkeypatch.chdir(tmp_path)
+    for name in recipe.PLATFORMS:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    if refusal == "engine":
+        actual["skifer-engine"] = "unexpected"
+        with pytest.raises(RuntimeError, match="Unexpected installed distribution: skifer-engine"):
+            recipe.probe("semantic", expected)
+        db.assert_not_called()
+        assert list(tmp_path.iterdir()) == []
+    elif refusal == "evidence":
+        with pytest.raises(RuntimeError, match="Evidence hash differs from executed SQL"):
+            recipe.probe("semantic", expected)
+        backend.fetch_rows.assert_not_called()
+    else:
+        recipe.probe("semantic", expected)
+        db.assert_called_once_with("recipe.duckdb", read_only=True)
+        backend.fetch_rows.assert_called_once_with("relation", 2)
+
+
+def test_installed_recipe_manifest_has_no_user_paths(installed_recipe, monkeypatch, tmp_path):
+    import getpass
+    import hashlib
+    import json
+
+    recipe = installed_recipe
+    built = {name: tmp_path / (name + ".whl") for name in _check_wheels_module().WHEELS}
+    for name, path in built.items():
+        path.write_text(name)
+    commands = []
+    versions = {"python": "3.12.0", "duckdb": "2.0.0", "sqlglot": "30.0.0"}
+
+    def install(cmd, *, cwd, check):
+        assert cwd == tmp_path and check
+        commands.append(cmd)
+
+    def output(cmd, *, cwd, text):
+        if cmd[0] == "git":
+            return "a" * 40
+        assert cwd == tmp_path
+        stage, expected = cmd[-2:]
+        expected = json.loads(expected)
+        wheels = ["skifer-core"] if stage == "pipeline" else ["skifer-core", "skifer"]
+        assert expected == {**{name: hashlib.sha256(name.encode()).hexdigest() for name in wheels},
+                            "skifer-duckdb": recipe.CONNECTOR_SHA}
+        return json.dumps(versions)
+
+    monkeypatch.setattr(recipe.subprocess, "run", install)
+    monkeypatch.setattr(recipe.subprocess, "check_output", output)
+    manifest = tmp_path / "manifest.json"
+    recipe.run_recipe(built, tmp_path, manifest, lambda path: path / "python")
+    core = f"skifer-core[dialects] @ {built['skifer-core'].as_uri()}"
+    governed = f"skifer[semantic-full] @ {built['skifer'].as_uri()}"
+    pinned = recipe.CONNECTOR_URL + recipe.CONNECTOR_SHA
+    assert commands == [
+        [tmp_path / "pipeline/python", "-I", "-m", "pip", "install", core, f"skifer-duckdb @ {pinned}"],
+        [tmp_path / "semantic/python", "-I", "-m", "pip", "install", core, governed,
+         f"skifer-duckdb[semantic] @ {pinned}"],
+    ]
+    content = manifest.read_text()
+    assert str(pathlib.Path.home()) not in content and getpass.getuser() not in content
+    assert json.loads(content) == {
+        "git_sha": "a" * 40, "connector_sha": recipe.CONNECTOR_SHA,
+        "wheels_sha256": {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                          for name, path in built.items()},
+        "versions": {"pipeline": versions, "semantic": versions},
+    }
+
+
+@pytest.mark.skipif(tomllib is None, reason="wheel ownership requires tomllib")
+def test_governed_platform_imports_are_closed():
+    import ast
+    from collections import Counter
+
+    wheels = _check_wheels_module()
+    allowed = Counter([
+        ("skifer.analyzer.parity", "from pyspark.sql import functions as F"),
+        ("skifer.cli", "import mlflow"),
+        ("skifer.core.environment", "import databricks.sdk"),
+        ("skifer.core.environment", "from databricks.sdk import WorkspaceClient"),
+        ("skifer.core.environment", "import pyspark.errors.utils as _pu"),
+        ("skifer.observability.history", "from pyspark.sql import Row"),
+        ("skifer.observability.tracing_exporters", "importlib.import_module('mlflow')"),
+        ("skifer.observability.tracing_exporters", "importlib.import_module('mlflow.entities.trace_location')"),
+        ("skifer.semantic.llm_provider", "from databricks.sdk.core import Config"),
+    ])
+    found = Counter()
+    for path in sorted(wheels.predicted_files("skifer")):
+        if not path.endswith(".py"):
+            continue
+        tree = ast.parse((wheels.SRC / path).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [entry.name for entry in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module]
+            elif (isinstance(node, ast.Call) and
+                  ast.unparse(node.func).split(".")[-1] in {"import_module", "__import__"} and
+                  node.args and isinstance(node.args[0], ast.Constant) and
+                  isinstance(node.args[0].value, str)):
+                names = [node.args[0].value]
+            else:
+                continue
+            if any(name.split(".")[0] in wheels.FORBIDDEN_MODULES for name in names):
+                found[(wheels._module_name(path), ast.unparse(node))] += 1
+    added = found - allowed
+    assert not added, f"Added platform imports in governed wheel: {dict(added)}"

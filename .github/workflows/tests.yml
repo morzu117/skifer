@@ -94,4 +94,10 @@ jobs:
           cache: pip
 
       - name: Build, install and import each wheel alone
-        run: python scripts/check_wheels.py
+        run: python scripts/check_wheels.py --manifest wheel-manifest.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-manifest
+          path: wheel-manifest.json
+          if-no-files-found: error
