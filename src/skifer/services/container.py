@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,8 @@ from skifer.observability.metadata_store import MetadataRegistryQuery, SqliteMet
 from skifer.semantic.semantic import SemanticEngine
 from skifer.services.agents import AgentService
 from skifer.services.binding import Binding, BindingClosedError
+from skifer.services.context import HARD_MAX_PAGE_SIZE
+from skifer.services.governance import _bounded_rows, _read_with_optional_limit
 from skifer.services.execution import ExecutionService
 from skifer.services.governance import GovernanceService
 from skifer.services.project import ProjectService
@@ -55,6 +60,14 @@ class _DisconnectedCatalog(SemanticEngine):
         return self.core._get_backend()
 
 
+def _read_session_result(method, name, /, *args, **kwargs):
+    """Detach iterator results from their provider while the operation is active."""
+    result = method(*args, **kwargs)
+    if isinstance(result, Iterator) or name == "list_incidents":
+        return tuple(result)
+    return result
+
+
 class _SessionResource:
     """Capture one session for a service call, including its result materialization."""
 
@@ -70,6 +83,18 @@ class _SessionResource:
             attribute = getattr(self._select(binding), name)
         if not callable(attribute):
             return attribute
+
+        if name == "read_quarantine":
+            def read_quarantine(dataset, limit=HARD_MAX_PAGE_SIZE + 1):
+                with binding.operation():
+                    result = _read_with_optional_limit(attribute, dataset, limit)
+                    if any(callable(getattr(result, op, None)) for op in ("take", "collect")):
+                        return _bounded_rows(result, limit)
+                    return list(islice(result, limit))
+
+            return read_quarantine
+
+        attribute = partial(_read_session_result, attribute, name)
 
         def invoke(*args, **kwargs):
             with binding.operation():

@@ -293,8 +293,7 @@ class ProjectService:
         if not isinstance(text, str):
             raise InvalidRequest("Pipeline text must be a string.")
         target = self._resolve_project_path(path)
-        startup_files = {(self._root / name).resolve() for name in ("config.yaml", ".env")}
-        if target in startup_files:
+        if self._is_startup_file(target):
             raise InvalidRequest("Pipeline writes cannot replace operator startup configuration.")
         normalized, issues = parse_schema_localized(text, base_dir=str(target.parent))
         if normalized is None or issues:
@@ -329,6 +328,23 @@ class ProjectService:
                     pass
             raise
         return str(target)
+
+    def _is_startup_file(self, target: Path) -> bool:
+        def reserved(name: str) -> bool:
+            folded = name.casefold()
+            return folded in {"config.yaml", ".env"} or folded.startswith(".env.")
+
+        if target.parent == self._root and reserved(target.name):
+            return True
+        if not self._root.exists():
+            return False
+        for entry in self._root.iterdir():
+            if reserved(entry.name):
+                if entry.resolve() == target:
+                    return True
+                if target.exists() and entry.exists() and os.path.samefile(target, entry):
+                    return True
+        return False
 
     def _default_environment_disallows_raw_sql(self) -> bool:
         config_path = self._root / "config.yaml"

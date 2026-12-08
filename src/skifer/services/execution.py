@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from uuid import uuid4
 
-from skifer.services.binding import Binding, BindingClosedError, open_binding
+from skifer.services.binding import Binding, BindingClosedError, open_binding, spark_acquisition_mode
 from skifer.services.context import (
     HARD_MAX_QUERY_ROWS,
     InvalidRequest,
@@ -180,7 +180,7 @@ def _default_engine_factory(config_path: str | None, force_env: str | None):
             force_env=force_env,
             certification_store=store,
         )
-        if engine._spark_mode == "local":
+        if spark_acquisition_mode(engine) == "local":
             cleanup.callback(engine.spark.stop)
         history = SqliteHistoryStore(str(root / ".skifer_observability.db"))
         cleanup.callback(history.close)
@@ -299,11 +299,11 @@ class ExecutionService:
                 self._session = ready
                 self._last_access = self._clock()
                 return ready
-            if binding is not None:
-                binding.close()
-            else:
-                self._stop_engine_if_local(engine, ready.mode)
-            raise BindingClosedError("BindingClosedError: session closed while connecting.")
+        if binding is not None:
+            binding.close()
+        else:
+            self._stop_engine_if_local(engine, ready.mode)
+        raise BindingClosedError("BindingClosedError: session closed while connecting.")
 
     def active_binding(self) -> Binding | None:
         with self._lock:
@@ -429,7 +429,7 @@ class ExecutionService:
     ) -> SessionView:
         return SessionView(
             session_id=session_id,
-            mode=getattr(engine, "_spark_mode", "unknown"),
+            mode=spark_acquisition_mode(engine),
             env=engine.env,
             catalog=engine.db,
             user=engine.current_user,
@@ -441,18 +441,36 @@ class ExecutionService:
         )
 
     def _close_locked(self) -> None:
-        if self._job is not None and self._job.state == "running":
-            self._cancel_job_locked(self._job, self._clock(), "cancelled by session close")
+        binding, engine, session = self._binding, self._engine, self._session
+        job = self._job if self._job and self._job.state == "running" else None
+        if binding is not None:
+            binding.invalidate()
+        if job is not None:
+            self._mark_cancelled_locked(job, self._clock(), "cancelled by session close")
+        self._binding = None
+        self._engine = None
+        self._session = None
+        self._last_access = 0.0
+
+        def retire():
+            try:
+                if job is not None:
+                    self._interrupt_job(job)
+            finally:
+                if binding is not None:
+                    binding.close()
+                elif engine is not None:
+                    self._stop_engine_if_local(engine, session.mode)
+
+        # Both callers hold the facade lock once. Retire only the detached objects.
+        self._lock.release()
         try:
-            if self._binding is not None:
-                self._binding.close()
-            elif self._engine is not None:
-                self._stop_engine_if_local(self._engine, self._session.mode)
+            if binding is None:
+                retire()
+            elif job is not None or not binding.close_if_idle():
+                threading.Thread(target=retire, name="skifer-session-close", daemon=True).start()
         finally:
-            self._binding = None
-            self._engine = None
-            self._session = None
-            self._last_access = 0.0
+            self._lock.acquire()
 
     def _sweep_ttl_locked(self) -> None:
         now = self._clock()
@@ -461,6 +479,9 @@ class ExecutionService:
             and self._job.state == "running"
             and now - self._job.submitted_at > self._job_ttl
         ):
+            if self._session is not None and now - self._last_access > self._session_ttl:
+                self._close_locked()
+                return
             self._cancel_job_locked(self._job, now, "cancelled by job TTL")
         if self._session is None:
             return
@@ -755,11 +776,17 @@ class ExecutionService:
                 set_job_group(job.job_id, job.kind)
 
     def _cancel_job_locked(self, job: _Job, now: float, message: str) -> None:
+        self._mark_cancelled_locked(job, now, message)
+        self._interrupt_job(job)
+
+    def _mark_cancelled_locked(self, job: _Job, now: float, message: str) -> None:
         job.cancel_requested = True
         job.state = "cancelled"
         job.finished_at = now
         job.result = self._empty_result(job, "cancelled")
         self._append_log_locked(job, "warning", message)
+
+    def _interrupt_job(self, job: _Job) -> None:
         spark = job.spark
         sc = getattr(spark, "sparkContext", None)
         cancel_group = getattr(sc, "cancelJobGroup", None)

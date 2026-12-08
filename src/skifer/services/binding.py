@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from importlib import import_module
+from inspect import signature
 import os
 from pathlib import Path
 import re
@@ -38,8 +39,14 @@ class _Resource:
         self._binding = binding
         self._resource = resource
 
+    def wraps_resource(self, candidate) -> bool:
+        """Check registry identity without disclosing the unguarded resource."""
+        self._binding._check_open()
+        return self._resource is candidate
+
     def __getattr__(self, name):
         binding = self._binding
+        binding._check_open()
         with binding._lock:
             binding._check_open()
             value = getattr(self._resource, name)
@@ -47,10 +54,17 @@ class _Resource:
             return value
 
         def invoke(*args, **kwargs):
+            binding._check_open()
             with binding._lock:
                 binding._check_open()
                 return value(*args, **kwargs)
 
+        if name == "read_quarantine":
+            # Preserve optional-limit discovery without exposing the unguarded method.
+            try:
+                invoke.__signature__ = signature(value)
+            except (TypeError, ValueError):
+                pass
         return invoke
 
 
@@ -115,6 +129,7 @@ class Binding:
     @contextmanager
     def operation(self):
         """Keep a compound operation, including bounded row reads, on one binding."""
+        self._check_open()
         with self._lock:
             self._check_open()
             yield
@@ -145,22 +160,37 @@ class Binding:
     def require_run_registry(self) -> None:
         """Publication and outcome reads must use the same physical registry."""
         with self.operation():
-            if getattr(self.runtime, "certification_store", None) is not self._store._resource:
+            if not self._store.wraps_resource(getattr(self.runtime, "certification_store", None)):
                 raise ResourceUnavailable(
                     "The Spark runtime must publish to the binding's certification store."
                 )
 
     def resolve_destination(self, layer: str, table: str) -> str:
+        self._check_open()
         with self._lock:
             self._check_open()
             if self._destination is not None:
                 return self._destination(layer, table)
             return self.connector.resolve_fqn(f"{layer}.{table}")
 
+    def invalidate(self) -> None:
+        """Stop admitting operations without waiting for the current one."""
+        self._closed = True
+
+    def close_if_idle(self) -> bool:
+        """Release resources synchronously if no other thread holds the binding."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self.close()
+            return True
+        finally:
+            self._lock.release()
+
     def close(self) -> None:
         """Invalidate this binding before releasing owned resources in reverse order."""
+        self.invalidate()
         with self._lock:
-            self._closed = True
             self._cleanup.close()
 
 
@@ -214,6 +244,11 @@ def _provider_config(raw):
     return raw
 
 
+def spark_acquisition_mode(engine) -> str:
+    """Read the legacy runtime acquisition mode, including borrowed Spark sessions."""
+    return getattr(engine, "_spark_mode", "unknown")
+
+
 def _legacy_binding(config: Path) -> Binding:
     from skifer.core.spark_connector import SparkConnector
     from skifer.services.execution import _default_engine_factory
@@ -222,7 +257,7 @@ def _legacy_binding(config: Path) -> Binding:
     with ExitStack() as cleanup:
         cleanup.callback(engine.certification_store.close)
         cleanup.callback(engine.monitor.history.close)
-        if engine._spark_mode == "local":
+        if spark_acquisition_mode(engine) == "local":
             cleanup.callback(engine.spark.stop)
         connector = SparkConnector(engine.backend, catalog=engine.db)
         binding = Binding(

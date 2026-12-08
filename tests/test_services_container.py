@@ -92,3 +92,47 @@ def test_legacy_connect_uses_project_config_and_preserves_borrowed_spark(tmp_pat
     engine.spark.stop.assert_not_called()
     engine.certification_store.close.assert_called_once_with()
     engine.monitor.history.close.assert_called_once_with()
+
+
+def test_bound_store_materializes_lazy_rows_before_close(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding
+    from skifer.services.identity import local_request_context
+
+    closed = []
+    reads = []
+
+    class Store:
+        def read_quarantine(self, dataset):
+            for i in range(100):
+                assert not closed
+                reads.append(i)
+                yield {"row": i}
+
+        def list_contract_versions(self, contract):
+            assert not closed
+            yield "1.0"
+
+        def list_incidents(self, **kwargs):
+            assert not closed
+            yield "incident"
+
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
+    binding = Binding(connector, Store(), owned=[lambda: closed.append(True)])
+    monkeypatch.setattr("skifer.services.execution.open_binding", Mock(return_value=binding))
+    services = build_services(str(tmp_path))
+    ctx = local_request_context()
+    services.execution.connect(ctx)
+    quarantine = services.governance.read_quarantine(ctx, "orders", limit=2)
+    store = services.quality._incidents
+    versions = store.list_contract_versions("orders")
+    raw_rows = store.read_quarantine("orders", limit=1)
+    incidents = store.list_incidents(limit=1)
+    services.execution.close(ctx)
+    assert closed == [True]
+    assert tuple(versions) == ("1.0",)
+    assert list(raw_rows) == [{"row": 0}]
+    assert reads == [0, 1, 2, 0]
+    assert quarantine.rows == ({"row": 0}, {"row": 1})
+    assert quarantine.truncated
+    assert tuple(incidents) == ("incident",)

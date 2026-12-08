@@ -943,3 +943,69 @@ def test_admitted_run_uses_runtime_and_registry_from_binding(tmp_path, monkeypat
     assert len(engine.run_calls) == 1
     service.close(ctx)
     assert not engine.closed
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_session_retirement_during_bound_job(tmp_path, monkeypatch, expire):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+    from skifer.services.binding import Binding, BindingClosedError
+
+    entered, finish, released = (threading.Event() for _ in range(3))
+    release = Mock(side_effect=released.set)
+    engine = FakeEngine()
+    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock())
+    old = Binding(connector, object(), runtime=engine, owned=[release])
+    new = Binding(connector, object())
+    monkeypatch.setattr("skifer.services.execution.open_binding", Mock(side_effect=[old, new]))
+    clock = Mock(return_value=0)
+    service = ExecutionService(project_dir=tmp_path, clock=clock, session_ttl_seconds=1)
+    ctx = _context(SCOPE_EXECUTE_RUN)
+    service.connect(ctx)
+    retained = old.execution.execute_sql_with_metadata
+
+    def blocked_refresh(*args, run_id):
+        entered.set()
+        finish.wait()
+        return run_id
+
+    interrupt_started = threading.Event()
+
+    def blocked_interrupt(job_id):
+        engine.spark.sparkContext.cancelled.append(job_id)
+        interrupt_started.set()
+        finish.wait()
+
+    engine.spark.sparkContext.cancelJobGroup = blocked_interrupt
+    engine.full_refresh = blocked_refresh
+    job = service.submit(ctx, "full_refresh", "orders.yaml",
+                         {"target_layer": "gold", "target_table": "orders"})
+    with ThreadPoolExecutor(1) as pool:
+        try:
+            assert entered.wait(2)
+            if expire:
+                clock.return_value = 2
+            else:
+                pool.submit(service.close, ctx).result(timeout=2)
+            assert pool.submit(service.session, ctx).result(timeout=2) is None
+            assert interrupt_started.wait(2)
+            assert pool.submit(service.connect, ctx).result(timeout=2).state == "ready"
+            assert service.active_binding() is new
+            with pytest.raises(BindingClosedError):
+                pool.submit(retained, "SELECT 1").result(timeout=2)
+
+            def attempted_operation():
+                with old.operation():
+                    pytest.fail("invalidated binding admitted an operation")
+
+            with pytest.raises(BindingClosedError):
+                pool.submit(attempted_operation).result(timeout=2)
+            connector.execute_sql_with_metadata.assert_not_called()
+            release.assert_not_called()
+            assert service.status(ctx, job).state == "cancelled"
+        finally:
+            finish.set()
+    assert released.wait(2)
+    assert engine.spark.sparkContext.cancelled == [job]
+    old.close()
+    release.assert_called_once_with()

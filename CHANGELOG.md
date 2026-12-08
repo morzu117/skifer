@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+
+- Plan 49.7 (part B, re-dev 1) — Pipeline writes reserve startup filenames across case variants and file aliases. Closing or expiring a session immediately revokes the binding while an active job drains. Session-backed quarantine and incident reads materialize before releasing the binding.
 - Plan 49.4 (part A) — semantic queries, certification checks and agent evidence use the same connector-resolved table identities. Historical short-key registry entries require a matching recorded target when a catalog qualifies the table.
 - Plan 49.4 (part A, re-dev 1) — the connector resolves explicit dependencies, including candidate sources, before certification lookup and rejects malformed `resolve_fqn` results.
 - **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
