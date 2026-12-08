@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Plan 49.4 (part B) — connectors publish ordinary semantic views using their own DDL. Metric view publication requires the Databricks dialect, including dry runs.
+  Ordinary view publication validates the view name, target schema and catalog before model resolution or certification lookup. Hyphenated Unity Catalog names remain supported.
 - Plan 49.4 (part A) — the semantic engine infers the connector SQL dialect and rejects conflicting overrides.
 - Plan 49.3 (part A) — CI exercises candidate wheels with the pinned DuckDB connector, checks semantic evidence and publishes a fingerprint manifest.
 - Plan 50.13 (part B, analyzer) — simple arithmetic projections translate to verified `calc:` operations. The emission report identifies divergent formulas for the same output.

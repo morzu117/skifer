@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path
 import time
+import unicodedata
 from typing import Any
 from uuid import uuid4
 
@@ -59,7 +60,19 @@ from .evidence import (
     hash_sql,
 )
 
+from .validator import _SAFE_IDENTIFIER
+
+
 logger = logging.getLogger(__name__)
+
+
+def _validate_view_catalog(catalog: str | None) -> None:
+    if catalog is None:
+        return
+    if not isinstance(catalog, str) or any(
+        char in """.`"'; """ or unicodedata.category(char) == "Cc" for char in catalog
+    ):
+        raise ValueError(f"Invalid catalog: {catalog!r}")
 
 
 def _resolve_literal_fqn(resolve_fqn, name: str) -> str:
@@ -836,11 +849,20 @@ class SemanticEngine:
         from .planner import SemanticPlanner
 
         name = view_name or semantic_query.view_name
+        # An explicitly empty override must not fall back to a model-generated name.
+        if view_name is not None:
+            name = view_name
+        if name is not None and (not isinstance(name, str) or not _SAFE_IDENTIFIER.fullmatch(name)):
+            raise ValueError(f"Invalid name: {name!r}")
         if not name:
             raise ValueError(
+                f"Invalid name: {name!r}. "
                 "❌ create_view() requiert un nom de vue (view_name ou "
                 "semantic_query.view_name)."
             )
+
+        _validate_view_catalog(self.core.db)
+        self._validated_view_schema()
 
         backend = self.core._get_backend()
         publish_view = getattr(backend, "create_or_replace_view", None)
@@ -858,6 +880,7 @@ class SemanticEngine:
             override=override,
         )
         catalog_fqn = self.core.db
+        _validate_view_catalog(catalog_fqn)
 
         resolver = QueryResolver(SemanticPlanner(self), dialect=self.dialect)
         resolved = resolver.resolve(
@@ -1005,6 +1028,9 @@ class SemanticEngine:
             base_schema = "semantic"
 
         suffix = getattr(self.core, "schema_suffix", "")
+        target_schema = f"{base_schema}{suffix}"
+        if not _SAFE_IDENTIFIER.fullmatch(target_schema):
+            raise ValueError(f"Invalid target_schema: {target_schema!r}")
         return f"{base_schema}{suffix}"
 
     def enforce_certification_gate(
@@ -1234,6 +1260,9 @@ class SemanticEngine:
         Lit semantic_views_schema depuis config.yaml (+ suffix sandbox si applicable).
         Fallback sur 'semantic_views' avec warning.
         """
+        return self._validated_view_schema(warn_on_fallback=True)
+
+    def _validated_view_schema(self, *, warn_on_fallback: bool = False) -> str:
         env = getattr(self.core, "env", "DEV").lower()
         config = getattr(self.core, "config", {})
 
@@ -1244,6 +1273,11 @@ class SemanticEngine:
             .get("semantic_views_schema")
         )
 
+        if base_schema is not None and (not isinstance(base_schema, str) or not base_schema):
+            raise ValueError(f"Invalid target_schema: {base_schema!r}")
+        if base_schema is None and not warn_on_fallback:
+            base_schema = "semantic_views"
+
         if not base_schema:
             print(
                 f"⚠️  [SemanticEngine] 'semantic_views_schema' non configuré pour "
@@ -1253,6 +1287,9 @@ class SemanticEngine:
             base_schema = "semantic_views"
 
         suffix = getattr(self.core, "schema_suffix", "")
+        target_schema = f"{base_schema}{suffix}"
+        if not _SAFE_IDENTIFIER.fullmatch(target_schema):
+            raise ValueError(f"Invalid target_schema: {target_schema!r}")
         return f"{base_schema}{suffix}"
 
     # ------------------------------------------------------------------

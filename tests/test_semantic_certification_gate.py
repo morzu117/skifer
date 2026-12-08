@@ -1202,3 +1202,48 @@ def test_a_store_returning_plain_objects_is_still_keyed_on_the_model_name(
     (source,) = result.evidence.sources
     assert source.dataset == "gold.fact_orders"
     assert source.certification_status == "CERTIFIED"
+
+
+@pytest.mark.parametrize("connector", [False, True], ids=["legacy", "connector"])
+@pytest.mark.parametrize("field,value", [
+    *((field, value) for field in ("name", "query_name", "target_schema")
+      for value in ("a.b", "a`b", "a b", "a;drop", '"a"', "")),
+    *(("catalog", value) for value in ("a.b", "a`b", "a b", "a;drop", '"a"', "a'b",
+                                       "a\x00b", "a\tb", "a\nb", "a\x7fb", "a\x85b")),
+])
+def test_invalid_view_identifier_before_any_effect(models_dir, semantic_query, connector, field, value):
+    from unittest.mock import Mock, patch
+
+    store = MappingStore({})
+    engine = _engine("enforce", models_dir, store)
+    backend = engine.core.backend
+    publish = Mock()
+    if connector:
+        backend.create_or_replace_view = publish
+    semantic_query.view_name = value if field == "query_name" else "daily"
+    if field == "target_schema":
+        engine.core.config["environments"]["dev"]["semantic_views_schema"] = value
+    if field == "catalog":
+        engine.core.db = value
+
+    with patch.object(engine, "_get_model", wraps=engine._get_model) as load, pytest.raises(ValueError) as error:
+        engine.create_view(semantic_query, view_name=value if field == "name" else None)
+
+    assert ("name" if field == "query_name" else field) in str(error.value)
+    assert repr(value) in str(error.value)
+    load.assert_not_called()
+    publish.assert_not_called()
+    assert backend.sql == []
+    assert store.calls == []
+
+
+def test_legacy_view_quotes_hyphenated_catalog(models_dir, semantic_query):
+    engine = _engine("off", models_dir)
+    engine.core.db = "my-catalog"
+    fqn = engine.create_view(semantic_query, "daily")
+    assert fqn == "`my-catalog`.`semantic_views`.`daily`"
+    assert engine.core.backend.sql == [
+        f"CREATE OR REPLACE VIEW {fqn} AS\n"
+        "SELECT\n    region AS region,\n    SUM(amount) AS revenue\n"
+        "FROM `my-catalog`.`gold`.`fact_orders`\nGROUP BY region"
+    ]
