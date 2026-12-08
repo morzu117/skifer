@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from skifer.core.dialect import TARGETS, DialectError, render
 
 from .calendar import parse_iso_date
+from .dependencies import BoundModel
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +198,8 @@ class QueryResolver:
             # single-model queries must remain byte-for-byte stable.
             self._validate(query, model)
             return self._target_sql(self._build_sql(query, model, catalog_fqn))
+        if isinstance(model, BoundModel):
+            return self.compile_plan(query, plan, None, bound_root=model)
         return self.compile_plan(query, plan, catalog_fqn)
 
     def _target_sql(self, resolved: ResolvedQuery) -> ResolvedQuery:
@@ -213,12 +216,19 @@ class QueryResolver:
         query: SemanticQuery,
         plan,
         catalog_fqn: str | None,
+        *,
+        bound_root: BoundModel | None = None,
     ) -> ResolvedQuery:
         """Compile a ``SemanticPlan`` using only its curated model definitions."""
         models = {
             model_key: self.planner.semantic._get_model(model_key)
             for model_key in plan.required_models
         }
+        if bound_root is not None:
+            models = {
+                key: bound_root if key == plan.root_model else BoundModel(model, bound_root.resolve_fqn)
+                for key, model in models.items()
+            }
         aliases = {
             model_key: f"m{index}"
             for index, model_key in enumerate(plan.required_models)
@@ -489,6 +499,8 @@ class QueryResolver:
         model["table"] est au format "layer.table_name" (ex: "gold.fact_orders").
         catalog_fqn est au format "`my_catalog`" ou "my_catalog".
         """
+        if isinstance(model, BoundModel):
+            return self._resolve_planned_table_fqn(model, None)
         table_ref = model.get("table", "")
         parts = table_ref.split(".")
         if len(parts) == 2:
@@ -612,6 +624,11 @@ class QueryResolver:
         self, model: dict, catalog_fqn: str | None
     ) -> str:
         table_ref = model.get("table", "")
+        if isinstance(model, BoundModel):
+            parts = table_ref.split(".")
+            if len(parts) > 3:
+                raise SemanticQueryError("Expected at most three connector table name components.")
+            return ".".join(self._quote_identifier(part) for part in parts)
         self._validate_table_reference(table_ref)
         parts = [part.strip("`") for part in table_ref.split(".")]
         if len(parts) == 2 and catalog_fqn is not None:

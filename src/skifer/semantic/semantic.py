@@ -44,6 +44,7 @@ from .access_policy import (
     evaluate,
 )
 from .calendar import CalendarDef, parse_calendar
+from .dependencies import BoundModel
 from .dependencies import SemanticDependency, resolve_dependencies
 from .evidence import (
     EvidencePolicy,
@@ -90,6 +91,7 @@ class SemanticEngine:
         utc_now=None,
         monotonic=None,
         dialect: str = "databricks",
+        _backend=None,
     ):
         """
         Args:
@@ -98,6 +100,8 @@ class SemanticEngine:
                          Peut être absolu ou relatif à la racine du projet.
             certification_store: Store optionnel de certification sémantique.
         """
+        self._injected_backend = _backend is not None
+        self._resolve_fqn = getattr(_backend, "resolve_fqn", None)
         self.core = core_engine
         if dialect not in TARGETS:
             raise ValueError(f"Unsupported semantic SQL dialect: {dialect!r}.")
@@ -129,7 +133,7 @@ class SemanticEngine:
         certification_store=None,
         utc_now=None,
         monotonic=None,
-        dialect: str = "databricks",
+        dialect: str | None = None,
     ) -> "SemanticEngine":
         """Build a semantic runtime around an injected SQL backend, without Spark.
 
@@ -149,6 +153,12 @@ class SemanticEngine:
         if config is not None and not isinstance(config, dict):
             raise TypeError("config must be a mapping or None.")
 
+        connector_dialect = getattr(getattr(backend, "capabilities", None), "dialect", None)
+        if dialect is not None and connector_dialect is not None and dialect != connector_dialect:
+            raise ValueError(f"Explicit dialect '{dialect}' conflicts with connector dialect '{connector_dialect}'")
+        if dialect is None:
+            dialect = connector_dialect if connector_dialect is not None else "databricks"
+
         class _BackendCore:
             def __init__(self):
                 self.db = catalog
@@ -160,6 +170,7 @@ class SemanticEngine:
 
         return cls(
             _BackendCore(),
+            _backend=backend,
             models_dir=models_dir,
             certification_store=certification_store,
             utc_now=utc_now,
@@ -429,6 +440,7 @@ class SemanticEngine:
         from .planner import SemanticPlanner
 
         model = self._get_model(semantic_query.model_name)
+        model = self._bind_model(model)
         with self._trace_span(
             "skifer.semantic.policy", {"model_key": semantic_query.model_name}
         ) as policy_span:
@@ -659,6 +671,11 @@ class SemanticEngine:
         return columns
 
 
+    def _bind_model(self, model: dict) -> dict:
+        if self._resolve_fqn is not None and model.get("table") and not isinstance(model, BoundModel):
+            return BoundModel(model, self._resolve_fqn)
+        return model
+
     def _plan_dependencies(self, resolved, root_model: dict) -> tuple[SemanticDependency, ...]:
         """Every dataset the compiled plan reads, in a stable order.
 
@@ -666,6 +683,8 @@ class SemanticEngine:
         needs each joined model's table too, or the gate rules on a strict
         subset of what the query touches.
         """
+        if isinstance(root_model, BoundModel):
+            return tuple(SemanticDependency(table) for table in dict.fromkeys(resolved.sources))
         dependencies: list[SemanticDependency] = []
         seen: set[str] = set()
         for model_key in resolved.model_keys or ():
@@ -809,6 +828,7 @@ class SemanticEngine:
             )
 
         model = self._get_model(semantic_query.model_name)
+        model = self._bind_model(model)
         mode, context, deps, _certifications = self.enforce_certification_gate(
             semantic_query.model_name,
             model,
@@ -1011,6 +1031,8 @@ class SemanticEngine:
             return mode, consumer_context, (), (), policy
 
         context = consumer_context or self._default_consumer_context()
+        if deps is None:
+            model = self._bind_model(model)
         deps = resolve_dependencies(model) if deps is None else deps
         certifications = (
             (None,)
@@ -1087,6 +1109,8 @@ class SemanticEngine:
             return None
 
         try:
+            if self._resolve_fqn is not None:
+                return self.certification_store.get_certification(dataset, consumer_class)
             physical = self._physical_dataset(dataset)
             if physical != dataset:
                 certification = self.certification_store.get_certification(
@@ -1095,6 +1119,16 @@ class SemanticEngine:
                 if getattr(certification, "status", None) == "CERTIFIED":
                     # Keyed back on the model's name: evidence and gate match on it.
                     return self._rekeyed(certification, dataset)
+                latest = getattr(self.certification_store, "get_latest_promoted", None)
+                if callable(latest):
+                    # An old short key is usable only for its recorded physical target.
+                    before = latest(dataset)
+                    if before is None or before.target_fqn != physical:
+                        return None
+                    short = self.certification_store.get_certification(dataset, consumer_class)
+                    return short if latest(dataset) == before else None
+                if self._injected_backend:
+                    return None
             return self.certification_store.get_certification(dataset, consumer_class)
         except Exception:
             return None

@@ -5,12 +5,17 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
+import sqlite3
+import warnings
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 import yaml
 import duckdb
+
+from skifer.core.connector import ConnectorCapabilities
 
 from skifer.semantic.resolver import QueryResolver, SemanticQuery
 from skifer.semantic.access_policy import (
@@ -1046,3 +1051,124 @@ def test_executed_sql_goes_to_the_debug_log_not_to_stdout(tmp_path, capsys, capl
     assert executed not in capsys.readouterr().out
     debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
     assert any(executed in message for message in debug), debug
+
+
+def _domain_runtime(backend, **kwargs):
+    models = Path(__file__).resolve().parents[1] / "examples/14_domain_graph/semantic_models"
+    return SemanticEngine.from_backend(backend, models_dir=str(models), **kwargs)
+
+
+def _domain_query():
+    return SemanticQuery(
+        "orders", metrics=["revenue"], group_by=["customers.segment"],
+        filters=[{"column": "status", "operator": "eq", "value": "DONE"}],
+        date_from="2026-01-01",
+    )
+
+
+class DomainConnector(FakeBackend):
+    capabilities = ConnectorCapabilities("duckdb", frozenset())
+
+    def __init__(self, names):
+        super().__init__()
+        self.names = names
+        self.resolutions = []
+
+    def resolve_fqn(self, name):
+        self.resolutions.append(name)
+        return self.names[name]
+
+
+def test_from_backend_infers_dialect_and_rejects_mismatch():
+    backend = DomainConnector({"gold.orders": "Sales.Orders"})
+    engine = _domain_runtime(backend)
+    assert engine.dialect == "duckdb"
+    with pytest.raises(ValueError) as caught:
+        _domain_runtime(backend, dialect="databricks")
+    assert str(caught.value) == "Explicit dialect 'databricks' conflicts with connector dialect 'duckdb'"
+    assert backend.sql == []
+
+
+def test_legacy_execute_sql_keeps_default():
+    backend = FakeBackend()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        engine = _domain_runtime(backend, catalog="main")
+        engine.query(_domain_query())
+    assert caught == []
+    assert engine.dialect == "databricks"
+    golden = Path(__file__).parent / "parity/goldens/databricks/semantic_query.sql"
+    assert backend.sql[0].encode("utf-8") == golden.read_bytes()
+
+
+@pytest.fixture
+def historical_registry(tmp_path):
+    from skifer.observability.certification_store import SqliteCertificationStore
+
+    path = tmp_path / "historical.sqlite"
+    store = SqliteCertificationStore(str(path))
+    # Row exported from the pre-49.4 SqliteCertificationStore.
+    fixture = Path(__file__).parent / "fixtures/plan49/legacy_promotion.sql"
+    with sqlite3.connect(path) as db:
+        db.executescript(fixture.read_text())
+    yield store
+    store.close()
+
+
+_ENFORCE = {"environments": {"dev": {"semantic_certification_policy": "enforce"}}}
+
+
+def test_homonymous_table_in_other_catalog_cannot_authorize(historical_registry):
+    query = SemanticQuery("orders", metrics=["revenue"])
+    legacy = FakeBackend()
+    runtime = _domain_runtime(legacy, catalog="cat_a", config=_ENFORCE,
+                              certification_store=historical_registry)
+    assert runtime.query_with_evidence(query).evidence.sources[0].certification_status == "CERTIFIED"
+    assert 'FROM `cat_a`.`gold`.`orders`' in legacy.sql[0]
+
+    for backend, catalog in [
+        (FakeBackend(), "cat_b"),
+        (DomainConnector({"gold.orders": "cat_a.gold.orders"}), "cat_a"),
+        (DomainConnector({"gold.orders": "cat_b.gold.orders"}), "cat_b"),
+    ]:
+        runtime = _domain_runtime(backend, catalog=catalog, config=_ENFORCE,
+                                  certification_store=historical_registry)
+        with pytest.raises(SemanticAccessDenied):
+            runtime.query(query)
+        assert backend.sql == []
+
+
+def test_connector_preserves_case_in_both_gates_sql_and_evidence():
+    from tests.test_semantic_certification_gate import StaticStore
+
+    names = {"gold.orders": "CatA.Gold.Orders", "gold.customers": "Clients.Customers"}
+    backend = DomainConnector(names)
+    store = StaticStore("CERTIFIED")
+    runtime = _domain_runtime(backend, catalog="ignored", config=_ENFORCE, certification_store=store)
+    evidence = runtime.query_with_evidence(_domain_query()).evidence
+    assert backend.resolutions == list(names)
+    assert [dataset for dataset, _ in store.calls] == [
+        names["gold.orders"], names["gold.orders"], names["gold.customers"],
+    ]
+    assert [(s.dataset, s.certification_status) for s in evidence.sources] == [
+        (dataset, "CERTIFIED") for dataset in names.values()
+    ]
+    assert 'FROM "CatA"."Gold"."Orders"' in backend.sql[0]
+    assert 'JOIN "Clients"."Customers"' in backend.sql[0]
+
+
+def test_connector_refuses_uncertified_join_before_execution():
+    from tests.test_semantic_certification_gate import MappingStore
+
+    names = {"gold.orders": "CatA.Gold.Orders", "gold.customers": "CatB.Gold.Customers"}
+    root = names["gold.orders"]
+    store = MappingStore({root: Certification(root, "default", "CERTIFIED", "1", "hash", UTC_NOW)})
+    backend = DomainConnector(names)
+    runtime = _domain_runtime(backend, config=_ENFORCE, certification_store=store)
+
+    with pytest.raises(SemanticAccessDenied) as denied:
+        runtime.query(_domain_query())
+
+    assert names["gold.customers"] in denied.value.datasets
+    assert backend.resolutions == list(names)
+    assert backend.sql == []

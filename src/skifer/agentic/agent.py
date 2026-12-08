@@ -361,6 +361,7 @@ class GenBIAgent:
         gate_context = None
         gate_deps = None
         if semantic_query.mode != "view":
+            model_full = self.semantic._bind_model(model_full)
             try:
                 with configured_span_scope(
                     self.tracer,
