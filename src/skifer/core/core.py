@@ -1071,6 +1071,8 @@ class SkiferEngine:
         target_table_name=None,
         params=None,
         run_id=None,
+        *,
+        _after_load=None,
     ):
         """Delegates to PipelinePatterns.run_from_yaml (plan17-2.4)."""
         run_id = run_id or str(uuid4())
@@ -1082,6 +1084,7 @@ class SkiferEngine:
                 target_table_name,
                 params,
                 run_id=run_id,
+                **({"_after_load": _after_load} if _after_load is not None else {}),
             ),
         )
         return run_id

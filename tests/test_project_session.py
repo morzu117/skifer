@@ -208,3 +208,200 @@ def test_open_project_lazy_export_does_not_import_pyspark():
                     "import sys, skifer; assert 'skifer.project_session' not in sys.modules; "
                     "assert callable(skifer.open_project); assert 'pyspark' not in sys.modules"],
                    check=True)
+
+
+def _pipeline_file(root, text):
+    path = root / "schemas/silver/orders.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+_ORDERS = """tables: [{name: silver.recipe_input, alias: src, filter: ["amount:greater_than:0"]}]
+select_final: [[amount, amount]]
+"""
+
+
+@pytest.mark.parametrize("bad", ["a`b", "a.b", "a;b", "a b"])
+@pytest.mark.parametrize("field", ["layer", "table"])
+def test_preview_rejects_bad_component_before_query(project, field, bad):
+    parts = {"layer": "silver", "table": "orders", field: bad}
+    with open_project(provider="chosen") as session, pytest.raises(ValueError, match="identifier"):
+        session.preview(**parts)
+    project.destination.assert_not_called()
+    assert project.connector.mock_calls == []
+
+
+@pytest.mark.parametrize("bad", ["rules.orders", ["rules/orders"], ["rules.orders:flag"],
+                                 [{"module": "rules.orders"}], [12]])
+def test_rule_modules_schema_closed(project, bad):
+    config = project.tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump({**yaml.safe_load(config.read_text()), "rule_modules": bad}))
+    with pytest.raises(api.BindingConfigError, match="rule_modules"), open_project(provider="chosen"):
+        pytest.fail("opened")
+    project.importer.assert_not_called()
+
+
+@pytest.fixture
+def sql_project(tmp_path, monkeypatch):
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    connector = DuckDBConnector()
+    connector.connection.execute("CREATE SCHEMA silver")
+    connector.connection.execute("CREATE TABLE silver.recipe_input AS SELECT 7 AS amount")
+    binding = api.Binding(connector, object(), owned=[connector.close])
+    config = {"providers": {"duck": {"factory": "db:create", "environments": ["dev"]}},
+              "rule_modules": ["rules.orders"],
+              "environments": {"dev": {"catalog": None, "params": {"threshold": 100}}}}
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(config))
+    monkeypatch.setattr(api, "import_module", lambda _: SimpleNamespace(create=lambda: binding))
+    with open_project(tmp_path, provider="duck") as session:
+        yield session, connector, tmp_path
+
+
+def test_sql_binding_refuses_rule_before_import(sql_project, monkeypatch):
+    from skifer import project_session
+
+    session, db, root = sql_project
+    imported = Mock()
+    monkeypatch.setattr(project_session, "import_module", imported)
+    write = Mock()
+    monkeypatch.setattr(db, "write_table", write)
+    path = _pipeline_file(root, _ORDERS + "business_rules: [flag_order]\n")
+    with pytest.raises(ValueError, match="Python business_rules.*flag_order"):
+        session.run_from_yaml(path.relative_to(root), "silver")
+    imported.assert_not_called()
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize(("extra", "params", "reason"), [
+    ("data_product: {id: order, version: 1.0.0, owner: sales}\n", {}, "data_product"),
+    ("", {"write_mode": "merge"}, "write mode 'merge'"),
+])
+def test_sql_refuses_before_staging(sql_project, monkeypatch, extra, params, reason):
+    session, db, root = sql_project
+    effects = Mock()
+    for name in ("write_table", "execute_sql_with_metadata", "guarantees_table_format"):
+        monkeypatch.setattr(db, name, getattr(effects, name), raising=False)
+    path = _pipeline_file(root, _ORDERS + extra)
+    with pytest.raises(ValueError, match=reason):
+        session.run_from_yaml(path, "silver", params=params)
+    assert effects.mock_calls == []
+
+
+def test_run_merges_params_once_and_preserves_conditions(sql_project, monkeypatch):
+    from skifer import project_session
+    from skifer.core import pipeline
+
+    session, db, root = sql_project
+    path = _pipeline_file(root, _ORDERS.replace(":0", ":{{ threshold }}").replace(
+        "[amount, amount]", "[amount, amount, [cast:double]]"))
+    loader = Mock(wraps=project_session.load_schema)
+    monkeypatch.setattr(project_session, "load_schema", loader)
+    with pytest.raises(ValueError, match="op:cast"):
+        session.run_from_yaml(path, "silver")
+    assert not db.table_exists("silver.orders")
+    assert loader.call_args.kwargs["params"]["threshold"] == 100
+    loader.reset_mock()
+    run = session.run_from_yaml(path, "silver", "selected", {"threshold": 5},
+                                accepted_conditions=("op:cast",))
+    loader.assert_called_once()
+    assert loader.call_args.kwargs["params"] == {"env": "DEV", "catalog": None, "threshold": 5}
+    assert run.target_fqn == "silver.selected"
+    assert session.preview("silver", "selected") == [{"amount": 7.0}]
+    with pytest.raises(pipeline.PublicationRefused, match="Conditional capability 'op:cast'"):
+        session.run_from_yaml(path, "silver")
+    assert not db.table_exists("silver.orders")
+
+
+def test_identical_notebook_spark_duckdb(tmp_path, monkeypatch, spark):
+    from pathlib import Path
+    import re
+    from uuid import uuid4
+
+    from skifer import SkiferEngine
+    from skifer.core.spark_connector import SparkConnector
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    guide = (Path(__file__).resolve().parents[1] / "docs/getting_started.md").read_text()
+    notebook = next(code for code in re.findall(r"```python\n(.*?)```", guide, re.S)
+                    if "with open_project()" in code)
+    monkeypatch.chdir(tmp_path)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "providers": {name: {"factory": f"{name}:create"} for name in ("spark", "duck")},
+        "rule_modules": ["declared_orders"],
+        "priority_check": ["LOCAL"],
+        "default_env": "LOCAL", "environments": {"LOCAL": {"catalog": None}},
+    }))
+    _pipeline_file(tmp_path, _ORDERS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "declared_orders.py").write_text("loaded = True\n")
+    (tmp_path / "rules").mkdir()
+    (tmp_path / "rules/undeclared.py").write_text("raise AssertionError('undeclared rule import')")
+
+    engine = SkiferEngine(spark=spark, config_path=str(config_path), force_env="LOCAL")
+    engine.schema_suffix = "_test" + uuid4().hex
+    schema = engine.get_target_schema("silver")
+    spark.sql(f"CREATE DATABASE {schema} LOCATION '{tmp_path.as_uri()}/warehouse'")
+    duck = DuckDBConnector()
+    try:
+        spark.sql(f"CREATE TABLE {schema}.recipe_input USING parquet AS "
+                  "SELECT * FROM VALUES (-1), (7), (7) AS t(amount)")
+        duck.connection.execute("CREATE SCHEMA silver")
+        duck.connection.execute("CREATE TABLE silver.recipe_input AS "
+                                "SELECT * FROM (VALUES (-1),(7),(7)) t(amount)")
+        bindings = {"spark": api.Binding(SparkConnector(engine.backend), object(), runtime=engine),
+                    "duck": api.Binding(duck, object(), owned=[duck.close])}
+        monkeypatch.setattr(api, "import_module",
+                            lambda name: SimpleNamespace(create=lambda: bindings[name]))
+        for provider, physical in (("duck", "silver"), ("spark", schema)):
+            monkeypatch.setenv("SKIFER_PROVIDER", provider)
+            output = Mock()
+            scope = {"print": output}
+            exec(notebook, scope)
+            assert scope["run"].run_id
+            assert scope["run"].target_fqn == f"{physical}.orders"
+            assert output.call_args.args == ([{"amount": 7}, {"amount": 7}],)
+            assert ("declared_orders" in sys.modules) == (provider == "spark")
+            with pytest.raises(api.BindingClosedError):
+                scope["project"].preview("silver", "orders")
+    finally:
+        sys.modules.pop("declared_orders", None)
+        duck.close()
+        spark.sql(f"DROP DATABASE {schema} CASCADE")
+
+
+def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, monkeypatch, mocker):
+    from skifer import project_session
+    from skifer.core import schema_loader
+    from skifer.core.patterns import PipelinePatterns
+    from tests.test_core import _engine_for_run_id_tests
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    engine = _engine_for_run_id_tests(mocker)
+    engine._patterns = PipelinePatterns(engine)
+    engine.certification_store = object()
+    engine.monitor = None
+    engine.context.config = {"environments": {"test": {"params": {"threshold": 100}}}}
+    execute = mocker.patch.object(engine._patterns, "run_process_to_table")
+    imported = mocker.patch.object(project_session, "import_module")
+    loader = mocker.spy(schema_loader, "load_schema")
+    db = DuckDBConnector()
+    binding = api.Binding(db, engine.certification_store, runtime=engine, owned=[db.close])
+    monkeypatch.setattr(api, "import_module", lambda _: SimpleNamespace(create=lambda: binding))
+    (tmp_path / "config.yaml").write_text(
+        "providers: {local: {factory: 'project:create'}}\nrule_modules: [rules.orders]\n")
+    with open_project(tmp_path, provider="local") as session:
+        path = _pipeline_file(tmp_path, _ORDERS + "data_product: {id: order, version: 1.0.0}\n")
+        with pytest.raises(ResourceUnavailable, match="monitor"):
+            session.run_from_yaml(path, "silver")
+        imported.assert_not_called()
+        execute.assert_not_called()
+        path.write_text(_ORDERS.replace(":0", ":{{ threshold }}"))
+        loader.reset_mock()
+        result = session.run_from_yaml(path, "silver", params={"threshold": 5})
+        imported.assert_called_once_with("rules.orders")
+        loader.assert_called_once()
+        assert loader.call_args.kwargs["params"] == {"env": "test", "catalog": None, "threshold": 5}
+        assert result.run_id == execute.call_args.kwargs["run_id"]

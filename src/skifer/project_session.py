@@ -2,14 +2,33 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from skifer.core import pipeline
+from skifer.core.authoring_policy import authoring_run_boundary, resolve_allow_raw_sql
+from skifer.core.ir import parse_to_ir
+from skifer.core.schema_loader import load_schema
 from skifer.core.connector import RowsContract
 from skifer.core.dialect import render
 from skifer.core.sql_compiler import quote_fqn
 from skifer.services.binding import Binding, BindingConfigError, open_binding
 from skifer.services.context import HARD_MAX_QUERY_ROWS, ResourceUnavailable
+
+
+@dataclass(frozen=True)
+class ProjectRun:
+    run_id: str
+    target_fqn: str
+
+
+def _validate_destination(layer: str, table: str) -> None:
+    for name in (layer, table):
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError("Destination layer and table must each be a single identifier.")
 
 
 class ProjectSession:
@@ -51,12 +70,72 @@ class ProjectSession:
             raise BindingConfigError("No accessible stage in the selected provider.")
         return None
 
+    @authoring_run_boundary
+    def run_from_yaml(
+        self, path: str | Path, target_layer: str, target_table_name: str | None = None,
+        params: dict | None = None, *, accepted_conditions=(),
+    ) -> ProjectRun:
+        """Publish a project pipeline and return its run ID and physical target."""
+        binding = self._binding
+        with binding.operation():
+            source = binding.project_root / path
+            table = source.stem if target_table_name is None else target_table_name
+            _validate_destination(target_layer, table)
+            if not source.is_file():
+                raise FileNotFoundError(source)
+            env = self._resolve_environment()
+            if binding.runtime is None:
+                return self._publish_sql(source, target_layer, table, params, env, accepted_conditions)
+
+            target = binding.resolve_destination(target_layer, table)
+            # Let the engine merge params and load the YAML exactly once. Its hook
+            # runs after schema validation and before rules are resolved or data is read.
+            def prepare(schema):
+                nonlocal target
+                if schema.get("data_product") is not None:
+                    binding.require_run_registry()
+                    if getattr(binding.runtime, "monitor", None) is None:
+                        raise ResourceUnavailable("Certified publication requires a monitor.")
+                sink = schema.get("sink") or {}
+                if sink.get("type") in ("jdbc", "postgres"):
+                    target = f"{sink.get('schema') or target_layer}.{sink.get('table') or table}"
+                for module in binding.rule_modules:
+                    import_module(module)
+
+            run_id = binding.runtime.run_from_yaml(
+                str(source), target_layer, table, params, _after_load=prepare,
+            )
+            return ProjectRun(run_id, target)
+
+    def _publish_sql(self, source, layer, table, params, env, accepted_conditions):
+        binding = self._binding
+        settings = binding.stage_settings.get(env, {})
+        defaults = settings.get("params")
+        if defaults is not None and not isinstance(defaults, dict):
+            raise BindingConfigError("Environment params must be a mapping.")
+        merged = {**(defaults or {}), "env": env, "catalog": settings.get("catalog"), **(params or {})}
+        allow_raw_sql = resolve_allow_raw_sql(settings)
+        schema = load_schema(str(source), params=merged, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
+        parsed = parse_to_ir(schema)
+        mode = merged.get("write_mode", "overwrite")
+        check = pipeline.preflight(
+            parsed, binding.connector, action="publish", mode=mode,
+            accepted_conditions=accepted_conditions, allow_raw_sql=allow_raw_sql,
+        )
+        if not check.ok:
+            raise pipeline.PublicationRefused("\n".join(check.blocking))
+        target = binding.resolve_destination(layer, table)
+        run_id = str(uuid4())
+        pipeline.publish(parsed, binding.connector, target, mode, allow_raw_sql=allow_raw_sql)
+        return ProjectRun(run_id, target)
+
     def preview(self, layer: str, table: str, limit: int = 20) -> list[dict[str, Any]]:
         """Read up to limit rows from the physical destination (1 to 1,000)."""
         if type(limit) is not int or not 1 <= limit <= HARD_MAX_QUERY_ROWS:
             raise ValueError(f"limit must be an integer from 1 to {HARD_MAX_QUERY_ROWS}.")
         binding = self._binding
         with binding.operation():
+            _validate_destination(layer, table)
             rows = binding.rows
             if not isinstance(rows, RowsContract):
                 raise ResourceUnavailable("preview requires RowsContract.")

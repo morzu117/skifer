@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from inspect import signature
 import os
+import keyword
 from pathlib import Path
 import re
 import subprocess
@@ -173,6 +174,8 @@ class Binding:
             self._check_open()
             if self._destination is not None:
                 return self._destination(layer, table)
+            if self.runtime is not None:
+                layer = self.runtime.get_target_schema(layer)
             return self.connector.resolve_fqn(f"{layer}.{table}")
 
     def invalidate(self) -> None:
@@ -210,6 +213,17 @@ def _validate_options(value):
     elif isinstance(value, list):
         for child in value:
             _validate_options(child)
+
+
+def _rule_modules(raw: dict) -> tuple[str, ...]:
+    modules = raw.get("rule_modules", [])
+    if not isinstance(modules, list) or not all(
+        isinstance(name, str) and all(part.isidentifier() and not keyword.iskeyword(part)
+                                      for part in name.split("."))
+        for name in modules
+    ):
+        raise BindingConfigError("rule_modules must be a list of dotted Python module names.")
+    return tuple(modules)
 
 
 def _provider_config(raw):
@@ -270,6 +284,8 @@ def _legacy_binding(config: Path) -> Binding:
                 f"{engine.get_target_schema(layer)}.{table}"
             ),
         )
+        binding.project_root = config.parent
+        binding.rule_modules = _rule_modules(engine.config) if isinstance(engine.config, dict) else ()
         binding._cleanup.enter_context(cleanup.pop_all())
     return binding
 
@@ -331,6 +347,7 @@ def open_binding(
         raise BindingConfigError("Cannot read project config.yaml as YAML.") from None
     if not isinstance(raw, dict):
         raise BindingConfigError("Project configuration must be a mapping.")
+    modules = _rule_modules(raw)
     providers = _provider_config(raw.get("providers", {}))
     dotenv_path = _project_dotenv(root)
     environment = os.environ if environ is None else environ
@@ -382,6 +399,9 @@ def open_binding(
         raise BindingFactoryError("Provider factory failed to open the binding.")
     if not isinstance(binding, Binding):
         raise BindingFactoryError("Provider factory must return a Binding.")
+    binding.project_root = root
+    binding.rule_modules = modules
+    binding.stage_settings = {name.upper(): environments[name] for name, _ in project_environments}
     binding.provider_stages = tuple(declared)
     binding.project_environments = project_environments
     return binding

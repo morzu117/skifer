@@ -456,6 +456,8 @@ class PipelinePatterns:
         target_table_name: str | None = None,
         params: dict | None = None,
         run_id: str | None = None,
+        *,
+        _after_load=None,
     ) -> None:
         from skifer.core.authoring_policy import resolve_allow_raw_sql
         from skifer.core.schema_loader import load_schema
@@ -472,6 +474,8 @@ class PipelinePatterns:
                 allow_raw_sql=resolve_allow_raw_sql(e._context.env_config()),
                 _warn_legacy=False,
             )
+        if _after_load is not None:
+            _after_load(schema_dict)
         # Run-global materialization knob for nested partials (default: inline).
         intermediate_mode = merged.get("intermediate_mode", "inline")
         self.run_process_to_table(

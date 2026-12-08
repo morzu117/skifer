@@ -61,6 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 50.8 (part B, D1) — Publish and preview from the same notebook on local Spark and DuckDB. Project runs return their run ID and physical destination. Spark projects can declare their rule modules in configuration.
+
 - Plan 50.8 (part A, D1) — notebooks can open an operator-selected project with `open_project()` and preview up to 1,000 rows from its resolved destination.
 
 - Plan 49.7 (part A, D5) — Python callers can open an operator-selected binding outside HTTP, resolve destinations and use bounded connector reads. Closing a binding invalidates its operations and releases owned resources.

@@ -111,6 +111,40 @@ def semantic_recipe(connector):
         raise RuntimeError(f"Platform modules loaded: {', '.join(loaded)}")
 
 
+def notebook_binding():
+    from skifer.services.binding import Binding
+    from skifer_duckdb import DuckDBConnector
+
+    connector = DuckDBConnector("recipe.duckdb")
+    return Binding(connector, object(), owned=[connector.close])
+
+
+def notebook_recipe():
+    from skifer.services.binding import BindingClosedError
+
+    Path("config.yaml").write_text("providers: {duckdb: {factory: '__main__:notebook_binding'}}\n")
+    Path(".env").write_text("SKIFER_PROVIDER=duckdb\n")
+    source = Path("schemas/silver/orders.yaml")
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(PIPELINE_YAML)
+    from skifer_duckdb import DuckDBConnector
+    with DuckDBConnector("recipe.duckdb") as setup:
+        setup.execute_sql("CREATE SCHEMA silver")
+    with patch("builtins.print", wraps=print) as output:
+        scope = {}
+        exec(Path("notebook.py").read_text(), scope)
+        output.assert_called_with([{"amount": 7}, {"amount": 7}])
+    assert scope["run"].target_fqn == "silver.orders"
+    try:
+        scope["project"].preview("silver", "orders")
+    except BindingClosedError:
+        pass
+    else:
+        raise AssertionError("Notebook session remained open")
+    assert not set(PLATFORMS).intersection(sys.modules)
+    print("DuckDB notebook: session closed, skifer-engine absent")
+
+
 def probe(stage, expected):
     check_install(expected)
     rows_contract, pipeline = contracts()
@@ -131,6 +165,10 @@ def run_recipe(built, work, manifest, make_venv):
     hashes = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in built.items()}
     versions = {}
     worker = work / "installed_duckdb.py"
+    guide = (Path(__file__).resolve().parents[1] / "docs/getting_started.md").read_text()
+    notebook = next(block for block in re.findall(r"```python\n(.*?)```", guide, re.S)
+                    if "with open_project()" in block)
+    (work / "notebook.py").write_text(notebook)
     worker.write_bytes(Path(__file__).read_bytes())
     for stage in ("pipeline", "semantic"):
         python = make_venv(work / stage)
@@ -160,4 +198,6 @@ def run_recipe(built, work, manifest, make_venv):
 if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
         versions = probe(sys.argv[1], json.loads(sys.argv[2]))
+        if sys.argv[1] == "semantic":
+            notebook_recipe()
     print(json.dumps(versions))

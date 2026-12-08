@@ -48,6 +48,8 @@ From the project directory, read the orders table through the operator's binding
 from skifer import open_project
 
 with open_project() as project:
+    run = project.run_from_yaml("schemas/silver/orders.yaml", target_layer="silver")
+    print(run.run_id, run.target_fqn)
     print(project.preview("silver", "orders", limit=20))
 ```
 
@@ -64,6 +66,23 @@ override either with `provider=`. A project without a provider selection or a
 names in project priority order and the connector's catalog or catalog-access check.
 The first preview or access to `project.env` detects the stage. A binding without stage
 declarations can preview its destination directly.
+
+The run resolves its YAML relative to the project root and takes the target table name
+from the filename unless you supply `target_table_name=`. On SQL bindings, the publication
+mode defaults to `overwrite`. Set `params={"write_mode": "append"}` on the run or set
+`write_mode` in the active environment's `params`. Explicit parameters take precedence.
+Preflight refuses modes the connector does not advertise. Pass conditional capability
+names through `accepted_conditions=` to acknowledge their documented limits.
+
+For Spark execution, declare importable Python module names at the root of `config.yaml`,
+for example `rule_modules: [rules.orders]`. The engine validates the pipeline YAML before
+importing those modules. Projects that already register rules by importing them manually
+can omit the list. Only the inspection service (`RuleService.scan`, listings and dependency
+graphs) walks the project's `rules/` directory. SQL execution refuses Python rules and
+certified publication during preflight.
+
+The Git tracking check applies to the project's `.env` file. Operators are responsible
+for process-level `SKIFER_PROVIDER` values, including values supplied as job parameters.
 
 ## 4. Add a contract and certification
 
