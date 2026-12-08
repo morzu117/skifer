@@ -61,3 +61,4 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 "../../src/skifer/analyzer/history.py" = "skifer/analyzer/history.py"
 "../../src/skifer/observability/uc_mirror.py" = "skifer/observability/uc_mirror.py"
 "../../src/skifer/semantic/metric_views.py" = "skifer/semantic/metric_views.py"
+"../../src/skifer/databricks" = "skifer/databricks"

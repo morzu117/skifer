@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- Plan 49.6 (part B) — Added `DatabricksWarehouseConnector` for borrowed SQL warehouse DB-API connections. Bounded reads, catalog inspection and ordinary view DDL are tested offline. Table publication is refused pending live qualification.
 - Plan 49.5 (D3) — `preflight` and the offline `skifer capabilities` command report portable action refusals, per-call conditional capability acceptances, rendered SQL and pending destination checks.
 - Plan 49.3 (part B) — byte-exact Databricks SQL baselines, three-route column order and type checks, duplicate and NULL multiplicity, and a pytest guard for live surface qualification.
 - Plan 50.13 (part A, D9/D10) — `calc:`, a closed arithmetic grammar (numbers, columns, + - * /, parentheses, unary minus) parsed and re-rendered by Skifer, and `bool:true|false`; neither is author SQL.

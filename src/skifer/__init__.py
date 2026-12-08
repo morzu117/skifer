@@ -74,6 +74,7 @@ _DISTRIBUTIONS = {
     "skifer.core.loaders": "skifer-engine",
     "skifer.core.interpreter": "skifer-engine",
     "skifer.core.rule_executor": "skifer-engine",
+    "skifer.databricks": "skifer-databricks",
     "skifer.analyzer.history": "skifer-databricks",
     "skifer.observability.uc_mirror": "skifer-databricks",
     "skifer.semantic.metric_views": "skifer-databricks",

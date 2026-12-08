@@ -15,6 +15,7 @@ remains `skifer` in every case.
 | Local PySpark and Delta | `pip install 'skifer-engine[spark]'` | The pipeline engine plus PySpark and Delta |
 | Databricks Runtime notebook or job | `pip install skifer-engine` | The pipeline engine; the runtime supplies PySpark and Delta |
 | Databricks SQL warehouse driver | `pip install skifer-databricks` | SQL DB-API driver and language core with dialects |
+| Databricks SQL warehouse connector | `pip install skifer-databricks` | `skifer.databricks.warehouse.DatabricksWarehouseConnector` on a borrowed DB-API connection. Live qualification pending (Plan 49.6 B). |
 | Databricks workspace helpers | `pip install 'skifer-databricks[services]'` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | Workspace services, MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
@@ -31,6 +32,30 @@ The governed `skifer` distribution retains convenience extras (`[spark]`, `[engi
 `[databricks]`, and `[serving]`) that delegate to the distributions above. Direct
 distribution names make deployment boundaries explicit and are used throughout this
 guide.
+
+## SQL warehouse qualification
+
+The caller supplies the open connection, catalog and schema and owns the connection throughout.
+The connector reads the driver's `Cursor.query_id` after execution. An unavailable ID yields
+`None`. Consume a query cursor with `fetch_rows(cursor, limit)` or close it directly.
+
+| Capability | Warehouse status after offline tests |
+|---|---|
+| SQL execution, bounded rows and Unity Catalog inspection | Implemented, unqualified on a real warehouse |
+| Ordinary view creation or replacement | DDL implemented, publication atomicity and caller transaction behavior unqualified |
+| Table append and overwrite | Both unqualified and refused before execution |
+| Table format | Unqualified for every mode and format (`guarantees_table_format` returns `False`) |
+
+Bounded reads preserve values delivered by the DB-API driver. The conversion depends on
+the Python value returned by the driver, including its configured handling of complex types.
+
+| Driver result or value | Value in Skifer rows |
+|---|---|
+| Named driver row | Dictionary via `asDict(recursive=True)`, including nested named rows |
+| DB-API tuple | Dictionary keyed by column names from `cursor.description` |
+| SQL NULL, boolean, integer, floating point, text, binary | Original Python value (`None`, `bool`, `int`, `float`, `str`, or driver binary value) |
+| Decimal, date, timestamp | Original `Decimal`, `date`, or `datetime` with precision and timezone preserved as supplied |
+| Lists and mappings | Native containers, with nested named rows converted by the driver's recursive conversion |
 
 ## Connector contract v1
 

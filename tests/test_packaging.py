@@ -545,6 +545,12 @@ def test_databricks_platform_wheel_owns_the_three_platform_carriers():
     assert owners["skifer/semantic/metric_views.py"] == ["skifer-databricks"]
 
 
+def test_warehouse_package_belongs_to_databricks_wheel():
+    owners, _ = _check_wheels_module().ownership()
+    assert owners["skifer/databricks/__init__.py"] == ["skifer-databricks"]
+    assert owners["skifer/databricks/warehouse.py"] == ["skifer-databricks"]
+
+
 def _release_module():
     import importlib.util
 

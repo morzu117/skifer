@@ -481,6 +481,9 @@ from importlib import metadata
 
 stage, expected, modules = sys.argv[1:]
 runpy.run_path("installed_duckdb.py")["check_install"](json.loads(expected))
+from skifer.databricks.warehouse import DatabricksWarehouseConnector
+assert "databricks.sql" not in sys.modules
+assert DatabricksWarehouseConnector.capabilities.writes == frozenset()
 from databricks import sql
 assert callable(sql.connect)
 excluded = {"pyspark", "delta-spark"}

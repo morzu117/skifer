@@ -106,3 +106,20 @@ La sonde figée du Plan 48 montre que `sqlglot` rend vers Fabric sans jamais lev
 constructions fautives dans six des 24 cas de parité, dont une (alias de SELECT dans `HAVING`) trouvée
 à la relecture des goldens. Le point 48.1 impose donc une garde sur la sortie rendue ; la sonde conservée
 en test empêche qu'une dégradation silencieuse soit réintroduite.
+
+## Addendum D4 du Plan 49 — session Spark et SQL warehouse
+
+**D7 — Le choix du runtime et celui de la plateforme sont deux axes distincts.**
+Pour la plateforme Databricks, `SparkConnector` exécute le SQL dans une session Spark
+et `DatabricksWarehouseConnector` le transmet à un SQL warehouse par une connexion
+DB-API empruntée. Tous deux utilisent le dialecte `databricks` et le même compilateur.
+
+Les garanties dépendent du transport. La qualification des publications Spark/Delta
+ne s'étend pas au warehouse. La partie B vérifie le protocole sur curseur simulé.
+Sur warehouse, la vue ordinaire reste à qualifier, les écritures de table sont
+refusées avant exécution et aucun format de table n'est garanti.
+
+La partie C exige le passage de `ConnectorConformance` sur warehouse réel, la relecture
+de la vue, la vérification de la transaction appelante et de la conservation de la cible
+en cas d'échec pour chaque publication. Elle exige aussi la parité des résultats sur
+le même corpus entre Spark DataFrame, Spark SQL de session et SQL warehouse.
