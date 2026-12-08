@@ -38,7 +38,13 @@ def installed_artifacts():
         if name == "skifer-duckdb":
             artifacts[name] = origin.get("vcs_info", {}).get("commit_id")
         else:
-            artifacts[name] = origin.get("archive_info", {}).get("hashes", {}).get("sha256")
+            archive = origin.get("archive_info", {})
+            fingerprint = archive.get("hashes", {}).get("sha256")
+            if fingerprint is None:
+                legacy = archive.get("hash")
+                if isinstance(legacy, str) and legacy.startswith("sha256="):
+                    fingerprint = legacy.removeprefix("sha256=")
+            artifacts[name] = fingerprint
     return artifacts
 
 

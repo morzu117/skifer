@@ -845,3 +845,32 @@ def test_governed_platform_imports_are_closed():
                 found[(wheels._module_name(path), ast.unparse(node))] += 1
     added = found - allowed
     assert not added, f"Added platform imports in governed wheel: {dict(added)}"
+
+
+@pytest.mark.parametrize(("archive_info", "fingerprint"), [
+    pytest.param({"hashes": {"sha256": "a" * 64}}, "a" * 64, id="hashes"),
+    pytest.param({"hash": "sha256=" + "a" * 64}, "a" * 64, id="legacy"),
+    pytest.param({"hashes": {"sha256": "a" * 64}, "hash": "sha256=" + "b" * 64},
+                 "a" * 64, id="hashes-first"),
+    pytest.param({"hash": "md5=" + "b" * 32}, None, id="md5"),
+    pytest.param({}, None, id="missing"),
+])
+def test_installed_archive_fingerprint(installed_recipe, monkeypatch, tmp_path,
+                                       archive_info, fingerprint):
+    import json
+    from importlib.metadata import PathDistribution
+
+    dist_info = tmp_path / "skifer_core-1.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text("Name: skifer-core\nVersion: 1\n")
+    (dist_info / "direct_url.json").write_text(json.dumps({"archive_info": archive_info}))
+    monkeypatch.setattr(installed_recipe.metadata, "distributions",
+                        lambda: [PathDistribution(dist_info)])
+
+    assert installed_recipe.installed_artifacts() == {"skifer-core": fingerprint}
+    expected = {"skifer-core": "a" * 64}
+    if fingerprint is None:
+        with pytest.raises(RuntimeError, match="^Candidate fingerprint mismatch: skifer-core$"):
+            installed_recipe.check_install(expected)
+    else:
+        installed_recipe.check_install(expected)
