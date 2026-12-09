@@ -15,6 +15,8 @@ pip install -e ".[spark]"
 The full extras matrix—including Databricks, LLM providers, serving, tracing, and MCP—is in the
 installation section of the project `README.md`.
 
+Run `skifer guide` from any directory to read the offline authoring guide for your installed version.
+
 ## 2. Configure local mode
 
 Skifer discovers `config.yaml` by walking upward from the current directory. The minimum

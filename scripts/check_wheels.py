@@ -126,16 +126,16 @@ def predicted_files(wheel: str) -> set[str]:
     return shipped
 
 
-def source_files(suffix: str = ".py") -> set[str]:
-    """Every ``src/skifer/**`` file with ``suffix``, as a ``skifer/...`` destination path."""
+def source_files(suffix: str | None = ".py") -> set[str]:
+    """Every ``src/skifer/**`` file with ``suffix`` (None selects all resources), as a ``skifer/...`` destination path."""
     return {
         path.relative_to(SRC).as_posix()
-        for path in (SRC / "skifer").rglob(f"*{suffix}")
+        for path in (SRC / "skifer").rglob(f"*{suffix or ''}")
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
     }
 
 
-def ownership(suffix: str = ".py") -> tuple[dict[str, list[str]], list[str]]:
+def ownership(suffix: str | None = ".py") -> tuple[dict[str, list[str]], list[str]]:
     """Map each source file to the wheels predicted to ship it; also list orphans."""
     owners: dict[str, list[str]] = {path: [] for path in source_files(suffix)}
     for wheel in WHEELS:
@@ -562,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     report: dict[str, list[str]] = {}
-    owners, orphans = ownership(suffix="")
+    owners, orphans = ownership(suffix=None)
     report["ownership"] = [f"{path} | - | shipped by no wheel" for path in orphans] + [
         f"{path} | {', '.join(wheels)} | shipped by several wheels"
         for path, wheels in sorted(owners.items()) if len(wheels) > 1

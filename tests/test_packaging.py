@@ -912,3 +912,19 @@ def test_installed_archive_fingerprint(installed_recipe, monkeypatch, tmp_path,
 def test_project_session_belongs_to_governed_wheel():
     owners, _ = _check_wheels_module().ownership()
     assert owners["skifer/project_session.py"] == ["skifer"]
+
+
+@pytest.mark.skipif(tomllib is None, reason="wheel ownership requires tomllib")
+def test_resource_ownership_reports_orphan(tmp_path, monkeypatch):
+    check_wheels = _check_wheels_module()
+    owners, orphans = check_wheels.ownership(suffix=None)
+    assert not orphans
+    for name in ("GUIDE.md", "agent-block.md", "skifer-pipeline.schema.json"):
+        assert owners[f"skifer/authoring/{name}"] == ["skifer"]
+
+    src = tmp_path / "src"
+    orphan = src / "skifer" / "unclaimed.txt"
+    orphan.parent.mkdir(parents=True)
+    orphan.write_text("data")
+    monkeypatch.setattr(check_wheels, "SRC", src)
+    assert check_wheels.ownership(suffix=None)[1] == ["skifer/unclaimed.txt"]

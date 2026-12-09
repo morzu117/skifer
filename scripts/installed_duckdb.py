@@ -4,12 +4,14 @@ import contextlib
 import hashlib
 import importlib
 import json
+import os
 import platform
 import re
 import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 CONNECTOR_SHA = "76aa8f6ed8242136abd0682604a497208261e55f"
@@ -145,6 +147,33 @@ def notebook_recipe():
     print("DuckDB notebook: session closed, skifer-engine absent")
 
 
+def test_guide_from_empty_directory_installed_wheel():
+    """Exercise the installed console script after the candidate fingerprint check."""
+    import shutil
+    import sysconfig
+    from importlib.resources import files
+
+    script = shutil.which("skifer", path=sysconfig.get_path("scripts"))
+    if script is None:
+        raise RuntimeError("Missing installed skifer entry point")
+    with TemporaryDirectory() as cwd, TemporaryDirectory() as guard:
+        Path(guard, "sitecustomize.py").write_text(
+            "import sys\n"
+            "def audit(event, args):\n"
+            "    if event.startswith('socket.') or (event == 'import' and args[0] == 'pyspark'):\n"
+            "        raise RuntimeError('Unexpected dependency during skifer guide')\n"
+            "sys.addaudithook(audit)\n"
+        )
+        output = subprocess.check_output(
+            [script, "guide"], cwd=cwd, text=True,
+            env={**os.environ, "PYTHONPATH": guard, "PYTHONNOUSERSITE": "1"},
+        )
+    guide = files("skifer.authoring").joinpath("GUIDE.md").read_text(encoding="utf-8")
+    if output != f"skifer {metadata.version('skifer')}\n{guide}":
+        raise RuntimeError("skifer guide differs from the installed candidate version or guide")
+    print("Installed skifer guide: version and content verified offline", file=sys.stderr)
+
+
 def probe(stage, expected):
     check_install(expected)
     rows_contract, pipeline = contracts()
@@ -199,5 +228,6 @@ if __name__ == "__main__":
     with contextlib.redirect_stdout(sys.stderr):
         versions = probe(sys.argv[1], json.loads(sys.argv[2]))
         if sys.argv[1] == "semantic":
+            test_guide_from_empty_directory_installed_wheel()
             notebook_recipe()
     print(json.dumps(versions))

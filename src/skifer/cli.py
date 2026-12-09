@@ -138,6 +138,8 @@ def main() -> None:
         help="Schema file path(s) or glob patterns (e.g. schemas/**/*.yaml).",
     )
 
+    subparsers.add_parser("guide", help="Print the installed authoring guide.")
+
     lint_parser = subparsers.add_parser(
         "lint",
         help="Inventory author SQL and portability issues across a project (no Spark).",
@@ -769,6 +771,8 @@ def main() -> None:
         _run_validate(args)
     elif args.command == "capabilities":
         sys.exit(run_capabilities(args))
+    elif args.command == "guide":
+        sys.exit(run_guide())
     elif args.command == "lint":
         _run_lint(args)
     elif args.command == "audit":
@@ -2489,6 +2493,19 @@ def run_incidents_command(args: argparse.Namespace, *, service=None) -> int:
     except Exception as exc:
         print(f"[incidents] Command failed ({type(exc).__name__}).", file=sys.stderr)
         return INCIDENTS_EXIT_ERROR
+
+
+def run_guide() -> int:
+    from importlib import metadata, resources
+
+    try:
+        guide = resources.files("skifer.authoring").joinpath("GUIDE.md").read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError):
+        print("skifer guide: missing resource skifer/authoring/GUIDE.md", file=sys.stderr)
+        return 1
+    print(f"skifer {metadata.version('skifer')}")
+    print(guide, end="")
+    return 0
 
 
 def run_lint(args: argparse.Namespace) -> int:
