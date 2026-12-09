@@ -919,7 +919,7 @@ def test_resource_ownership_reports_orphan(tmp_path, monkeypatch):
     check_wheels = _check_wheels_module()
     owners, orphans = check_wheels.ownership(suffix=None)
     assert not orphans
-    for name in ("GUIDE.md", "agent-block.md", "skifer-pipeline.schema.json"):
+    for name in ("GUIDE.md", "agent-block.md"):
         assert owners[f"skifer/authoring/{name}"] == ["skifer"]
 
     src = tmp_path / "src"

@@ -1,9 +1,24 @@
 # Skifer authoring guide
 
 Start with a pipeline YAML in `schemas/<layer>/`. Use the declarative filters,
-joins, projections and aggregates described in `docs/yaml_spec.md`. Strict
+joins, projections and aggregates described in [the YAML specification](https://github.com/morzu117/skifer/blob/main/docs/yaml_spec.md). Strict
 authoring excludes author-written SQL. For legacy expressions and their
-declarative equivalents, see `docs/strict_authoring.md`.
+declarative equivalents, see [the strict authoring guide](https://github.com/morzu117/skifer/blob/main/docs/strict_authoring.md).
+
+For example, if the configured provider has a table named `bronze.orders`
+with `order_id`, `status` and `amount` columns, save this pipeline as
+`schemas/silver/orders.yaml`:
+
+```yaml
+tables:
+  - name: bronze.orders
+    alias: ord
+    filter:
+      status: {equals: ACTIVE}
+select_final:
+  - [order_id, order_id]
+  - [amount, amount]
+```
 
 When YAML cannot express a transformation, use a Spark Column rule only if
 the project allows a Spark dependency. If portability is required, refuse the
@@ -31,4 +46,4 @@ with open_project() as project:
     print(project.preview("silver", "orders", limit=20))
 ```
 
-See `docs/getting_started.md` for project configuration and a worked example.
+See [the getting started guide](https://github.com/morzu117/skifer/blob/main/docs/getting_started.md) for project configuration and a worked example.
