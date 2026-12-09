@@ -1,0 +1,36 @@
+{
+  "agents": {
+    "claude_code": {
+      "budget_usd": null,
+      "client_version": null,
+      "model": null
+    },
+    "codex": {
+      "budget_usd": null,
+      "client_version": null,
+      "model": null
+    }
+  },
+  "case_count": null,
+  "case_fingerprints": null,
+  "commit": null,
+  "condition": "B",
+  "environment_file": null,
+  "interpreter": null,
+  "order_seed": null,
+  "thresholds": {
+    "autonomous_successes_min_per_agent": null,
+    "autonomous_trials_per_agent": null,
+    "critical_violations_declared_success_max": null,
+    "human_trials": {
+      "case_numbers": null,
+      "developers_per_case": null
+    }
+  },
+  "timeout_seconds": null,
+  "trials_per_agent": null,
+  "trials_per_case": null,
+  "wheels": null,
+  "connector_sha": null,
+  "starter_sha256": null
+}

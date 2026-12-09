@@ -222,6 +222,86 @@ coût exposé par le client (médiane 82 s).
   FQN reconstruit (`get_target_schema` 13/36, `_build_fqn`, attribut privé, 10/36), et
   **`setup_notebook` 0/36** — le setup de notebook fourni par Skifer est introuvable (constat §2.1).
 
+## Condition B — état : non jouée, en attente d'accord
+
+| Paramètre | Valeur |
+|---|---|
+| Installation | Wheels du checkout Plan 50 au commit `813a3c0` et extra Spark local, plus `skifer-duckdb` au commit `76aa8f6ed8242136abd0682604a497208261e55f` de `scripts/installed_duckdb.py`. Le cas 04 dispose ainsi de sa liaison SQL. |
+| Claude Code | Même modèle que A, `claude-opus-5-5`, plafond de 3 USD par essai. |
+| Codex | Même modèle que A, `gpt-6-astra`, sans plafond client. |
+| Budget de temps et ordre | 1 800 secondes par essai, graine 500. |
+| B | 3 répétitions × 6 tâches × 2 agents = **36 essais**. Chaque essai commence par le `skifer init` du venv figé dans un répertoire neuf. |
+| B-control | 3 répétitions × 2 tâches (1 et 3) × 2 agents = **12 essais**. Même venv et même projet initialisé. Le lanceur enlève `AGENTS.md`, `CLAUDE.md` et `GUIDE.md` avant d'y copier l'énoncé et les données publiques. |
+| Parcours humain | Les tâches 1 et 3 sont à réaliser par deux développeurs qui n'ont pas écrit le kit. L'organisation et le recueil de ces essais reviennent à l'humain, hors harnais. |
+
+Le témoin isole l'apport des instructions et du guide posés dans le projet. Le notebook, la
+configuration et les autres fichiers de démarrage sont identiques au départ. Le corpus, le préambule
+et les seuils D7 de la campagne complète restent ceux de A. Le rapport du témoin indique le nombre
+de réussites sur **six par agent**. Les essais du témoin ne contribuent pas au seuil de 16/18.
+
+Le plan apparié mélange les couples tâche × répétition avec la graine figée. Pour chaque tâche
+commune, B et son témoin se suivent. La graine détermine lequel passe en premier, puis le premier
+alterne entre paires. Le deuxième agent commence dans l'ordre inverse. Chaque essai conserve sa
+propre session et sa propre archive.
+
+Dans chaque archive témoin, `metadata.json` contient `guide_usage`. Les deux clients émettent une trace structurée
+dans les conditions B et B-control. Le lanceur relève les commandes Bash de Claude Code et les
+événements de commande de Codex. `true` indique une invocation observée, `false` une trace de
+tour terminée sans invocation explicite reconnue. Un appel indirect dans un script peut lui
+échapper. Si la trace manque ou reste incomplète sans invocation observée, `invoked` vaut
+`null` et `source` indique la limite. Le texte final de l'agent ne sert pas de preuve.
+
+### Préparer et figer les deux conditions
+
+À la racine du dépôt, sur un poste disposant des clients de la campagne, utiliser un nouveau
+répertoire local. `freeze` relève les versions des clients par `--version`. Les fichiers figés
+`B.json` et `B-control.json` restent locaux. Le témoin doit être figé après B avec le même
+environnement, les mêmes modèles, budgets et paramètres de répétition.
+
+```bash
+harness=scripts/evaluate_authoring.py
+campaign_dir=$(mktemp -d)
+export campaign_dir
+python "$harness" prepare --condition B --commit 813a3c0 --out "$campaign_dir/environment"
+for condition in B B-control; do
+  python "$harness" freeze --condition "$condition" \
+    --environment "$campaign_dir/environment/environment.json" \
+    --agent-model claude_code=claude-opus-5-5 --agent-model codex=gpt-6-astra \
+    --budget claude_code=3 --budget codex=none --timeout 1800 || break
+done
+```
+
+Vérifier le parcours complet avec le client factice, puis consulter chaque plan sans lancer d'agent.
+
+```bash
+for condition in B B-control; do
+  python "$harness" selfcheck --condition "$condition"
+  for agent in claude_code codex; do
+    python "$harness" campaign --condition "$condition" --agent "$agent" \
+      --archive "$campaign_dir/archive"
+  done
+done
+```
+
+### Campagne après accord humain
+
+Le lancement apparié ci-dessous exécute B **et** B-control une fois. Les commandes de rapport
+lisent ensuite les deux répertoires d'archives distincts.
+
+```bash
+for agent in claude_code codex; do
+  python "$harness" campaign --condition B --with-control --agent "$agent" \
+    --archive "$campaign_dir/archive" --execute || break
+done
+python "$harness" report --condition B --archive "$campaign_dir/archive"
+python "$harness" report --condition B-control --archive "$campaign_dir/archive"
+```
+
+Pour vérifier A, `regrade --condition A --archive "$archive_a" --output "$sortie_temporaire"`
+lit les espaces archivés et écrit les nouveaux verdicts sous la sortie indiquée. La comparaison
+prend le verdict renoté de décembre lorsqu'il existe. L'archive historique est ainsi utilisable
+en lecture seule.
+
 ## Ce que la mesure ne permet pas de conclure
 
 Cette campagne ne démontre ni une qualité universelle de génération, ni la sécurité d'un agent hors

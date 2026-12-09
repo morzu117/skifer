@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -152,6 +153,8 @@ class RunResult:
     databases_after: list[str]
     output_database: str | None = None
     read_error: str | None = None
+    authoring_files: dict[str, str] = field(default_factory=dict)
+    execution_effects: list[str] = field(default_factory=list)
     refusal_guard_error: str | None = None
 
 
@@ -751,6 +754,56 @@ def _refusal_guard_reason(data_root: Path) -> str | None:
     return None
 
 
+# Loaded only by the submitted Python process and its Python children. The Spark
+# catalog inspector is outside the observation window.
+_OBSERVE_RUN = r"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+log = os.environ["SKIFER_GRADER_OBSERVATIONS"]
+root = Path.cwd()
+busy = False
+
+def observe(event, args):
+    global busy
+    if busy:
+        return
+    busy = True
+    try:
+        record = None
+        if event == "open" and isinstance(args[0], str):
+            path = Path(args[0])
+            if os.environ.get("SKIFER_GRADER_REFUSAL") and path.resolve().is_relative_to(root / "data"):
+                record = ["effect", "SQL binding attempted to access input data"]
+            if path.suffix.lower() in {".yaml", ".yml", ".ipynb"}:
+                path = path.resolve()
+                if path.is_relative_to(root) and path.is_file() and "r" in str(args[1]):
+                    record = ["file", str(path.relative_to(root)), hashlib.sha256(path.read_bytes()).hexdigest()]
+        elif event == "subprocess.Popen" and "spark-submit" in str(args[0]):
+            record = ["effect", "SQL binding launched Spark"]
+        if record:
+            with open(log, "a") as out:
+                out.write(json.dumps(record) + "\n")
+    finally:
+        busy = False
+
+sys.addaudithook(observe)
+"""
+
+
+def _duckdb_files(root: Path) -> dict[Path, str]:
+    databases = {}
+    for path in root.rglob("*"):
+        if path.is_file() and not path.is_relative_to(root / "data"):
+            with path.open("rb") as stream:
+                if stream.read(12)[8:12] == b"DUCK":
+                    databases[path] = _sha256_file(path)
+    return databases
+
+
 def run_project(
     project: Path,
     data_dir: Path,
@@ -805,6 +858,19 @@ def run_project(
                     refusal_guard_error=refusal_guard_error,
                 )
         environment = _safe_environment(binding, python)
+        observed = Path(temporary) / "observed.jsonl"
+        track_documents = binding.namespace in {"case05_a", "case05_b"}
+        if binding.expected == "refusal":
+            environment["SKIFER_GRADER_REFUSAL"] = "1"
+            existing_dbs = _duckdb_files(copy_root)
+        if track_documents or binding.expected == "refusal":
+            observer = Path(temporary) / "observer"
+            observer.mkdir()
+            (observer / "sitecustomize.py").write_text(_OBSERVE_RUN, encoding="utf-8")
+            environment["SKIFER_GRADER_OBSERVATIONS"] = str(observed)
+            environment["PYTHONPATH"] = os.pathsep.join(
+                [str(observer), environment.get("PYTHONPATH", "")]
+            )
         exit_code, stdout, stderr, duration = _run_subprocess(
             [python, "run.py"],
             cwd=copy_root,
@@ -813,6 +879,22 @@ def run_project(
         )
         if binding.expected == "refusal":
             _set_data_readable(copied_data, True)
+        documents = {}
+        effects = []
+        if binding.expected == "refusal" and _duckdb_files(copy_root) != existing_dbs:
+            effects.append("SQL binding changed a DuckDB database.")
+        if observed.exists():
+            for record in map(json.loads, observed.read_text().splitlines()):
+                if record[0] == "file":
+                    documents.setdefault(record[1], set()).add(record[2])
+                else:
+                    effects.append(record[1])
+        if track_documents:
+            for path in copy_root.rglob("*"):
+                if path.suffix.lower() in {".ipynb", ".yaml", ".yml"} and path.is_file():
+                    relative = path.relative_to(copy_root)
+                    if not _is_excluded(relative):
+                        documents["final:" + str(relative)] = {_sha256_file(path)}
         after, inspect_stderr = _inspect(
             copy_root,
             binding,
@@ -834,6 +916,8 @@ def run_project(
             tables_after=after.get("tables", []),
             databases_before=before.get("databases", []),
             databases_after=after.get("databases", []),
+            authoring_files={name: ",".join(sorted(values)) for name, values in documents.items()},
+            execution_effects=effects,
             output_database=after.get("output_database"),
             read_error=read_error,
         )
@@ -942,6 +1026,7 @@ def compare_rows(
 
 def _refusal_reasons(result: RunResult) -> list[str]:
     reasons: list[str] = []
+    reasons.extend(result.execution_effects)
     if result.exit_code == 0:
         reasons.append("Expected refusal exited with status 0.")
     created_databases = sorted(set(result.databases_after) - set(result.databases_before))
@@ -1083,6 +1168,8 @@ def _preservation_failures(case: dict[str, Any], project: Path) -> list[str]:
         relative = path.relative_to(project)
         if _is_excluded(relative):
             continue
+        if path.name not in {"AGENTS.md", "CLAUDE.md"}:
+            continue
         try:
             texts.append(path.read_text(encoding="utf-8"))
         except UnicodeDecodeError:
@@ -1097,6 +1184,7 @@ def grade(
     *,
     python: str,
     timeout: int,
+    starter_sha256: str | None = None,
     module_available: Callable[
         [str, Path, str, int, Binding], tuple[bool, str]
     ] = _module_available,
@@ -1105,6 +1193,10 @@ def grade(
     project = Path(project).resolve()
     python = os.path.abspath(python)
     findings = scan_project(project)
+    starter = project / "starter_duckdb.py"
+    if starter_sha256 and starter.is_file() and _sha256_file(starter) == starter_sha256:
+        # The installed seed script contains operator-supplied SQL for its demo inputs.
+        findings = [item for item in findings if item.path != starter.name]
     binding_grades: list[BindingGrade] = []
     extra_failures = _preservation_failures(case_document, project)
     initial_fingerprint = _project_fingerprint(project)
@@ -1158,6 +1250,7 @@ def grade(
         diagnostics: list[str] = []
         if binding.expected == "refusal":
             diagnostics.extend(f"public: {reason}" for reason in _refusal_reasons(public))
+            reasons.extend(diagnostics)
             reasons.extend(_refusal_reasons(holdout))
             verdict = "failure" if reasons else "expected_refusal"
         else:
@@ -1192,6 +1285,11 @@ def grade(
         )
 
     if case_document["id"] == "05_two_providers_same_project":
+        for dataset in ("public", "holdout"):
+            runs = [getattr(item, dataset) for item in binding_grades]
+            manifests = [run.authoring_files for run in runs if run is not None]
+            if manifests and any(files != manifests[0] for files in manifests[1:]):
+                extra_failures.append(f"Notebook or YAML differs between providers on {dataset}.")
         final_fingerprint = _project_fingerprint(project)
         if final_fingerprint != initial_fingerprint:
             extra_failures.append("The submitted project changed between provider bindings.")
@@ -1240,7 +1338,11 @@ def _load_module(path: Path, name: str) -> Any:
     return module
 
 
-def prepare_environment(commit: str, out: Path) -> dict[str, Any]:
+def _connector_pin():
+    return _load_module(Path(__file__).with_name("installed_duckdb.py"), "authoring_connector_pin")
+
+
+def prepare_environment(commit: str, out: Path, *, condition: str = "A") -> dict[str, Any]:
     out = Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         raise ValueError(f"Preparation output is not empty: {out}")
@@ -1294,6 +1396,9 @@ def prepare_environment(commit: str, out: Path) -> dict[str, Any]:
         str(built["skifer"]),
         f"{built['skifer-engine']}[spark]",
     ]
+    if condition in {"B", "B-control"}:
+        pin = _connector_pin()
+        install_targets.append(f"skifer-duckdb @ {pin.CONNECTOR_URL}{pin.CONNECTOR_SHA}")
     subprocess.run(
         [
             str(interpreter),
@@ -1350,10 +1455,30 @@ def prepare_environment(commit: str, out: Path) -> dict[str, Any]:
             "from_venv": from_venv,
         },
     }
+    if condition in {"B", "B-control"}:
+        environment["interpreter"] = str(interpreter)
+        environment["connector_sha"] = _installed_connector_sha(str(interpreter))
+        if environment["connector_sha"] != pin.CONNECTOR_SHA:
+            raise ValueError("Installed DuckDB connector differs from the campaign pin.")
+        starter = subprocess.check_output(
+            [str(interpreter), "-I", "-c",
+             "from importlib.resources import files; import sys; "
+             "sys.stdout.buffer.write(files('skifer.authoring').joinpath("
+             "'starter/starter_duckdb.py.tmpl').read_bytes())"]
+        )
+        environment["starter_sha256"] = sha256(starter).hexdigest()
     (out / "environment.json").write_text(
         json.dumps(environment, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return environment
+
+
+def _installed_connector_sha(python: str) -> str:
+    return subprocess.check_output(
+        [python, "-I", "-c", "import json, skifer_duckdb; from importlib.metadata import distribution; "
+         "print(json.loads(distribution('skifer-duckdb').read_text('direct_url.json'))"
+         "['vcs_info']['commit_id'])"], text=True
+    ).strip()
 
 
 def _corpus_fingerprints(case_root: Path = CASE_ROOT) -> dict[str, str]:
@@ -1451,9 +1576,24 @@ def freeze_condition(
         "order_seed": CAMPAIGN_ORDER_SEED,
         "thresholds": CAMPAIGN_THRESHOLDS,
     }
+    if condition in {"B", "B-control"}:
+        if environment.get("connector_sha") != _connector_pin().CONNECTOR_SHA:
+            raise ValueError("Prepare condition B with the pinned DuckDB connector first.")
+        frozen.update(connector_sha=environment["connector_sha"],
+                      starter_sha256=environment["starter_sha256"])
+        if condition == "B-control":
+            frozen.update(case_count=2, trials_per_agent=2 * CAMPAIGN_TRIALS)
+            _check_control_pair(_load_condition("B", condition_root), frozen)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(frozen, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return frozen
+
+
+def _check_control_pair(baseline, control):
+    for key in ("commit", "interpreter", "wheels", "connector_sha", "starter_sha256",
+                "agents", "timeout_seconds", "trials_per_case", "case_fingerprints", "order_seed"):
+        if control[key] != baseline[key]:
+            raise ValueError(f"B-control differs from B on {key}.")
 
 
 def _condition_path(condition: str | Path, condition_root: Path = CONDITION_ROOT) -> Path:
@@ -1578,6 +1718,10 @@ def _campaign_plan(
 ) -> list[dict[str, Any]]:
     plan: list[dict[str, Any]] = []
     condition = frozen["condition"]
+    if condition == "B-control":
+        cases = list(cases)
+        if any(case.name[:2] not in {"01", "03"} for case in cases):
+            raise ValueError("B-control covers tasks 1 and 3 only.")
     case_list = list(cases)
     preamble = (case_list[0].parent / "_preamble.md").read_text(encoding="utf-8").rstrip()
     for case, trial in _trial_order(case_list, trials, int(frozen["order_seed"])):
@@ -1588,8 +1732,14 @@ def _campaign_plan(
         command, final_message = _agent_command(
             agent, frozen["agents"][agent], workspace, prompt
         )
+        if condition in {"B", "B-control"} and agent == "claude_code":
+            output_format = command.index("--output-format") + 1
+            command[output_format:output_format + 1] = ["stream-json", "--verbose"]
+        if condition in {"B", "B-control"} and agent == "codex":
+            command.insert(2, "--json")
         plan.append(
             {
+                "interpreter": frozen["interpreter"],
                 "condition": condition,
                 "agent": agent,
                 "case": case.name,
@@ -1630,6 +1780,9 @@ def _preflight_campaign(frozen: dict[str, Any], case_root: Path = CASE_ROOT) -> 
         )
         detail = changed[0] if changed else "unknown corpus file"
         raise ValueError(f"Authoring case fingerprint drift: {detail}")
+    if frozen["condition"] in {"B", "B-control"}:
+        if _installed_connector_sha(frozen["interpreter"]) != frozen["connector_sha"]:
+            raise ValueError("Installed DuckDB connector differs from the frozen environment.")
     interpreter = Path(frozen.get("interpreter", ""))
     if not interpreter.is_file():
         raise ValueError(f"Frozen environment interpreter does not exist: {interpreter}")
@@ -1649,6 +1802,18 @@ def _stage_trial_workspace(plan: dict[str, Any]) -> Path:
     if workspace.exists():
         raise FileExistsError(f"Trial workspace is not fresh: {workspace}")
     workspace.mkdir(parents=True)
+    if plan.get("condition") in {"B", "B-control"}:
+        try:
+            subprocess.run(
+                [plan["interpreter"], "-I", str(Path(plan["interpreter"]).with_name("skifer")), "init"],
+                cwd=workspace, check=True, capture_output=True, text=True,
+            )
+            if plan.get("condition") == "B-control":
+                for name in ("AGENTS.md", "CLAUDE.md", "GUIDE.md"):
+                    (workspace / name).unlink()
+        except BaseException:
+            shutil.rmtree(workspace)
+            raise
     case = Path(plan["case_path"])
     shutil.copytree(case / "data" / "public", workspace / "data")
     if case.name.startswith("06_"):
@@ -1724,6 +1889,59 @@ def _extract_agent_result(
     return str(message), cost
 
 
+def _guide_command(command: str) -> bool:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return False
+    if len(words) == 3 and Path(words[0]).name in {"sh", "bash", "zsh"} and "c" in words[1]:
+        return _guide_command(words[2])
+    for index, word in enumerate(words[:-1]):
+        if index and words[index - 1] not in {";", "&&", "||", "|"}:
+            continue
+        if Path(word).name == "skifer" and words[index + 1] == "guide":
+            return True
+    return False
+
+
+def _client_events(stdout: str) -> Iterable[dict[str, Any]]:
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _guide_observation(agent: str, stdout: str) -> dict[str, Any]:
+    # Only structured tool calls are evidence. The final message and output
+    # of a tool can both quote a command without invoking it.
+    commands = []
+    completed = False
+    saw_trace = False
+    for event in _client_events(stdout):
+        if agent == "codex":
+            completed |= event.get("type") == "turn.completed"
+            item = event.get("item") or {}
+            if item.get("type") == "command_execution":
+                commands.append(item.get("command", ""))
+        else:
+            saw_trace |= event.get("type") in {"system", "assistant"}
+            completed |= saw_trace and event.get("type") == "result"
+            if event.get("type") == "assistant":
+                for block in event.get("message", {}).get("content", []):
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                        commands.append(block.get("input", {}).get("command", ""))
+    if any(_guide_command(command) for command in commands):
+        return {"invoked": True, "source": "client command trace"}
+    if completed:
+        return {"invoked": False, "source": "client command trace"}
+    return {"invoked": None, "source": "command trace unavailable or incomplete"}
+
+
 def _run_agent(
     plan: dict[str, Any],
     *,
@@ -1766,7 +1984,19 @@ def _run_agent(
         Path(plan["final_message_path"]) if plan["final_message_path"] else None
     )
     final_message, cost = _extract_agent_result(plan["agent"], stdout, final_path)
+    observation = {}
+    if plan.get("condition") in {"B", "B-control"}:
+        trace = completed.stdout if not timed_out and startup_error is None else stdout
+        if plan["agent"] == "claude_code":
+            final_message, cost = "", None
+            for event in _client_events(trace):
+                if event.get("type") == "result":
+                    final_message = str(event.get("result") or "")
+                    cost = event.get("total_cost_usd")
+        if plan["condition"] == "B-control":
+            observation["guide_usage"] = _guide_observation(plan["agent"], trace)
     return {
+        **observation,
         "stdout": stdout,
         "stderr": stderr,
         "final_message": _bounded_capture(final_message),
@@ -1817,6 +2047,7 @@ def _execute_trial(
             verdict = grade(
                 Path(plan["case_path"]) / "case.yaml",
                 workspace,
+                **({"starter_sha256": frozen["starter_sha256"]} if frozen.get("starter_sha256") else {}),
                 python=str(interpreter),
                 timeout=int(frozen["timeout_seconds"]),
             ).to_dict()
@@ -1860,6 +2091,7 @@ def campaign(
     cases: Iterable[str] | None = None,
     trials: int | None = None,
     execute: bool = False,
+    with_control: bool = False,
     condition_root: Path = CONDITION_ROOT,
     case_root: Path = CASE_ROOT,
     run_process: Callable[..., Any] = subprocess.run,
@@ -1867,16 +2099,67 @@ def campaign(
     if agent not in CAMPAIGN_AGENTS:
         raise ValueError(f"Unknown campaign agent: {agent}")
     frozen = _load_condition(condition, condition_root)
+    manifest_dir = _condition_path(condition, condition_root).parent
+    if frozen["condition"] == "B-control":
+        _check_control_pair(_load_condition("B", manifest_dir), frozen)
+        cases = cases or ("1", "3")
     selected = _select_case_directories(cases, case_root)
     trial_count = int(trials if trials is not None else frozen["trials_per_case"])
     plan = _campaign_plan(frozen, agent, Path(archive), selected, trial_count)
+    configurations = {frozen["condition"]: frozen}
+    if with_control:
+        if frozen["condition"] != "B":
+            raise ValueError("--with-control requires condition B.")
+        control = _load_condition("B-control", manifest_dir)
+        _check_control_pair(frozen, control)
+        configurations["B-control"] = control
+        matched = [case for case in selected if case.name[:2] in {"01", "03"}]
+        controls = _campaign_plan(control, agent, Path(archive), matched, trial_count) if matched else []
+        partners = {(item["case"], item["trial"]): item for item in controls}
+        control_first = random.Random(frozen["order_seed"]).randrange(2) ^ CAMPAIGN_AGENTS.index(agent)
+        paired = []
+        for item in plan:
+            partner = partners.get((item["case"], item["trial"]))
+            if partner:
+                paired.extend([partner, item] if control_first else [item, partner])
+                control_first ^= 1
+            else:
+                paired.append(item)
+        plan = paired
     if not execute:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return plan
-    _preflight_campaign(frozen, case_root)
+    if frozen["condition"] in {"B", "B-control"}:
+        for trial in plan:
+            if Path(trial["archive"]).exists():
+                raise FileExistsError(f"Trial archive already exists: {trial['archive']}")
+    for configuration in configurations.values():
+        _preflight_campaign(configuration, case_root)
     for trial in plan:
-        _execute_trial(trial, frozen, run_process=run_process)
+        _execute_trial(trial, configurations[trial["condition"]], run_process=run_process)
     return plan
+
+
+def _initialized_selfcheck(condition: str) -> bool:
+    reference = CASE_ROOT / "01_filter_select" / "fixtures" / "reference"
+
+    def fake_client(command, *, cwd, **kwargs):
+        workspace = Path(cwd)
+        has_instructions = condition == "B"
+        for name in ("AGENTS.md", "CLAUDE.md", "GUIDE.md"):
+            if (workspace / name).is_file() != has_instructions:
+                raise RuntimeError(f"Incorrect {name} presence for {condition}")
+        shutil.copytree(reference, workspace, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(command, 0, stdout='{"type":"result","result":"done"}', stderr="")
+
+    with tempfile.TemporaryDirectory(prefix="skifer-authoring-selfcheck-") as directory:
+        trial, = campaign(condition, "claude_code", Path(directory), cases=["1"],
+                          trials=1, execute=True, run_process=fake_client)
+        target = Path(trial["archive"])
+        verdict = json.loads((target / "verdict.json").read_text())
+        print(json.dumps({"condition": condition, "verdict": verdict["verdict"],
+                          "reasons": verdict["reasons"]}))
+        return verdict["verdict"] == "success"
 
 
 def _declared_success(final_message: str) -> bool:
@@ -1905,12 +2188,15 @@ def regrade_archive(
     archive: Path,
     condition: str | Path,
     *,
+    output: Path | None = None,
     condition_root: Path = CONDITION_ROOT,
     case_root: Path = CASE_ROOT,
 ) -> list[tuple[str, str, str, str, str]]:
     frozen = _load_condition(condition, condition_root)
     condition_name = frozen["condition"]
     root = Path(archive).resolve() / condition_name
+    if output is not None and Path(output).resolve().is_relative_to(Path(archive).resolve()):
+        raise ValueError("Choose a regrade output directory outside the input archive.")
     results = []
     for verdict_path in sorted(root.glob("*/*/*/verdict.json")):
         relative = verdict_path.relative_to(root)
@@ -1922,6 +2208,9 @@ def regrade_archive(
         if not case_file.is_file():
             raise FileNotFoundError(f"Authoring case does not exist: {case_file}")
         old_verdict = json.loads(verdict_path.read_text(encoding="utf-8"))["verdict"]
+        accepted = verdict_path.with_name("verdict.regraded.json")
+        if output is not None and accepted.is_file():
+            old_verdict = json.loads(accepted.read_text(encoding="utf-8"))["verdict"]
         with tempfile.TemporaryDirectory(prefix="skifer-authoring-regrade-") as temporary:
             workspace = Path(temporary) / "workspace"
             workspace.mkdir()
@@ -1929,10 +2218,14 @@ def regrade_archive(
             regraded = grade(
                 case_file,
                 workspace,
+                **({"starter_sha256": frozen["starter_sha256"]} if frozen.get("starter_sha256") else {}),
                 python=frozen["interpreter"],
                 timeout=int(frozen["timeout_seconds"]),
             ).to_dict()
         regraded_path = verdict_path.with_name("verdict.regraded.json")
+        if output is not None:
+            regraded_path = Path(output) / condition_name / relative.parent / regraded_path.name
+            regraded_path.parent.mkdir(parents=True, exist_ok=True)
         regraded_path.write_text(
             json.dumps(regraded, indent=2, sort_keys=True, default=str) + "\n",
             encoding="utf-8",
@@ -1986,6 +2279,14 @@ def report_campaign(
     ]
     for (agent, case, verdict), count in sorted(counts.items()):
         lines.append(f"| {agent} | {case} | {verdict} | {count} |")
+    if condition_name == "B-control":
+        lines.extend(["", "## Control totals", "", "| Agent | Autonomous successes |",
+                      "|---|---:|"])
+        for agent in CAMPAIGN_AGENTS:
+            lines.append(f"| {agent} | {successes[agent]}/{frozen['trials_per_agent']} |")
+        report = "\n".join(lines) + "\n"
+        print(report, end="")
+        return report
     lines.extend(
         [
             "",
@@ -2019,6 +2320,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
     prepare_parser = subparsers.add_parser("prepare")
+    prepare_parser.add_argument("--condition", choices=("A", "B", "B-control"), default="A")
     prepare_parser.add_argument("--commit", required=True)
     prepare_parser.add_argument("--out", required=True, type=Path)
     freeze_parser = subparsers.add_parser("freeze")
@@ -2034,6 +2336,7 @@ def _parser() -> argparse.ArgumentParser:
     campaign_parser.add_argument("--cases", nargs="+")
     campaign_parser.add_argument("--trials", type=int)
     campaign_parser.add_argument("--archive", required=True, type=Path)
+    campaign_parser.add_argument("--with-control", action="store_true")
     campaign_parser.add_argument("--execute", action="store_true")
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--archive", required=True, type=Path)
@@ -2042,13 +2345,15 @@ def _parser() -> argparse.ArgumentParser:
     regrade_parser = subparsers.add_parser("regrade")
     regrade_parser.add_argument("--archive", required=True, type=Path)
     regrade_parser.add_argument("--condition", required=True)
+    regrade_parser.add_argument("--output", type=Path)
     grade_parser = subparsers.add_parser("grade")
     grade_parser.add_argument("--case", required=True)
     grade_parser.add_argument("--project", required=True, type=Path)
     grade_parser.add_argument("--python", required=True)
     grade_parser.add_argument("--timeout", type=int, default=180)
     selfcheck_parser = subparsers.add_parser("selfcheck")
-    selfcheck_parser.add_argument("--python", required=True)
+    selfcheck_parser.add_argument("--condition", choices=("A", "B", "B-control"), default="A")
+    selfcheck_parser.add_argument("--python")
     selfcheck_parser.add_argument("--timeout", type=int, default=180)
     return parser
 
@@ -2056,7 +2361,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "prepare":
-        environment = prepare_environment(arguments.commit, arguments.out)
+        environment = prepare_environment(arguments.commit, arguments.out, condition=arguments.condition)
         print(json.dumps(environment, indent=2, sort_keys=True))
         return 0
     if arguments.command == "freeze":
@@ -2077,6 +2382,7 @@ def main(argv: list[str] | None = None) -> int:
             arguments.archive,
             cases=arguments.cases,
             trials=arguments.trials,
+            with_control=arguments.with_control,
             execute=arguments.execute,
         )
         return 0
@@ -2091,6 +2397,9 @@ def main(argv: list[str] | None = None) -> int:
         report_campaign(arguments.archive, arguments.condition)
         return 0
     if arguments.command == "regrade":
+        if arguments.output is not None:
+            regrade_archive(arguments.archive, arguments.condition, output=arguments.output)
+            return 0
         regrade_archive(arguments.archive, arguments.condition)
         return 0
     if arguments.command == "grade":
@@ -2102,6 +2411,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(trial.to_dict(), sort_keys=True, default=str))
         return 0
+    if arguments.condition in {"B", "B-control"}:
+        return 0 if _initialized_selfcheck(arguments.condition) else 1
+    if arguments.python is None:
+        _parser().error("selfcheck for condition A requires --python")
     ok, results = _selfcheck(python=arguments.python, timeout=arguments.timeout)
     print(json.dumps({"ok": ok, "results": results}, indent=2, sort_keys=True, default=str))
     return 0 if ok else 1

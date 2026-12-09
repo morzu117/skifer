@@ -101,3 +101,4 @@ _SUCCESS
 /site/
 .skifer_observability.db
 claude_max_justification.txt
+!tests/authoring_cases/conditions/B.template.json

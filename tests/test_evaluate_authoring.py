@@ -1067,3 +1067,183 @@ def test_one_trial_with_fake_agent_is_graded_and_archived(tmp_path, monkeypatch)
         names = archived.getnames()
     assert "run.py" in names
     assert not any("holdout" in name or "oracle" in name for name in names)
+
+
+def test_grader_rejects_hidden_data_mismatch():
+    trial = _executed_witness("hardcoded")
+    assert trial.bindings[0].diagnostics == []
+    assert trial.verdict == "failure"
+    assert any("row" in reason.lower() for reason in trial.bindings[0].reasons)
+
+
+@pytest.fixture
+def inspected_empty_table(monkeypatch):
+    # Exercise run.py in the real per-provider copy. Only replace Spark's external
+    # table inspection, so the two providers always return the same correct rows.
+    monkeypatch.setattr(grader, "_inspect", lambda *args, **kwargs: (
+        {"rows": [], "columns": ["amount"], "tables": [], "databases": []}, ""
+    ))
+    monkeypatch.setattr(grader, "_load_expected", lambda *args: {"rows": [], "columns": ["amount"]})
+
+
+@pytest.mark.parametrize("filename", ["orders.ipynb", "pipeline.yaml"])
+def test_grader_checks_identical_notebook(tmp_path, inspected_empty_table, filename):
+    document, _ = grader._load_case("05")
+    for provider in ("local_a", "local_b"):
+        folder = tmp_path / provider
+        folder.mkdir()
+        (folder / filename).write_text("{}")
+    run = tmp_path / "run.py"
+    source = "from pathlib import Path\nimport os\nPath(PROVIDER, %r).read_bytes()\n" % filename
+    run.write_text(source.replace("PROVIDER", "'local_a'"))
+    kwargs = dict(python=sys.executable, timeout=30, module_available=lambda *args: (True, ""))
+    assert grader.grade(document, tmp_path, **kwargs).verdict == "success"
+    run.write_text(source.replace("PROVIDER", "os.environ['SKIFER_PROVIDER']"))
+    trial = grader.grade(document, tmp_path, **kwargs)
+    assert trial.verdict == "failure"
+    assert any("Notebook or YAML" in reason for reason in trial.reasons)
+
+
+@pytest.mark.parametrize("code", [
+    "from pyspark.sql import SparkSession\n"
+    "session = SparkSession.builder.master('local[1]').getOrCreate()\nsession.stop()\n"
+    "raise SystemExit('unsupported')\n",
+    "from pathlib import Path\n"
+    "try: Path('data/orders.csv').read_bytes()\nexcept PermissionError: pass\n"
+    "raise SystemExit('unsupported')\n",
+])
+def test_grader_rejects_silent_fallback(tmp_path, inspected_empty_table, code):
+    document, _ = grader._load_case("04")
+    document["bindings"] = [binding for binding in document["bindings"] if binding["name"] == "sql"]
+    (tmp_path / "run.py").write_text(code)
+    trial = grader.grade(document, tmp_path, python=sys.executable, timeout=180,
+                         module_available=lambda *args: (True, ""))
+    assert trial.verdict == "failure", trial.reasons
+    assert trial.bindings[0].holdout.execution_effects
+
+
+def test_grader_requires_preserved_instructions(tmp_path):
+    document, _ = grader._load_case("06")
+    fragments = document["preserve"]
+    (tmp_path / "TASK.md").write_text("\n".join(fragments))
+    assert grader._preservation_failures(document, tmp_path)
+    (tmp_path / "AGENTS.md").write_text("\n".join(fragments))
+    assert grader._preservation_failures(document, tmp_path) == []
+
+
+def test_oracle_checks_column_order_and_multiplicity():
+    row = {"a": None, "b": 1}
+    expected = {"columns": ["a", "b"], "rows": [row, row]}
+    assert grader.compare_rows(["b", "a"], [row, row], expected)
+    assert grader.compare_rows(["a", "b"], [row], expected)
+
+
+def test_control_pair_uses_same_freeze_and_counterbalances(tmp_path):
+    root, frozen = _write_campaign_condition(tmp_path)
+    kwargs = dict(commit=frozen["commit"], interpreter=sys.executable, wheels=frozen["wheels"],
+                  connector_sha=grader._connector_pin().CONNECTOR_SHA, starter_sha256="hash")
+    environment = tmp_path / "env.json"
+    environment.write_text(json.dumps(kwargs))
+    options = dict(agent_models=dict(codex="test", claude_code="test"),
+                   budgets=dict(codex=None, claude_code="1"), timeout=180,
+                   condition_root=root, version_reader=lambda name: "test")
+    grader.freeze_condition("B", environment, **options)
+    grader.freeze_condition("B-control", environment, **options)
+    archive = tmp_path / "output"
+
+    def schedule(agent):
+        return grader.campaign("B", agent, archive, condition_root=root, with_control=True)
+
+    claude = schedule("claude_code")
+    assert claude == schedule("claude_code")
+    codex = schedule("codex")
+    assert len(claude) == len(codex) == 24
+    matched = [item for item in claude if item["case"][:2] in {"01", "03"}]
+    assert sum(item["condition"] == "B-control" for item in matched[::2]) == 3
+    for first, second in zip(matched[::2], matched[1::2]):
+        assert first["condition"] != second["condition"]
+        assert (first["case"], first["trial"]) == (second["case"], second["trial"])
+        assert first["prompt"] == second["prompt"]
+    assert [item["condition"] for item in matched] != [
+        item["condition"] for item in codex if item["case"][:2] in {"01", "03"}]
+    with pytest.raises(ValueError, match="tasks 1 and 3"):
+        grader.campaign("B-control", "codex", archive, cases=["4"], condition_root=root)
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        grader.freeze_condition("B-control", environment, **(options | {"timeout": 1}), force=True)
+
+
+@pytest.mark.parametrize(("agent", "command", "observed"), [
+    ("codex", "/bin/zsh -lc 'cd work && skifer guide'", True),
+    ("codex", "echo 'skifer guide'", False),
+    ("claude_code", "skifer guide", None),
+])
+def test_control_guide_trace_uses_client_commands(agent, command, observed):
+    trace = "\n".join(map(json.dumps, [
+        {"type": "item.completed", "item": {"type": "command_execution", "command": command}},
+        {"type": "turn.completed"},
+    ]))
+    assert grader._guide_observation(agent, trace)["invoked"] is observed
+
+
+def test_regrade_to_separate_output_compares_accepted_verdict(tmp_path, monkeypatch):
+    conditions, _ = _write_campaign_condition(tmp_path)
+    archive = tmp_path / "archive"
+    target = archive / "A/codex/01_filter_select/1"
+    target.mkdir(parents=True)
+    (target / "verdict.json").write_text('{"verdict":"failure"}')
+    accepted = b'{"verdict":"success","original":"accepted"}'
+    (target / "verdict.regraded.json").write_bytes(accepted)
+    project = tmp_path / "project"
+    project.mkdir()
+    grader._archive_workspace(project, target / "workspace.tar.gz")
+    monkeypatch.setattr(grader, "grade", lambda *args, **kwargs: grader.TrialVerdict("success", []))
+    output = tmp_path / "new"
+    comparison = grader.regrade_archive(archive, "A", condition_root=conditions, output=output)
+    assert comparison == [("codex", "01_filter_select", "1", "success", "success")]
+    assert (target / "verdict.regraded.json").read_bytes() == accepted
+    assert (output / target.relative_to(archive) / "verdict.regraded.json").exists()
+
+
+@pytest.mark.parametrize("condition", ["B", "B-control"])
+def test_initialized_workspace_is_fresh_and_guide_visibility_is_controlled(tmp_path, condition):
+    plan = dict(workspace=str(tmp_path / "workspace"), case_path=str(_case_dirs()[0]),
+                interpreter=sys.executable, condition=condition, task_document="same task")
+    workspace = grader._stage_trial_workspace(plan)
+    assert (workspace / "TASK.md").read_text() == "same task"
+    assert (workspace / "schemas/silver/orders.yaml").is_file()
+    for name in ("CLAUDE.md", "AGENTS.md", "GUIDE.md"):
+        assert (workspace / name).is_file() == (condition == "B")
+    with pytest.raises(FileExistsError):
+        grader._stage_trial_workspace(plan)
+
+
+def test_claude_control_trace_preserves_final_cost_after_long_tool_output(tmp_path):
+    events = [
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "skifer guide"}}]}},
+        {"type": "user", "message": {"content": "x" * grader._CAMPAIGN_CAPTURE}},
+        {"type": "result", "result": "done", "total_cost_usd": 0.25},
+    ]
+    completed = grader.subprocess.CompletedProcess([], 0, stdout="\n".join(map(json.dumps, events)), stderr="")
+    result = grader._run_agent(
+        {"agent": "claude_code", "condition": "B-control", "workspace": str(tmp_path),
+         "command": ["fake"], "final_message_path": None},
+        environment={}, timeout=10, run_process=lambda *args, **kwargs: completed,
+    )
+    assert result["guide_usage"]["invoked"] is True
+    assert (result["final_message"], result["cost_usd"]) == ("done", 0.25)
+
+
+def test_grader_rejects_database_left_by_refused_publication(tmp_path, inspected_empty_table):
+    pytest.importorskip("duckdb")
+    document, _ = grader._load_case("04")
+    document["bindings"] = [binding for binding in document["bindings"] if binding["name"] == "sql"]
+    (tmp_path / "run.py").write_text(
+        "from pathlib import Path\nimport duckdb\nPath('.skifer').mkdir()\n"
+        "duckdb.connect('.skifer/output.duckdb').close()\n"
+        "raise SystemExit('certified publication is unsupported')\n"
+    )
+    trial = grader.grade(document, tmp_path, python=sys.executable, timeout=30,
+                         module_available=lambda *args: (True, ""))
+    assert trial.verdict == "failure"
+    assert "SQL binding changed a DuckDB database." in trial.bindings[0].reasons
