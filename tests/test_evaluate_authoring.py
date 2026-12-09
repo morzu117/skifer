@@ -10,6 +10,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import subprocess
 import venv
 
 import pytest
@@ -1186,16 +1187,40 @@ def test_all_conditions_send_identical_agent_arguments(tmp_path, agent):
     assert commands[0] == commands[1] == commands[2]
 
 
+def test_observed_interpreter_requires_frozen_venv(tmp_path):
+    interpreter = Path(sys._base_executable)
+    with pytest.raises(grader.FrozenInterpreterError) as error:
+        grader._observed_interpreter(interpreter, tmp_path / "observer", tmp_path / "journal")
+    assert str(error.value) == f"frozen interpreter must be a virtual environment: {interpreter}"
+
+
 @pytest.mark.parametrize("condition", ["B", "B-control"])
 def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatch, condition):
     _, frozen = _write_campaign_condition(tmp_path)
+    installation = tmp_path / "frozen"
+    venv.EnvBuilder(system_site_packages=True, symlinks=True).create(installation)
+    python = installation / "bin" / "python"
+    packages = Path(subprocess.check_output(
+        [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip())
+    # Reuse pytest's installed dependencies, including editable installs in an outer venv.
+    (packages / "test-dependencies.pth").write_text(
+        "".join(f"import site; site.addsitedir({path!r})\n" for path in sys.path
+                if Path(path).name in {"site-packages", "dist-packages"}),
+        encoding="utf-8",
+    )
+    launcher = python.with_name("skifer")
+    launcher.write_text(f"#!{python}\nfrom skifer.cli import main\nmain()\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    frozen["interpreter"] = str(python)
     frozen["condition"] = condition
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(grader, "grade", lambda *a, **kw: grader.TrialVerdict("success", []))
     plans = grader._campaign_plan(frozen, "claude_code", tmp_path, _case_dirs()[:1], 2)
-    ordinary = grader._agent_environment("claude_code", Path(sys.executable))
+    ordinary = grader._agent_environment("claude_code", python)
     commands = ["skifer guide", "python -m skifer guide", "env X=1 skifer guide",
                 "sh nested.sh", 'echo "skifer guide"']
 

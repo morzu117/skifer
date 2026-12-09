@@ -1776,6 +1776,7 @@ def _preflight_campaign(frozen: dict[str, Any], case_root: Path = CASE_ROOT) -> 
         detail = changed[0] if changed else "unknown corpus file"
         raise ValueError(f"Authoring case fingerprint drift: {detail}")
     if frozen["condition"] in {"B", "B-control"}:
+        _frozen_venv_config(Path(frozen["interpreter"]))
         if _installed_connector_sha(frozen["interpreter"]) != frozen["connector_sha"]:
             raise ValueError("Installed DuckDB connector differs from the frozen environment.")
     interpreter = Path(frozen.get("interpreter", ""))
@@ -1884,10 +1885,22 @@ def _extract_agent_result(
     return str(message), cost
 
 
+class FrozenInterpreterError(ValueError):
+    """The campaign interpreter lacks its frozen venv configuration."""
+
+
+def _frozen_venv_config(interpreter: Path) -> Path:
+    config = interpreter.parent.parent / "pyvenv.cfg"
+    if not config.is_file():
+        raise FrozenInterpreterError(f"frozen interpreter must be a virtual environment: {interpreter}")
+    return config
+
+
 def _observed_interpreter(interpreter: Path, directory: Path, journal: Path) -> Path:
     """Give this trial a private entry point onto the frozen installation."""
     # The client receives the usual venv PATH and VIRTUAL_ENV. Only Python
     # processes in this trial load the observer, including nested shell calls.
+    config = _frozen_venv_config(interpreter)
     layout = subprocess.check_output(
         [str(interpreter), "-I", "-c",
          "import sysconfig; print(sysconfig.get_path('purelib'))"],
@@ -1896,7 +1909,7 @@ def _observed_interpreter(interpreter: Path, directory: Path, journal: Path) -> 
     packages = Path(layout)
     private_packages = directory / packages.relative_to(interpreter.parent.parent)
     private_packages.mkdir(parents=True)
-    shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", directory / "pyvenv.cfg")
+    shutil.copyfile(config, directory / "pyvenv.cfg")
     bin_dir = directory / interpreter.parent.name
     bin_dir.mkdir()
     for executable in interpreter.parent.iterdir():
@@ -2419,7 +2432,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(trial.to_dict(), sort_keys=True, default=str))
         return 0
     if arguments.condition in {"B", "B-control"}:
-        return 0 if _initialized_selfcheck(arguments.condition) else 1
+        try:
+            return 0 if _initialized_selfcheck(arguments.condition) else 1
+        except FrozenInterpreterError as error:
+            print(error, file=sys.stderr)
+            return 1
     if arguments.python is None:
         _parser().error("selfcheck for condition A requires --python")
     ok, results = _selfcheck(python=arguments.python, timeout=arguments.timeout)
