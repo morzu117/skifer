@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Statut** | Proposé le 9 décembre 2026 ; **relu par le lab (PASS avec trois changements, intégrés)**. Décisions D1 – D9 à arbitrer par Julien (§5). Aucun code n'est écrit. |
+| **Statut** | Proposé le 9 décembre 2026 ; **relu par le lab (PASS avec trois changements, intégrés)**. **Décisions D1 – D9 arbitrées par Julien le 9 décembre 2026 : recommandations retenues (§5).** Aucun code n'est écrit ; l'implémentation est reprise par une chaîne de développement séparée. |
 | **Branche du plan** | `docs/plan51-atlas-liaison` (depuis `main` @ `1678fc8`) |
 | **Dépôts touchés** | `skifer` (contrat, couche sémantique, certification), `skifer-atlas` (exporteur, mode construction, contrôle) |
 | **Suite de** | [Plan 46](46_multi_platform_plan.md) (46.5 : recette Atlas et fixture reconstruite), [Plan 47](47_wheel_boundaries_plan.md), [ADR 0001](../adr/0001-sql-first-multi-platform.md), [intégration Atlas](../integrations/atlas/README.md). S'articule avec les Plans 49 et 50, encore sur leurs branches (`docs/plan49-platform-agnostic`, `docs/plan50-usage-kit`). |
@@ -137,7 +137,10 @@ ensuite que s'élargir.
 - **Un seul compilateur par cible, à terme : celui du moteur.** Atlas garde le sien pour les
   graphes hors gabarit et comme référence pendant les transitions (D7).
 
-## 5. Décisions à arbitrer
+## 5. Décisions (arbitrées le 9 décembre 2026)
+
+Julien a retenu les neuf recommandations : la colonne « Recommandation » vaut décision. Elles ne se
+rouvrent pas dans un brief ; D4 se réexamine seulement sur le chiffre mesuré en 51.11.
 
 | # | Question | Recommandation | Alternative écartée | Point |
 |---|---|---|---|---|
@@ -461,8 +464,8 @@ construction, qui n'a de valeur que sur des KPI réels.
 
 | Élément | État |
 |---|---|
-| Décisions D1 – D9 | À arbitrer par Julien |
+| Décisions D1 – D9 | Arbitrées le 9 décembre 2026 : recommandations retenues |
 | Relecture du lab | **PASS avec trois changements** le 9 décembre 2026, intégrés : dénominateur de la complétude (§4, 51.3, 51.9), liste fermée des composants qui changent le sens (§4, 51.3, 51.14, 51.15), DuckDB parmi les cibles du jalon C1 (51.14, §15). Nuances retenues sur D4 (mesure en 51.11) et D9 (totaux visibles selon le droit à la liste des entités). Ajouts : fuseau exigé (51.5), pile des Plans 49 et 50 (§12), export dictionnaire (§13). Relecture élargie aux autres utilisateurs demandée |
 | Actions 1 à 5 de la note de découpe de Skifer du 7 novembre | Largement livrées par le Plan 46 (ADR 0001, CODEOWNERS, frontières d'import, JSON Schema sémantique, recette Atlas). Correspondance : action 2 → 51.4 et 51.7 ; action 3 → JSON Schema du Plan 46 et 51.3 ; action 5 → 46.5 et 51.6 ; l'entrée attendue pour l'action 2 est livrée par skifer-atlas#270. Restes connus : protection de branche, règle des deux décisions en cas de divergence de KPI et seuils de passage de l'option A à l'option B, à vérifier dans l'ADR 0001 ; tests d'import en processus neuf ; déplacement de `agentic/resolver.py` sous `semantic/` avec ré-export de compatibilité |
 | skifer-atlas#270 | Question 1 → D4 et 51.9 ; question 2 → 51.6 et 51.9 ; question 3 → 51.4, et dès maintenant par la lecture du run de l'issue sur skifer 4.2.0 |
-| 51.0 – 51.17 | Non commencés |
+| 51.0 – 51.17 | Non commencés — implémentation confiée à une chaîne de développement séparée |
