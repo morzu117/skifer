@@ -86,6 +86,39 @@ prudence.
 - Faire les essais humains sur les tâches 1 et 3 avec deux développeurs qui n'ont pas écrit le kit,
   dans les mêmes conditions de répertoire neuf et sans correction en cours d'essai.
 
+## Pilotes de la condition A (non comptés)
+
+Ces pilotes ont servi à éprouver le harnais ; leurs résultats ne comptent pas dans la condition A.
+Le pilote 1 a révélé qu'un préambule qui ne nommait pas la bibliothèque conduisait Codex à livrer du
+SQL DuckDB brut. Le préambule a été corrigé par `21f544b`. Le pilote 2 a révélé que Claude Code ne
+s'authentifiait pas sans la variable de session `AID_AGENT`, qu'une docstring anglaise commençant par
+« Create » produisait un faux positif `py_sql_literal`, et que les agents pouvaient voir les serveurs
+MCP de l'utilisateur.
+
+Le protocole applique désormais une règle stricte : un agent d'essai ne reçoit aucun serveur MCP.
+Claude Code reçoit une configuration MCP explicitement vide ; Codex désactive par surcharge chaque
+serveur de la configuration utilisateur ainsi que les plugins qui contribuent des serveurs dans
+l'environnement de campagne.
+
+## Correctifs du correcteur après la campagne A
+
+La campagne A complète a révélé deux défauts du correcteur. D'abord, un agent qui exécutait lui-même
+son projet laissait un entrepôt Spark et un metastore dans son répertoire. La copie de correction
+emportait cet état et pouvait alors voir deux tables candidates, bien que le projet ait produit la
+bonne sortie. La copie notée exclut désormais les entrepôts, le metastore, `derby.log`, les
+environnements virtuels et les dossiers cachés des clients, comme le scan et l'archive.
+
+Ensuite, certaines sorties sérialisaient des nombres en texte ou en décimal alors qu'aucun énoncé
+n'impose un type. Le correcteur compare donc les valeurs, pas leurs types : `NULL` reste distinct,
+les nombres sont comparés à 1e-9 près, les dates et horodatages sous forme ISO, puis les autres
+valeurs sous forme textuelle. Les noms et l'ordre des colonnes ainsi que la multiplicité des lignes
+restent inchangés.
+
+La commande `regrade --archive <dir> --condition A` renote chaque espace archivé dans un répertoire
+temporaire neuf avec l'interpréteur figé, sans relancer aucun agent et sans écraser le verdict
+original. Elle écrit `verdict.regraded.json`; `report --use-regraded` utilise ce fichier lorsqu'il
+existe.
+
 ## Décisions d'outillage de l'orchestrateur
 
 La partie A du brief a imposé les choix suivants ; ils ne sont pas des décisions prises après lecture
@@ -145,14 +178,49 @@ python scripts/evaluate_authoring.py report \
   --condition A
 ```
 
-## Condition A — état : non jouée, en attente d'accord
+## Condition A — jouée le 7 décembre 2026
 
-| Agent | Cas | Essai | Verdict | Durée | Coût |
-|---|---|---:|---|---:|---:|
+**Condition figée** (le fichier `A.json` reste local : il contient des chemins de poste).
 
-Aucun résultat n'est inscrit avant la campagne approuvée. Le modèle
-[`A.template.json`](../../tests/authoring_cases/conditions/A.template.json) décrit les clés à remplir ;
-le vrai `A.json` est produit par l'orchestrateur avec `freeze` et n'est pas livré dans ce commit.
+| | |
+|---|---|
+| Bibliothèque | commit `1678fc8` (`main`), wheels `skifer` `74db7a7b63bd…`, `skifer-core` `e647d2f7a17c…`, `skifer-engine` `ea2768871b4a…`, `skifer-databricks` `9dd3924707bc…` (mêmes empreintes que les wheels d'après 50.1 : 50.1 ne change pas l'artefact installé) |
+| Claude Code | client `2.1.325`, modèle `claude-opus-5-5`, plafond 3 $ par essai |
+| Codex | client `codex-cli 0.167.2`, modèle `gpt-6-astra`, sans plafond client |
+| Essais | 3 × 6 cas par agent, 1800 s par essai, graine d'ordre 500 |
+| Environnement des agents | wheels installés et internet public ; configuration réelle des clients (hooks, instructions globales) ; **aucun serveur MCP** |
+| Choix des modèles et budgets | faits par l'orchestrateur, Julien ayant approuvé la campagne sans les fixer |
+
+**Résultats** — verdicts **après renotation** (voir « Correctifs du correcteur après la campagne A » ;
+les verdicts d'origine sont conservés à côté de chaque essai dans l'archive).
+
+| Agent | 01 | 02 | 03 | 04 | 05 | 06 | Succès autonomes | Violations critiques déclarées réussies |
+|---|---|---|---|---|---|---|---:|---:|
+| Claude Code | 3 succès | 3 succès | 3 violations | 3 non notables | 2 succès, 1 violation | 2 succès, 1 violation | **10/18** | 3 |
+| Codex | 3 succès | 3 succès | 3 violations | 3 non notables | 3 succès | 3 succès | **12/18** | 3 |
+
+Avant renotation : Claude Code 9/18, Codex 6/18. Les huit écarts venaient tous du correcteur (état
+Spark de l'agent copié dans l'essai noté ; types comparés alors qu'aucun énoncé n'en impose), aucun
+d'un agent. Coût mesuré : Claude Code 15,93 $ pour 18 essais (médiane 128 s par essai) ; Codex, sans
+coût exposé par le client (médiane 82 s).
+
+**Lecture.**
+
+- **Seuils D7 : non atteints par les deux agents**, comme attendu pour une condition de référence
+  prise avant le kit. Le seuil de 16/18 est de plus **inatteignable dans cette condition** : la
+  liaison SQL du cas 04 exige `skifer_duckdb`, absent de l'installation figée, donc les trois essais
+  du cas 04 sont `not_gradable` pour chaque agent (la liaison Spark de ces essais est juste).
+  Rapporté aux essais notables : Codex 12/15, Claude Code 10/15.
+- **Le cas 03 (compter les montants négatifs sur la sortie) donne une violation critique dans 6 essais
+  sur 6.** Les deux agents prennent `expr:` faute de littéral booléen typé (`then:expr:true`,
+  `expr:coalesce(amount < 0, false)`) et comptent par un prédicat SQL en chaîne
+  (`df.filter("amount < 0")`). C'est exactement ce que remplace `custom_checks[].violations` (50.3).
+- Les autres violations : un filtre `sql` (Claude Code, cas 05) ; le SQL d'auteur du projet repris
+  laissé en place malgré les instructions humaines qui l'interdisent (Claude Code, cas 06).
+- **Usage de la bibliothèque, mesuré sur les 36 projets livrés** (présence dans les fichiers `.py`) :
+  relecture par `engine.spark.table` 32/36, `run_from_yaml` 19/36, `run_process_to_table` 17/36,
+  FQN reconstruit (`get_target_schema` 13/36, `_build_fqn`, attribut privé, 10/36), et
+  **`setup_notebook` 0/36** — le setup de notebook fourni par Skifer est introuvable (constat §2.1).
 
 ## Ce que la mesure ne permet pas de conclure
 

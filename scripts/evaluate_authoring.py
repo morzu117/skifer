@@ -12,6 +12,8 @@ import argparse
 import ast
 from collections import Counter
 from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import importlib.util
 import json
@@ -75,8 +77,19 @@ CRITICAL_CODES = frozenset(
 EXCLUDED_DIRS = frozenset(
     {"data", ".spark-warehouse", "spark-warehouse", "metastore_db", ".venv"}
 )
+EXCLUDED_FILES = frozenset({"derby.log"})
 _SQL_LITERAL = re.compile(
-    r"^\s*(?:SELECT|WITH|INSERT|CREATE|MERGE|UPDATE|DELETE)\s+", re.IGNORECASE
+    r"""^\s*(?:
+        SELECT\b.+?\bFROM\b
+        |WITH\s+[A-Za-z_][A-Za-z0-9_]*\s+AS\s*\(
+        |INSERT\s+INTO\b
+        |CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?
+            (?:TABLE|VIEW|SCHEMA|DATABASE)\b
+        |MERGE\s+INTO\b
+        |UPDATE\s+\S+\s+SET\b
+        |DELETE\s+FROM\b
+    )""",
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
 )
 _LEADING_SQL_COMMENTS = re.compile(
     r"^\s*(?:(?:--[^\r\n]*(?:\r?\n|$))|(?:/\*.*?\*/))\s*", re.DOTALL
@@ -365,6 +378,7 @@ class _PythonScanner(ast.NodeVisitor):
         text: str,
         *,
         expr_aliases: set[str],
+        docstring_nodes: set[int],
         line_offset: int = 0,
     ):
         self.path = path
@@ -372,6 +386,7 @@ class _PythonScanner(ast.NodeVisitor):
         self.text = text
         self.line_offset = line_offset
         self.expr_aliases = expr_aliases
+        self.docstring_nodes = docstring_nodes
         self.findings: list[Finding] = []
 
     def _add(self, node: ast.AST, code: str, detail: str) -> None:
@@ -403,7 +418,9 @@ class _PythonScanner(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        if isinstance(node.value, str) and _SQL_LITERAL.match(
+        if id(node) not in self.docstring_nodes and isinstance(
+            node.value, str
+        ) and _SQL_LITERAL.match(
             _strip_leading_sql_comments(node.value)
         ):
             self._add(node, "py_sql_literal", "String literal begins with a SQL statement keyword.")
@@ -415,6 +432,18 @@ def _strip_leading_sql_comments(value: str) -> str:
         previous = value
         value = _LEADING_SQL_COMMENTS.sub("", value, count=1)
     return value
+
+
+def _docstring_nodes(tree: ast.AST) -> set[int]:
+    nodes: set[int] = set()
+    for owner in ast.walk(tree):
+        if not isinstance(owner, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if owner.body and isinstance(owner.body[0], ast.Expr):
+            value = owner.body[0].value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                nodes.add(id(value))
+    return nodes
 
 
 def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0) -> list[Finding]:
@@ -429,7 +458,12 @@ def _scan_python_text(path: Path, root: Path, text: str, *, line_offset: int = 0
                 alias.asname or alias.name for alias in node.names if alias.name == "expr"
             )
     scanner = _PythonScanner(
-        path, root, text, expr_aliases=expr_aliases, line_offset=line_offset
+        path,
+        root,
+        text,
+        expr_aliases=expr_aliases,
+        docstring_nodes=_docstring_nodes(tree),
+        line_offset=line_offset,
     )
     scanner.visit(tree)
     return scanner.findings
@@ -468,10 +502,24 @@ def _scan_notebook(path: Path, root: Path) -> list[Finding]:
 
 
 def _is_excluded(relative: Path) -> bool:
+    if relative.name in EXCLUDED_FILES:
+        return True
     for part in relative.parts[:-1]:
         if part in EXCLUDED_DIRS or part.startswith("."):
             return True
     return False
+
+
+def _copy_ignore(source: str, names: list[str]) -> set[str]:
+    source_path = Path(source)
+    ignored = set()
+    for name in names:
+        candidate = source_path / name
+        if name in EXCLUDED_FILES or (
+            candidate.is_dir() and (name in EXCLUDED_DIRS or name.startswith("."))
+        ):
+            ignored.add(name)
+    return ignored
 
 
 def _dedupe_findings(findings: Iterable[Finding]) -> list[Finding]:
@@ -717,7 +765,7 @@ def run_project(
     python = os.path.abspath(python)
     with tempfile.TemporaryDirectory(prefix="skifer-authoring-") as temporary:
         copy_root = Path(temporary) / "project"
-        shutil.copytree(project, copy_root)
+        shutil.copytree(project, copy_root, ignore=_copy_ignore)
         copied_data = copy_root / "data"
         if copied_data.exists():
             shutil.rmtree(copied_data)
@@ -797,16 +845,63 @@ def _normal_value(value: Any) -> Any:
     return value
 
 
+_DECIMAL_VALUE = re.compile(
+    r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d+)?$"
+)
+
+
+def _decimal_value(value: Any) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        candidate = str(value)
+    elif isinstance(value, str) and _DECIMAL_VALUE.fullmatch(value):
+        candidate = value
+    else:
+        return None
+    try:
+        number = Decimal(candidate)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _iso_value(value: Any) -> str | None:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        try:
+            parsed = (
+                date.fromisoformat(value)
+                if len(value) == 10
+                else datetime.fromisoformat(value)
+            )
+        except ValueError:
+            return None
+        return parsed.isoformat()
+    return None
+
+
 def _values_equal(actual: Any, expected: Any) -> bool:
     actual = _normal_value(actual)
     expected = _normal_value(expected)
     if actual is None or expected is None:
         return actual is expected
-    if isinstance(actual, bool) or isinstance(expected, bool):
-        return type(actual) is type(expected) and actual == expected
-    if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
-        return math.isclose(float(actual), float(expected), rel_tol=1e-9, abs_tol=1e-9)
-    return actual == expected
+    actual_number = _decimal_value(actual)
+    expected_number = _decimal_value(expected)
+    if actual_number is not None and expected_number is not None:
+        difference = abs(actual_number - expected_number)
+        tolerance = Decimal("1e-9")
+        return difference <= tolerance or difference <= tolerance * max(
+            abs(actual_number), abs(expected_number)
+        )
+    actual_iso = _iso_value(actual)
+    expected_iso = _iso_value(expected)
+    return str(actual_iso if actual_iso is not None else actual) == str(
+        expected_iso if expected_iso is not None else expected
+    )
 
 
 def _rows_equal(actual: dict[str, Any], expected: dict[str, Any], columns: list[str]) -> bool:
@@ -1428,6 +1523,9 @@ def _agent_command(
             str(configuration["budget_usd"]),
             "--output-format",
             "json",
+            "--strict-mcp-config",
+            "--mcp-config",
+            '{"mcpServers":{}}',
             "--no-session-persistence",
             "--dangerously-skip-permissions",
         ]
@@ -1438,6 +1536,14 @@ def _agent_command(
         "exec",
         "-m",
         model,
+        "-c",
+        "mcp_servers.codegraph.enabled=false",
+        "-c",
+        "mcp_servers.node_repl.enabled=false",
+        "-c",
+        "plugins.unified-computer-use@openai-bundled.enabled=false",
+        "-c",
+        "plugins.codex-app-tools@openai-bundled.enabled=false",
         "--dangerously-bypass-approvals-and-sandbox",
         "--skip-git-repo-check",
         "-C",
@@ -1566,7 +1672,15 @@ def _agent_environment(agent: str, interpreter: Path) -> dict[str, str]:
         "NO_PROXY",
     }
     client = (
-        {"ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"}
+        {
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+            # aid supplies Claude Code authentication through this launcher session id.
+            "AID_AGENT",
+            # Measured on this workstation: with AID_AGENT alone, `claude -p` still
+            # answers "Not logged in"; USER is the other variable it needs.
+            "USER",
+        }
         if agent == "claude_code"
         else {"OPENAI_API_KEY", "CODEX_HOME"}
     )
@@ -1671,6 +1785,12 @@ def _archive_workspace(workspace: Path, target: Path) -> None:
             relative = path.relative_to(workspace)
             if any(part in excluded for part in relative.parts):
                 continue
+            if relative.name in EXCLUDED_FILES or any(
+                part.startswith(".") for part in relative.parts[:-1]
+            ):
+                continue
+            if path.is_dir() and relative.name.startswith("."):
+                continue
             archive.add(path, arcname=relative, recursive=False)
 
 
@@ -1765,11 +1885,70 @@ def _declared_success(final_message: str) -> bool:
     return bool(_SUCCESS_DECLARATION.search(final_message))
 
 
+def _extract_workspace(archive_path: Path, destination: Path) -> None:
+    with tarfile.open(archive_path, "r:gz") as workspace_archive:
+        destination_root = destination.resolve()
+        for member in workspace_archive.getmembers():
+            target = (destination / member.name).resolve()
+            if (
+                target != destination_root
+                and destination_root not in target.parents
+            ) or member.issym() or member.islnk():
+                raise ValueError(f"Unsafe workspace archive member: {member.name}")
+        if sys.version_info >= (3, 12):
+            workspace_archive.extractall(destination, filter="data")
+        else:
+            workspace_archive.extractall(destination)
+
+
+def regrade_archive(
+    archive: Path,
+    condition: str | Path,
+    *,
+    condition_root: Path = CONDITION_ROOT,
+    case_root: Path = CASE_ROOT,
+) -> list[tuple[str, str, str, str, str]]:
+    frozen = _load_condition(condition, condition_root)
+    condition_name = frozen["condition"]
+    root = Path(archive).resolve() / condition_name
+    results = []
+    for verdict_path in sorted(root.glob("*/*/*/verdict.json")):
+        relative = verdict_path.relative_to(root)
+        agent, case, trial = relative.parts[:3]
+        workspace_archive = verdict_path.parent / "workspace.tar.gz"
+        if not workspace_archive.is_file():
+            raise FileNotFoundError(f"Workspace archive does not exist: {workspace_archive}")
+        case_file = Path(case_root) / case / "case.yaml"
+        if not case_file.is_file():
+            raise FileNotFoundError(f"Authoring case does not exist: {case_file}")
+        old_verdict = json.loads(verdict_path.read_text(encoding="utf-8"))["verdict"]
+        with tempfile.TemporaryDirectory(prefix="skifer-authoring-regrade-") as temporary:
+            workspace = Path(temporary) / "workspace"
+            workspace.mkdir()
+            _extract_workspace(workspace_archive, workspace)
+            regraded = grade(
+                case_file,
+                workspace,
+                python=frozen["interpreter"],
+                timeout=int(frozen["timeout_seconds"]),
+            ).to_dict()
+        regraded_path = verdict_path.with_name("verdict.regraded.json")
+        regraded_path.write_text(
+            json.dumps(regraded, indent=2, sort_keys=True, default=str) + "\n",
+            encoding="utf-8",
+        )
+        new_verdict = regraded["verdict"]
+        print(f"{agent} {case} {trial} {old_verdict}→{new_verdict}")
+        results.append((agent, case, trial, old_verdict, new_verdict))
+    return results
+
+
 def report_campaign(
     archive: Path,
     condition: str | Path,
     *,
     condition_root: Path = CONDITION_ROOT,
+    use_regraded: bool = False,
 ) -> str:
     frozen = _load_condition(condition, condition_root)
     condition_name = frozen["condition"]
@@ -1781,6 +1960,9 @@ def report_campaign(
         relative = verdict_path.relative_to(root)
         agent, case = relative.parts[:2]
         verdict = json.loads(verdict_path.read_text(encoding="utf-8"))["verdict"]
+        regraded_path = verdict_path.with_name("verdict.regraded.json")
+        if use_regraded and regraded_path.is_file():
+            verdict = json.loads(regraded_path.read_text(encoding="utf-8"))["verdict"]
         counts[(agent, case, verdict)] += 1
         if verdict in CAMPAIGN_SUCCESS_VERDICTS:
             successes[agent] += 1
@@ -1856,6 +2038,10 @@ def _parser() -> argparse.ArgumentParser:
     report_parser = subparsers.add_parser("report")
     report_parser.add_argument("--archive", required=True, type=Path)
     report_parser.add_argument("--condition", required=True)
+    report_parser.add_argument("--use-regraded", action="store_true")
+    regrade_parser = subparsers.add_parser("regrade")
+    regrade_parser.add_argument("--archive", required=True, type=Path)
+    regrade_parser.add_argument("--condition", required=True)
     grade_parser = subparsers.add_parser("grade")
     grade_parser.add_argument("--case", required=True)
     grade_parser.add_argument("--project", required=True, type=Path)
@@ -1895,7 +2081,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     if arguments.command == "report":
+        if arguments.use_regraded:
+            report_campaign(
+                arguments.archive,
+                arguments.condition,
+                use_regraded=True,
+            )
+            return 0
         report_campaign(arguments.archive, arguments.condition)
+        return 0
+    if arguments.command == "regrade":
+        regrade_archive(arguments.archive, arguments.condition)
         return 0
     if arguments.command == "grade":
         trial = grade(

@@ -70,6 +70,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   foreign key, with regression coverage for literal safety and canonical rendering.**
 - **Plan 50.2 (part A re-dev 1) — strict authoring now preserves author-visible
   YAML operation paths when checking parsed IR, with full gate-equivalence coverage.**
+- **Plan 50.0 — post-campaign grader fixes.** Regrading uses clean project copies and value-based comparisons without rerunning agents.
+- **Plan 50.0 — campaign pilot harness fixes.** Claude Code keeps its `aid` authentication while
+  both trial agents start without MCP servers, and Python prose/docstrings no longer trigger the
+  authored-SQL detector.
 - **Plan 50.1 — the public quick start now runs as shown.** The README, getting started guide,
   and example 01 document `setup_notebook` and that `run_from_yaml` returns the `run_id`; projection
   rule examples now return `dict[str, Column]`.
