@@ -2,17 +2,22 @@
 
 ## Quick start with the authoring kit
 
-Start in an empty directory with a Python environment active. Use a wheelhouse
-containing the authoring-kit build of `skifer`, the matching `skifer-core`,
-`skifer-duckdb` and their dependencies. Set `PIP_FIND_LINKS` to its absolute
-path and `PIP_NO_INDEX=1` so pip selects that build. The DuckDB connector runs
-locally without Spark, Java or credentials.
+DuckDB runs locally without Spark, Java or credentials. Start at the root of a
+Skifer clone with a fresh Python virtual environment active.
+The development install supplies DuckDB and the core code. The `dialects` extra
+supplies SQLGlot. Install the pinned connector with `--no-deps` because its
+declared dependency on the separate `skifer-core` wheel is still unpublished.
 
 ```bash
-python -m pip install skifer skifer-duckdb
+python -m pip install -e ".[dev,dialects]"
+python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 ```
 
-Generate a project and prepare its two-row source table, `bronze.orders`:
+Once the split Skifer wheels and the DuckDB connector are published on PyPI,
+`pip install skifer skifer-duckdb` will be the short form.
+
+With the same environment active, switch to an empty working directory. Generate a
+project there and prepare its two-row source table, `bronze.orders`:
 
 ```bash
 skifer init demo
@@ -72,6 +77,15 @@ an I/O failure. After an interrupted initialization, rerun `skifer init --update
 - For CSV ingestion, deduplication and rounding on Spark, run `python examples/01_first_pipeline/run.py` from a checkout with Java and the Spark runtime installed.
 - Use [Spark business rules](rules.md) for calculations that require the DataFrame API. The [historical sandbox bootstrap](sandbox_project_bootstrap.md) documents the engine-based setup.
 - To migrate a SQL check, a loader filter or a materialized-view schedule, follow the [strict authoring migration table](strict_authoring.md#migrate-each-author-sql-gate).
+
+### Local Spark and Java
+
+Example 01 starts a local Spark JVM. If it fails with
+`JAVA_GATEWAY_EXITED: Java gateway process exited before sending its port number`,
+run `java -version` in the same shell. Install a JDK 17 if needed. On macOS with
+Homebrew, run `brew install openjdk@17` and set
+`export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"`
+before rerunning the example.
 
 ## How the notebook finds the project
 

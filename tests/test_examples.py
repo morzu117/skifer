@@ -114,16 +114,25 @@ def _dev_env():
 def _run_readme_quickstart():
     parts = _readme_blocks()
     script = (
-        parts["install"] + parts["prepare"]
+        parts["install"] + 'cd "$1"\n' + parts["prepare"]
         + "patch schemas/silver/orders.yaml <<'PATCH'\n" + parts["edit-orders"] + "PATCH\n"
         + parts["select-provider"]
         + "cat > run_orders.py <<'PYTHON'\n" + parts["publish"] + "PYTHON\n"
         + parts["run-script"]
     )
     with tempfile.TemporaryDirectory(prefix="skifer-readme-") as work:
+        venv = Path(work) / ".venv"
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+        env = {
+            **os.environ,
+            "VIRTUAL_ENV": str(venv),
+            "PATH": str(venv / "bin") + os.pathsep + os.environ["PATH"],
+        }
+        env.pop("PYTHONPATH", None)
+        assert f"{CONNECTOR_URL}{CONNECTOR_SHA}" in parts["install"]
         return subprocess.run(
-            ["bash", "-ec", script], cwd=work, env=_dev_env(),
-            capture_output=True, text=True, timeout=120,
+            ["bash", "-ec", script, "readme", work], cwd=REPO_ROOT, env=env,
+            capture_output=True, text=True, timeout=300,
         )
 
 

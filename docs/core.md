@@ -148,6 +148,22 @@ engine.run_process_and_split(
 
 ## Schema dictionary reference
 
+In a notebook, pass inline YAML to `parse_schema` and use the resulting dictionary
+directly with the engine:
+
+```python
+from skifer import parse_schema
+
+schema = parse_schema("""
+tables:
+  - name: silver.orders
+    alias: orders
+select_final:
+  - [order_id, order_id]
+""", params=engine.default_params)
+engine.run_process_to_table(schema_dict=schema, target_layer="gold", target_table_name="order_ids")
+```
+
 The schema dict drives the entire pipeline. All keys are optional except `tables`.
 
 ```python

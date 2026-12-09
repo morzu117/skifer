@@ -82,21 +82,24 @@ second, looser path for automation.
 
 ## Quick start with the authoring kit
 
-Start in an empty directory with a Python environment active. Use a wheelhouse
-containing the authoring-kit build of `skifer`, the matching `skifer-core`,
-`skifer-duckdb` and their dependencies. Set `PIP_FIND_LINKS` to its absolute
-path and `PIP_NO_INDEX=1` so pip selects that build. The DuckDB connector runs
-locally without Spark, Java or credentials. The example tests run these commands
-in a temporary directory with Skifer and the connector already installed in the
-development environment.
+DuckDB runs locally without Spark, Java or credentials. Start at the root of a
+Skifer clone with a fresh Python virtual environment active.
+The development install supplies DuckDB and the core code. The `dialects` extra
+supplies SQLGlot. Install the pinned connector with `--no-deps` because its
+declared dependency on the separate `skifer-core` wheel is still unpublished.
 
 <!-- install:begin -->
 ```bash
-python -m pip install skifer skifer-duckdb
+python -m pip install -e ".[dev,dialects]"
+python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 ```
 <!-- install:end -->
 
-Generate a project and prepare its two-row source table, `bronze.orders`:
+Once the split Skifer wheels and the DuckDB connector are published on PyPI,
+`pip install skifer skifer-duckdb` will be the short form.
+
+With the same environment active, switch to an empty working directory. Generate a
+project there and prepare its two-row source table, `bronze.orders`:
 
 <!-- prepare:begin -->
 ```bash
@@ -125,6 +128,9 @@ Select the local binding in the same shell:
 export SKIFER_PROVIDER=duckdb
 ```
 <!-- select-provider:end -->
+
+Never commit the provider choice or a secret. Git ignores the generated project’s
+`.env`, and `.env.template` contains only variable names. See the [provider configuration](docs/getting_started.md#how-the-notebook-finds-the-project).
 
 Run the following cell in the generated `orders.ipynb`, or save it as `run_orders.py`
 to use the same Python environment from the shell.
@@ -158,11 +164,14 @@ The first line prints the run UUID and `silver.orders`. The next line is the pre
 
 [Example 28](examples/28_authoring_kit/) runs the starter on DuckDB and local Spark
 with the same source rows. [Example 01](examples/01_first_pipeline/) covers the Spark
-CSV pipeline with deduplication and rounding. Continue with the [getting started
+CSV pipeline with deduplication and rounding. For its Java prerequisite, see
+[local Spark setup](docs/getting_started.md#local-spark-and-java). Continue with the [getting started
 guide](docs/getting_started.md) or see the [installation options](docs/packaging.md).
 
 ### Spark business rules
 
+Use a Spark business rule only when the pipeline YAML cannot express the operation.
+Portable pipelines must use YAML because SQL connectors refuse Python rules at preflight.
 A projection rule returns named Spark columns. Import the rules module before running
 the pipeline, as in [example 05](examples/05_rules_join_aggregate/).
 
