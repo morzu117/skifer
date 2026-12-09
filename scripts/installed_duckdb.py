@@ -185,6 +185,20 @@ def test_guide_from_empty_directory_installed_wheel():
         if preview.splitlines()[1:] != ["[{'order_id': 1, 'amount': 12}]"]:
             raise RuntimeError(f"Incorrect starter notebook preview: {preview}")
         print(preview, end="", file=sys.stderr)
+        nested = Path(cwd, "notebooks")
+        nested.mkdir()
+        # Load the generated notebook by path while leaving the kernel in notebooks/.
+        notebook = json.loads(Path(cwd, "orders.ipynb").read_bytes())
+        code = "\n".join("".join(cell["source"]) for cell in notebook["cells"]
+                         if cell["cell_type"] == "code")
+        nested_preview = subprocess.check_output([sys.executable, "-c", code],
+                                                 cwd=nested, text=True, env=env)
+        if nested_preview.splitlines()[1:] != ["[{'order_id': 1, 'amount': 12}]"]:
+            raise RuntimeError(f"Incorrect nested starter notebook preview: {nested_preview}")
+        subprocess.run([sys.executable, Path(cwd, "starter_duckdb.py")],
+                       cwd=nested, env=env, check=True)
+        if (nested / ".skifer").exists():
+            raise RuntimeError("Starter wrote .skifer inside the notebook directory")
     guide = files("skifer.authoring").joinpath("GUIDE.md").read_text(encoding="utf-8")
     if output != f"skifer {metadata.version('skifer')}\n{guide}":
         raise RuntimeError("skifer guide differs from the installed candidate version or guide")

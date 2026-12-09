@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 50.9 part B — the generated orders notebook opens its project databases from subdirectories and the DuckDB factory names the install command when the connector is missing.
+
 - Plan 50.9 (part A) — `skifer.authoring.pipeline_schema_json()` generates the pipeline schema on demand on all platforms. The installed guide links to the public documentation on GitHub.
 
 - Plan 49.8 (part B) — Level 1 promotion requires the Databricks dialect for Unity Catalog tags even when metric view publication is disabled.

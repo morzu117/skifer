@@ -22,6 +22,10 @@ Repeat `skifer init` in the project directory to keep the current kit. Run
 own instructions outside the markers. Exit code 0 means success, 3 names a
 conflict before writing, and 1 reports an I/O failure.
 
+If initialization is interrupted, rerun `skifer init --update` because the manifest
+is written last. Once the manifest exists, plain `skifer init` skips managed
+resources, and `--update` checks them for local edits.
+
 This path starts with one local YAML pipeline and ends at governed agent actions. Every example is
 executed by `tests/test_examples.py`, uses local files only, and needs no API key, network access,
 Databricks account, or cluster.

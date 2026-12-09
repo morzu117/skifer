@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -126,3 +127,43 @@ def test_generated_pipeline_and_editor_schema(tmp_path):
     assert result.returncode == 0 and "1 passed" in result.stdout
     result = cli(tmp_path, "lint")
     assert result.returncode == 0 and "0 error(s)" in result.stdout
+
+
+@pytest.mark.parametrize("edited", [None, "starter_duckdb.py", "orders.ipynb"])
+def test_refresh_project_from_15fa7c1(tmp_path, monkeypatch, edited):
+    # Only these two resources differ from the 15fa7c1 starter kit.
+    kit = tmp_path / "old-kit"
+    shutil.copytree(project_init.files("skifer.authoring"), kit)
+    old_starter = Path(__file__).parent / "fixtures/plan50/15fa7c1"
+    shutil.copytree(old_starter, kit / "starter", dirs_exist_ok=True)
+    root = tmp_path / "project"
+    with monkeypatch.context() as patch:
+        patch.setattr(project_init, "files", lambda package: kit)
+        project_init.init_project(root)
+
+    if edited:
+        with (root / edited).open("ab") as output:
+            output.write(b"\n")
+
+    before = snapshot(root)
+    assert cli(root, "init").returncode == 0
+    assert snapshot(root) == before
+    result = cli(root, "init", "--update")
+    if edited:
+        assert result.returncode == 3 and edited in result.stderr
+        assert snapshot(root) == before
+    else:
+        assert result.returncode == 0, result.stderr
+        fresh = tmp_path / "fresh"
+        project_init.init_project(fresh)
+        assert snapshot(root) == snapshot(fresh)
+
+
+def test_starter_factory_names_missing_connector(tmp_path, monkeypatch):
+    project_init.init_project(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "skifer_duckdb", None)
+    with pytest.raises(RuntimeError, match="pip install skifer-duckdb"):
+        from starter_duckdb import open_binding
+
+        open_binding()
