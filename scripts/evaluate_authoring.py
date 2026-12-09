@@ -1900,7 +1900,11 @@ def _observed_interpreter(interpreter: Path, directory: Path, journal: Path) -> 
     """Give this trial a private entry point onto the frozen installation."""
     # The client receives the usual venv PATH and VIRTUAL_ENV. Only Python
     # processes in this trial load the observer, including nested shell calls.
-    config = _frozen_venv_config(interpreter)
+    _frozen_venv_config(interpreter)
+    subprocess.run(
+        [str(interpreter), "-I", "-m", "venv", "--without-pip", str(directory)],
+        check=True,
+    )
     layout = subprocess.check_output(
         [str(interpreter), "-I", "-c",
          "import sysconfig; print(sysconfig.get_path('purelib'))"],
@@ -1908,12 +1912,10 @@ def _observed_interpreter(interpreter: Path, directory: Path, journal: Path) -> 
     ).strip()
     packages = Path(layout)
     private_packages = directory / packages.relative_to(interpreter.parent.parent)
-    private_packages.mkdir(parents=True)
-    shutil.copyfile(config, directory / "pyvenv.cfg")
     bin_dir = directory / interpreter.parent.name
-    bin_dir.mkdir()
     for executable in interpreter.parent.iterdir():
-        if executable.name != "skifer":
+        # venv owns the Python launchers and activation scripts.
+        if executable.is_file() and executable.name != "skifer" and not (bin_dir / executable.name).exists():
             (bin_dir / executable.name).symlink_to(executable)
     # addsitedir also processes the frozen environment's own .pth files.
     (private_packages / "frozen.pth").write_text(
@@ -2160,10 +2162,32 @@ def campaign(
     return plan
 
 
-def _initialized_selfcheck(condition: str) -> bool:
+def _initialized_selfcheck(condition: str, condition_root: Path = CONDITION_ROOT) -> bool:
+    frozen = _load_condition(condition, condition_root)
+    installation = Path(frozen["interpreter"]).parent.parent.resolve()
     reference = CASE_ROOT / "01_filter_select" / "fixtures" / "reference"
 
-    def fake_client(command, *, cwd, **kwargs):
+    def fake_client(command, *, cwd, env, timeout, **kwargs):
+        # This callback receives the actual client cwd and environment from _run_agent.
+        probes = (
+            'python -c "import encodings, skifer; print(skifer.__file__)"',
+            "skifer guide",
+            "python -m skifer guide",
+        )
+        failures = []
+        for probe in probes:
+            result = subprocess.run(
+                ["bash", "-lc", probe], cwd=cwd, env=env, timeout=timeout,
+                capture_output=True, text=True,
+            )
+            if result.returncode:
+                failures.append(f"{probe}: exit {result.returncode}: {result.stderr.strip()}")
+            elif probe == probes[0]:
+                origin = Path(result.stdout.strip())
+                if not origin.is_absolute() or not origin.resolve().is_relative_to(installation):
+                    failures.append(f"{probe}: unexpected skifer origin: {origin}")
+        if failures:
+            raise FrozenInterpreterError("\n".join(failures))
         workspace = Path(cwd)
         has_instructions = condition == "B"
         for name in ("AGENTS.md", "CLAUDE.md", "GUIDE.md"):
@@ -2174,8 +2198,10 @@ def _initialized_selfcheck(condition: str) -> bool:
 
     with tempfile.TemporaryDirectory(prefix="skifer-authoring-selfcheck-") as directory:
         trial, = campaign(condition, "claude_code", Path(directory), cases=["1"],
-                          trials=1, execute=True, run_process=fake_client)
+                          trials=1, execute=True, run_process=fake_client, condition_root=condition_root)
         target = Path(trial["archive"])
+        if (target / "guide-invocations.log").read_text().splitlines() != ["console", "module"]:
+            raise FrozenInterpreterError("guide probes did not run through the observed interpreter")
         verdict = json.loads((target / "verdict.json").read_text())
         print(json.dumps({"condition": condition, "verdict": verdict["verdict"],
                           "reasons": verdict["reasons"]}))
@@ -2373,6 +2399,7 @@ def _parser() -> argparse.ArgumentParser:
     grade_parser.add_argument("--timeout", type=int, default=180)
     selfcheck_parser = subparsers.add_parser("selfcheck")
     selfcheck_parser.add_argument("--condition", choices=("A", "B", "B-control"), default="A")
+    selfcheck_parser.add_argument("--condition-root", type=Path, default=CONDITION_ROOT)
     selfcheck_parser.add_argument("--python")
     selfcheck_parser.add_argument("--timeout", type=int, default=180)
     return parser
@@ -2433,7 +2460,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if arguments.condition in {"B", "B-control"}:
         try:
-            return 0 if _initialized_selfcheck(arguments.condition) else 1
+            return 0 if _initialized_selfcheck(arguments.condition, arguments.condition_root) else 1
         except FrozenInterpreterError as error:
             print(error, file=sys.stderr)
             return 1

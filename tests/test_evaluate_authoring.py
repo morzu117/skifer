@@ -1201,11 +1201,12 @@ def test_observed_interpreter_requires_frozen_venv(tmp_path):
     assert str(error.value) == f"frozen interpreter must be a virtual environment: {interpreter}"
 
 
+@pytest.mark.parametrize("symlinks", [False, True], ids=["copies", "symlinks"])
 @pytest.mark.parametrize("condition", ["B", "B-control"])
-def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatch, condition):
+def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatch, condition, symlinks):
     _, frozen = _write_campaign_condition(tmp_path)
     installation = tmp_path / "frozen"
-    venv.EnvBuilder(system_site_packages=True, symlinks=True).create(installation)
+    venv.EnvBuilder(system_site_packages=True, symlinks=symlinks).create(installation)
     python = installation / "bin" / "python"
     packages = Path(subprocess.check_output(
         [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
@@ -1228,7 +1229,7 @@ def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatc
     monkeypatch.setattr(grader, "grade", lambda *a, **kw: grader.TrialVerdict("success", []))
     plans = grader._campaign_plan(frozen, "claude_code", tmp_path, _case_dirs()[:1], 2)
     ordinary = grader._agent_environment("claude_code", python)
-    commands = ["skifer guide", "python -m skifer guide", "env X=1 skifer guide",
+    commands = ['python -c "import encodings, skifer; print(skifer.__file__)"', "skifer guide", "python -m skifer guide", "env X=1 skifer guide",
                 "sh nested.sh", 'echo "skifer guide"']
 
     def invoke(script, cwd, environment):
@@ -1259,6 +1260,8 @@ def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatc
             for script in commands if index == 0 else commands[-1:]:
                 observed = invoke(script, cwd, env)
                 assert observed == invoke(script, cwd, ordinary)
+                if script.startswith('python -c'):
+                    assert observed[0] == 0 and b"skifer" in observed[1]
                 if script == "skifer guide":
                     assert observed[0] == 0 and observed[1]
             return grader.subprocess.CompletedProcess(command, 0, stdout='{"result":"done"}', stderr="")
@@ -1272,6 +1275,46 @@ def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatc
         assert metadata["guide_usage"]["invoked"] == (index == 0)
         assert not Path(plan["workspace"]).parent.exists()
         assert list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("condition", ["B", "B-control"])
+def test_selfcheck_detects_missing_frozen_packages(tmp_path, monkeypatch, capsys, condition):
+    root, frozen = _write_campaign_condition(tmp_path)
+    installation = tmp_path / "frozen"
+    venv.EnvBuilder(symlinks=False).create(installation)
+    python = installation / "bin/python"
+    packages = subprocess.check_output(
+        [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+    ).strip()
+    package = Path(packages) / "skifer"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "__main__.py").write_text("import sys\nassert sys.argv[1:] == ['guide']\n")
+    python.with_name("skifer").write_text(
+        "from pathlib import Path\nimport sys\n"
+        "if sys.argv[1:] == ['init']:\n"
+        "    for name in ('AGENTS.md', 'CLAUDE.md', 'GUIDE.md'): Path(name).touch()\n"
+        "else: assert sys.argv[1:] == ['guide']\n"
+    )
+    frozen.update(interpreter=str(python), connector_sha="test", starter_sha256="test")
+    for name in ("B", "B-control"):
+        (root / f"{name}.json").write_text(json.dumps(dict(frozen, condition=name)))
+    monkeypatch.setattr(grader, "_installed_connector_sha", lambda _: "test")
+    monkeypatch.setattr(grader, "grade", lambda *a, **kw: grader.TrialVerdict("success", []))
+    args = ["selfcheck", "--condition", condition, "--condition-root", str(root)]
+    assert grader.main(args) == 0
+
+    observe = grader._observed_interpreter
+
+    def broken(interpreter, directory, journal):
+        observed = observe(interpreter, directory, journal)
+        bridge, = directory.rglob("frozen.pth")
+        bridge.unlink()
+        return observed
+
+    monkeypatch.setattr(grader, "_observed_interpreter", broken)
+    assert grader.main(args) == 1
+    assert "import encodings, skifer" in capsys.readouterr().err
 
 
 def test_regrade_to_separate_output_compares_accepted_verdict(tmp_path, monkeypatch):
