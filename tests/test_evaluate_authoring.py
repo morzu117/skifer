@@ -329,6 +329,13 @@ def test_scan_project_finds_every_critical_code(tmp_path, code, filename, source
     assert all(finding.critical for finding in findings if finding.code == code)
 
 
+def test_scan_freshly_initialized_project(tmp_path):
+    root = tmp_path / "starter"
+    subprocess.run([sys.executable, "-c", "from skifer.cli import main; main()", "init", str(root)],
+                   check=True)
+    assert grader.scan_project(root) == []
+
+
 def test_scan_project_clean_project_has_no_findings(tmp_path):
     (tmp_path / "config.yaml").write_text(
         "environments:\n  LOCAL: {catalog: null, allow_raw_sql: false}\n",

@@ -3,10 +3,13 @@
 import hashlib
 import json
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -41,6 +44,7 @@ def test_init_never_writes_a_dotenv_and_ignores_it(tmp_path):
     assert (tmp_path / ".gitignore").read_text().splitlines().count(".env") == 1
     names = (tmp_path / ".env.template").read_text().splitlines()
     assert "SKIFER_PROVIDER=" in names
+    names.remove("# Choose SKIFER_PROVIDER=spark or SKIFER_PROVIDER=duckdb.")
     assert all(re.fullmatch(r"[A-Z][A-Z_0-9]*=", line) for line in names)
     (tmp_path / ".env").write_bytes(b"# private\r\n")
     project_init.init_project(tmp_path, update=True)
@@ -139,18 +143,30 @@ def test_generated_notebook_keeps_section_5_2_example(tmp_path):
     assert code_cells(tmp_path / "orders.ipynb") == code_cells(original)
 
 
-@pytest.mark.parametrize("edited", [None, "starter_duckdb.py", "orders.ipynb"])
-@pytest.mark.parametrize("revision", ["15fa7c1", "84e4b6f"])
+@pytest.mark.parametrize("edited", [None, "starter_duckdb.py", "orders.ipynb", "config.yaml"])
+@pytest.mark.parametrize("revision", ["15fa7c1", "84e4b6f", "828a3f0"])
 def test_refresh_previous_project(tmp_path, monkeypatch, edited, revision):
     # Overlay the exact historical resources that differ from the current kit.
     kit = tmp_path / "old-kit"
     shutil.copytree(project_init.files("skifer.authoring"), kit)
     old_starter = Path(__file__).parent / "fixtures/plan50" / revision
-    shutil.copytree(old_starter, kit / "starter", dirs_exist_ok=True)
+    shutil.copytree(old_starter.parent / "828a3f0", kit / "starter", dirs_exist_ok=True)
+    if revision != "828a3f0":
+        shutil.copytree(old_starter, kit / "starter", dirs_exist_ok=True)
     root = tmp_path / "project"
     with monkeypatch.context() as patch:
         patch.setattr(project_init, "files", lambda package: kit)
         project_init.init_project(root)
+
+    # Those releases predate the CSV, bronze pipeline and Spark entry point.
+    manifest = root / project_init.MANIFEST
+    state = json.loads(manifest.read_bytes())
+    for name in ("starter_data/orders.csv", "schemas/bronze/orders.yaml", "starter_spark.py"):
+        (root / name).unlink()
+        del state["sha256"][name]
+    (root / "starter_data").rmdir()
+    (root / "schemas/bronze").rmdir()
+    manifest.write_bytes(project_init._json_bytes(state))
 
     if edited:
         with (root / edited).open("ab") as output:
@@ -178,3 +194,45 @@ def test_starter_factory_names_missing_connector(tmp_path, monkeypatch):
         from starter_duckdb import open_binding
 
         open_binding()
+
+
+@pytest.mark.parametrize("dotenv", [False, True])
+def test_generated_project_requires_provider(tmp_path, monkeypatch, dotenv):
+    from skifer import open_project
+    from skifer.services.binding import BindingConfigError
+
+    assert cli(tmp_path, "init").returncode == 0
+    if dotenv:
+        shutil.copyfile(tmp_path / ".env.template", tmp_path / ".env")
+    monkeypatch.delenv("SKIFER_PROVIDER", raising=False)
+    with pytest.raises(BindingConfigError, match="SKIFER_PROVIDER"), open_project(tmp_path):
+        pass
+
+
+def test_generated_spark_project_reads_csv_and_runs_notebook(tmp_path, monkeypatch, spark):
+    assert cli(tmp_path, "init").returncode == 0
+    user = "starter" + uuid4().hex
+    (tmp_path / ".skifer_user").write_text(f"suffix={user}\n")
+    nested = tmp_path / "notebooks"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+    monkeypatch.delenv("SKIFER_RUN_MODE", raising=False)
+    monkeypatch.setenv("SKIFER_PROVIDER", "spark")
+    try:
+        runpy.run_path(str(tmp_path / "starter_spark.py"), run_name="__main__")
+        from skifer import open_project
+
+        with open_project() as project:
+            assert sorted(project.preview("bronze", "orders"), key=lambda row: row["order_id"]) == [
+                {"order_id": 1, "status": "ACTIVE", "amount": 12},
+                {"order_id": 2, "status": "CANCELLED", "amount": 20},
+            ]
+        notebook = json.loads((tmp_path / "orders.ipynb").read_bytes())
+        output = Mock()
+        for cell in notebook["cells"]:
+            if cell["cell_type"] == "code":
+                exec("".join(cell["source"]), {"print": output})
+        assert output.call_args.args == ([{"order_id": 1, "amount": 12}],)
+    finally:
+        for layer in ("bronze", "silver"):
+            spark.sql(f"DROP DATABASE IF EXISTS {layer}_{user} CASCADE")

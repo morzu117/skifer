@@ -184,7 +184,7 @@ def test_legacy_config_opens_spark_only_on_demand(tmp_path, monkeypatch):
     engine.get_target_schema.return_value = "silver_dev"
     create = Mock(return_value=engine)
     monkeypatch.setattr(execution, "_default_engine_factory", create)
-    with pytest.raises(api.BindingConfigError):
+    with pytest.raises(api.BindingConfigError, match="SKIFER_PROVIDER"):
         api.open_binding(tmp_path, provider="unknown", environ={})
     create.assert_not_called()
     binding = api.open_binding(tmp_path, environ={})

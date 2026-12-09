@@ -99,7 +99,8 @@ Once the split Skifer wheels and the DuckDB connector are published on PyPI,
 `pip install skifer skifer-duckdb` will be the short form.
 
 With the same environment active, switch to an empty working directory. Generate a
-project there and prepare its two-row source table, `bronze.orders`:
+project there. The DuckDB preparation reads `starter_data/orders.csv` with its Python
+relation API and creates `main.orders_input` in the local `silver.duckdb` catalog:
 
 <!-- prepare:begin -->
 ```bash
@@ -108,6 +109,13 @@ cd demo
 python starter_duckdb.py
 ```
 <!-- prepare:end -->
+
+For local Spark, install the Spark runtime and set `SKIFER_PROVIDER=spark` before
+starting a notebook kernel with an active local Delta-enabled Spark session.
+From the project root, run `%run starter_spark.py` in that kernel to publish
+the same CSV as `bronze.orders` through `schemas/bronze/orders.yaml`. Keep the
+session active for the orders notebook. The silver YAML takes its source table
+from the selected environment in `config.yaml`.
 
 Edit `schemas/silver/orders.yaml` to select the cancelled order:
 
@@ -121,7 +129,7 @@ Edit `schemas/silver/orders.yaml` to select the cancelled order:
 ```
 <!-- edit-orders:end -->
 
-Select the local binding in the same shell:
+Select the DuckDB provider in the same shell:
 
 <!-- select-provider:begin -->
 ```bash
@@ -130,7 +138,7 @@ export SKIFER_PROVIDER=duckdb
 <!-- select-provider:end -->
 
 Never commit the provider choice or a secret. Git ignores the generated project’s
-`.env`, and `.env.template` contains only variable names. See the [provider configuration](docs/getting_started.md#how-the-notebook-finds-the-project).
+`.env`, and `.env.template` lists the two choices and leaves the values empty. See the [provider configuration](docs/getting_started.md#how-the-notebook-finds-the-project).
 
 Run the following cell in the generated `orders.ipynb`, or save it as `run_orders.py`
 to use the same Python environment from the shell.

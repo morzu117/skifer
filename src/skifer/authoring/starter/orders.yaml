@@ -1,5 +1,5 @@
 tables:
-  - name: bronze.orders
+  - name: "{{ orders_source }}"
     alias: ord
     filter:
       status: {equals: ACTIVE}

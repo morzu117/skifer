@@ -17,13 +17,21 @@ Once the split Skifer wheels and the DuckDB connector are published on PyPI,
 `pip install skifer skifer-duckdb` will be the short form.
 
 With the same environment active, switch to an empty working directory. Generate a
-project there and prepare its two-row source table, `bronze.orders`:
+project there. The DuckDB preparation reads `starter_data/orders.csv` with its Python
+relation API and creates `main.orders_input` in the local `silver.duckdb` catalog:
 
 ```bash
 skifer init demo
 cd demo
 python starter_duckdb.py
 ```
+
+For local Spark, install the Spark runtime and set `SKIFER_PROVIDER=spark` before
+starting a notebook kernel with an active local Delta-enabled Spark session.
+From the project root, run `%run starter_spark.py` in that kernel to publish
+the same CSV as `bronze.orders` through `schemas/bronze/orders.yaml`. Keep the
+session active for the orders notebook. The silver YAML takes its source table
+from the selected environment in `config.yaml`.
 
 Edit `schemas/silver/orders.yaml` to select the cancelled order:
 
@@ -35,7 +43,7 @@ Edit `schemas/silver/orders.yaml` to select the cancelled order:
  select_final:
 ```
 
-Select the local binding in the same shell:
+Select the DuckDB provider in the same shell:
 
 ```bash
 export SKIFER_PROVIDER=duckdb
@@ -109,6 +117,10 @@ override either with `provider=`. A project without a provider selection or a
 names in project priority order and the connector's catalog or catalog-access check.
 The first preview or access to `project.env` detects the stage. A binding without stage
 declarations can preview its destination directly.
+
+The starter’s `starter_spark:open_binding` delegates to the historical
+`skifer.services.binding._legacy_binding`. It takes no arguments and opens the
+configuration next to its own file in the operator-controlled project.
 
 For a configured `module:callable`, a Python module file or package in the trusted
 project root takes precedence over an installed namesake, even one already imported.

@@ -149,6 +149,7 @@ def notebook_recipe():
 
 def test_guide_from_empty_directory_installed_wheel():
     """Exercise the installed console script after the candidate fingerprint check."""
+    import duckdb
     import shutil
     import sysconfig
     from importlib.resources import files
@@ -175,6 +176,11 @@ def test_guide_from_empty_directory_installed_wheel():
         for command in commands:
             result = subprocess.check_output(command, cwd=cwd, text=True, env=env)
             print(result, end="", file=sys.stderr)
+        with duckdb.connect(str(Path(cwd, ".skifer/silver.duckdb")), read_only=True) as db:
+            if db.table("main.orders_input").order("order_id").fetchall() != [
+                (1, "ACTIVE", 12), (2, "CANCELLED", 20),
+            ]:
+                raise RuntimeError("Starter source differs from the packaged orders")
         execute_cells = (
             "import json; from pathlib import Path\n"
             "for cell in json.loads(Path('orders.ipynb').read_bytes())['cells']:\n"

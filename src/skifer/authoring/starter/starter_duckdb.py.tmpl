@@ -14,7 +14,7 @@ from skifer_duckdb import DuckDBConnector
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-DUCKDB_PATH = PROJECT_ROOT / ".skifer" / "starter.duckdb"
+DUCKDB_PATH = PROJECT_ROOT / ".skifer" / "silver.duckdb"
 
 
 def open_binding():
@@ -30,10 +30,5 @@ def open_binding():
 
 if __name__ == "__main__":
     with DuckDBConnector(DUCKDB_PATH) as setup:
-        setup.execute_sql("CREATE SCHEMA IF NOT EXISTS bronze")
-        setup.execute_sql("CREATE SCHEMA IF NOT EXISTS silver")
-        setup.execute_sql(
-            "CREATE TABLE IF NOT EXISTS bronze.orders AS "
-            "SELECT * FROM (VALUES (1, 'ACTIVE', 12), (2, 'CANCELLED', 20)) "
-            "AS orders(order_id, status, amount)"
-        )
+        if not setup.table_exists("main.orders_input"):
+            setup.connection.read_csv(PROJECT_ROOT / "starter_data/orders.csv").create("orders_input")

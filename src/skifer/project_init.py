@@ -112,6 +112,9 @@ def init_project(root: Path, *, update: bool = False) -> None:
     starter = kit.joinpath("starter")
     desired = {
         "config.yaml": starter.joinpath("config.yaml").read_bytes(),
+        "starter_data/orders.csv": starter.joinpath("orders.csv").read_bytes(),
+        "schemas/bronze/orders.yaml": starter.joinpath("bronze.yaml").read_bytes(),
+        "starter_spark.py": starter.joinpath("starter_spark.py.tmpl").read_bytes(),
         "schemas/silver/orders.yaml": starter.joinpath("orders.yaml").read_bytes(),
         "orders.ipynb": starter.joinpath("orders.ipynb").read_bytes(),
         "starter_duckdb.py": starter.joinpath("starter_duckdb.py.tmpl").read_bytes(),
