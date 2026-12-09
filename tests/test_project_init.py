@@ -129,12 +129,23 @@ def test_generated_pipeline_and_editor_schema(tmp_path):
     assert result.returncode == 0 and "0 error(s)" in result.stdout
 
 
+def test_generated_notebook_keeps_section_5_2_example(tmp_path):
+    project_init.init_project(tmp_path)
+    original = Path(__file__).parent / "fixtures/plan50/15fa7c1/orders.ipynb"
+    def code_cells(path):
+        return [cell["source"] for cell in json.loads(path.read_bytes())["cells"]
+                if cell["cell_type"] == "code"]
+
+    assert code_cells(tmp_path / "orders.ipynb") == code_cells(original)
+
+
 @pytest.mark.parametrize("edited", [None, "starter_duckdb.py", "orders.ipynb"])
-def test_refresh_project_from_15fa7c1(tmp_path, monkeypatch, edited):
-    # Only these two resources differ from the 15fa7c1 starter kit.
+@pytest.mark.parametrize("revision", ["15fa7c1", "84e4b6f"])
+def test_refresh_previous_project(tmp_path, monkeypatch, edited, revision):
+    # Overlay the exact historical resources that differ from the current kit.
     kit = tmp_path / "old-kit"
     shutil.copytree(project_init.files("skifer.authoring"), kit)
-    old_starter = Path(__file__).parent / "fixtures/plan50/15fa7c1"
+    old_starter = Path(__file__).parent / "fixtures/plan50" / revision
     shutil.copytree(old_starter, kit / "starter", dirs_exist_ok=True)
     root = tmp_path / "project"
     with monkeypatch.context() as patch:

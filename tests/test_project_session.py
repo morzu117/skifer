@@ -476,3 +476,16 @@ def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, mon
         loader.assert_called_once()
         assert loader.call_args.kwargs["params"] == {"env": "test", "catalog": None, "threshold": 5}
         assert result.run_id == execute.call_args.kwargs["run_id"]
+
+
+def test_open_project_from_subdirectory_uses_nearest_config(project, monkeypatch):
+    nested = project.tmp_path / "nested"
+    cwd = nested / "notebooks"
+    cwd.mkdir(parents=True)
+    (nested / "config.yaml").write_text("providers: {inner: {factory: inner:create}}")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("SKIFER_PROVIDER", "inner")
+    with open_project():
+        project.importer.assert_called_once_with("inner")
+    with pytest.raises(api.BindingConfigError, match="Cannot read"), open_project(root=cwd):
+        pytest.fail("explicit root searched its parents")

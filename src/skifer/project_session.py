@@ -201,8 +201,11 @@ class ProjectSession:
 
 @contextmanager
 def open_project(root: str | Path | None = None, provider: str | None = None) -> Iterator[ProjectSession]:
-    """Open config.yaml in root (default: current directory) for a notebook."""
-    binding = open_binding(Path.cwd() if root is None else root, provider=provider)
+    """Open the explicit root or the nearest project containing the current directory."""
+    if root is None:
+        cwd = Path.cwd()
+        root = next((p for p in (cwd, *cwd.parents) if (p / "config.yaml").is_file()), cwd)
+    binding = open_binding(root, provider=provider)
     try:
         yield ProjectSession(binding)
     finally:

@@ -12,7 +12,7 @@ skifer lint
 ```
 
 With `skifer-duckdb` installed, run `python starter_duckdb.py` to prepare the
-sample table, then launch `orders.ipynb` from the project directory with
+sample table, then launch `orders.ipynb` with
 `SKIFER_PROVIDER=duckdb` in the environment. The preview shows order 1 with
 amount 12. The local provider needs no credentials.
 
@@ -70,7 +70,7 @@ explanation of each removed row.
 
 ### Preview a published table in a notebook
 
-From the project directory, read the orders table through the operator's binding:
+From the project directory or a subdirectory, read the orders table through the operator's binding:
 
 ```python
 from skifer import open_project
@@ -81,8 +81,10 @@ with open_project() as project:
     print(project.preview("silver", "orders", limit=20))
 ```
 
-`open_project()` looks for `config.yaml` in the current directory. From another directory,
-pass the project directory as `root=`. The binding resolves the physical table, including
+`open_project()` searches from the current directory up to the filesystem root and opens
+the nearest directory containing a `config.yaml` file. If none exists, it uses the current
+directory and reports the usual missing configuration error. An explicit `root=` opens
+that directory directly. The binding resolves the physical table, including
 any sandbox suffix. The result is a list of dictionaries. The default limit is 20 and the
 accepted range is 1 through 1,000.
 
@@ -94,6 +96,12 @@ override either with `provider=`. A project without a provider selection or a
 names in project priority order and the connector's catalog or catalog-access check.
 The first preview or access to `project.env` detects the stage. A binding without stage
 declarations can preview its destination directly.
+
+For a configured `module:callable`, a Python module file or package in the trusted
+project root takes precedence over an installed namesake, even one already imported.
+Skifer caches local factories in a Python package private to that project. Use relative
+imports for project siblings. This leaves `sys.path` unchanged. Targets without a
+project module use normal Python import resolution.
 
 The run resolves its YAML relative to the project root and takes the target table name
 from the filename unless you supply `target_table_name=`. On SQL bindings, the publication

@@ -297,3 +297,42 @@ def test_close_rejects_new_lookups_on_retained_resources(factory):
         with pytest.raises(api.BindingClosedError):
             getattr(resource, name)
     assert client.name == "borrowed"
+
+
+@pytest.mark.parametrize("module", ["local_factory", "local_factory.provider"])
+def test_project_factory_precedes_cached_namesake(tmp_path, monkeypatch, module):
+    from importlib import import_module
+
+    external = tmp_path / "installed"
+    root = tmp_path / "project"
+    cwd = root / "notebooks"
+    cwd.mkdir(parents=True)
+    external.mkdir()
+    relative_file = Path(*module.split(".")).with_suffix(".py")
+    for base in (external, root):
+        if relative_file.parent != Path("."):
+            package = base / relative_file.parent
+            package.mkdir()
+            (package / "__init__.py").touch()
+    (external / relative_file).write_text("def create(): raise AssertionError('external factory')\n")
+    file = root / relative_file
+    file.write_text(
+        "from skifer.services.binding import Binding\n"
+        "from unittest.mock import Mock\n"
+        "def create():\n"
+        "    from .marker import value\n"
+        "    connector = Mock(execute_sql_with_metadata=Mock(), fetch_rows=Mock(), resolve_fqn=Mock())\n"
+        "    return Binding(connector, value)\n"
+    )
+    file.with_name("marker.py").write_text("value = object()\n")
+    monkeypatch.chdir(cwd)
+    monkeypatch.syspath_prepend(str(external))
+    for name in {"local_factory", module}:
+        monkeypatch.setitem(sys.modules, name, None)
+        del sys.modules[name]
+    namesake = import_module(module)
+    path_before = sys.path.copy()
+    config(root, {"local": {"factory": f"{module}:create"}})
+    api.open_binding(root, provider="local", environ={}).close()
+    assert sys.modules[module] is namesake
+    assert sys.path == path_before

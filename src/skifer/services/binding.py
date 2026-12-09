@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 from importlib import import_module
+from importlib.machinery import ModuleSpec
+from importlib.util import module_from_spec
 from inspect import signature
 import os
 import keyword
 from pathlib import Path
 import re
 import subprocess
+import sys
 from threading import RLock
 from typing import Any
 
@@ -346,6 +350,23 @@ def open_binding(
     return _open_binding_file(root / "config.yaml", provider, environ, legacy=_legacy_binding)
 
 
+def _factory_module(root: Path, module: str):
+    """Import a project factory under a per-root package, or use normal Python lookup."""
+    root = root.resolve()
+    target = root.joinpath(*module.split("."))
+    if not (target.with_suffix(".py").is_file() or (target / "__init__.py").is_file()):
+        return import_module(module)
+
+    # A private package keeps relative imports and Python's module cache scoped
+    # to this project, even when another factory with the same name is loaded.
+    namespace = "_skifer_project_" + sha256(os.fsencode(root)).hexdigest()
+    if namespace not in sys.modules:
+        spec = ModuleSpec(namespace, loader=None, is_package=True)
+        spec.submodule_search_locations = [str(root)]
+        sys.modules.setdefault(namespace, module_from_spec(spec))
+    return import_module(f"{namespace}.{module}")
+
+
 def _open_binding_file(config, provider, environ, *, legacy):
     """Select from this operator-owned file. The caller supplies its legacy opener."""
     root = config.parent
@@ -384,7 +405,7 @@ def _open_binding_file(config, provider, environ, *, legacy):
     ) if declared else ()
     module, path = spec["factory"].split(":")
     try:
-        factory = import_module(module)
+        factory = _factory_module(root, module)
         for part in path.split("."):
             factory = getattr(factory, part)
     except Exception:
