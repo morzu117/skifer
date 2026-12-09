@@ -81,12 +81,17 @@ with open_project() as project:
     print(project.preview("silver", "orders", limit=20))
 ```
 
+Subject to the repository and home-directory boundaries below,
 `open_project()` searches from the current directory up to the filesystem root and opens
 the nearest directory containing a `config.yaml` file. If none exists, it uses the current
 directory and reports the usual missing configuration error. An explicit `root=` opens
 that directory directly. The binding resolves the physical table, including
 any sandbox suffix. The result is a list of dictionaries. The default limit is 20 and the
 accepted range is 1 through 1,000.
+
+Discovery checks the first directory containing a `.git` file or directory, then stops.
+It excludes the user's home directory and its ancestors. A `config.yaml` qualifies
+only if it is a YAML mapping with a top-level `environments` or `providers` key.
 
 With a [configured provider factory](services_and_api.md), set `SKIFER_PROVIDER` in the
 process environment or in an untracked `.env` at the project root. A Python caller can
@@ -102,6 +107,8 @@ project root takes precedence over an installed namesake, even one already impor
 Skifer caches local factories in a Python package private to that project. Use relative
 imports for project siblings. This leaves `sys.path` unchanged. Targets without a
 project module use normal Python import resolution.
+For example, `from . import helper` loads a sibling of the local factory. An absolute
+`import helper` follows the usual Python import resolution.
 
 The run resolves its YAML relative to the project root and takes the target table name
 from the filename unless you supply `target_table_name=`. On SQL bindings, the publication

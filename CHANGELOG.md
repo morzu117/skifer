@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 50.9 (part B) — Notebook project discovery recognizes Skifer configuration keys and respects repository and home-directory boundaries. Local factory lookup validates each module segment before constructing a path.
+
 - Plan 50.9 part B — the generated orders notebook opens its project databases from subdirectories and the DuckDB factory names the install command when the connector is missing.
 
 - Plan 50.9 (part A) — `skifer.authoring.pipeline_schema_json()` generates the pipeline schema on demand on all platforms. The installed guide links to the public documentation on GitHub.

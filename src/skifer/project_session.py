@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import yaml
+
 from skifer.core import pipeline
 from skifer.core.authoring_policy import authoring_run_boundary, resolve_allow_raw_sql
 from skifer.core.ir import parse_to_ir
@@ -204,7 +206,23 @@ def open_project(root: str | Path | None = None, provider: str | None = None) ->
     """Open the explicit root or the nearest project containing the current directory."""
     if root is None:
         cwd = Path.cwd()
-        root = next((p for p in (cwd, *cwd.parents) if (p / "config.yaml").is_file()), cwd)
+        home = Path.home().resolve()
+        for candidate in (cwd, *cwd.parents):
+            if candidate == home or candidate in home.parents:
+                break
+            config = candidate / "config.yaml"
+            if config.is_file():
+                try:
+                    raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+                except (OSError, UnicodeError, yaml.YAMLError):
+                    raw = None
+                if isinstance(raw, dict) and ("environments" in raw or "providers" in raw):
+                    root = candidate
+                    break
+            if (candidate / ".git").exists():
+                break
+        if root is None:
+            raise BindingConfigError(f"Cannot read a Skifer project config.yaml from {cwd}.")
     binding = open_binding(root, provider=provider)
     try:
         yield ProjectSession(binding)

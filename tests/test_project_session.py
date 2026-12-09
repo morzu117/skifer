@@ -5,6 +5,7 @@ import logging
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -489,3 +490,42 @@ def test_open_project_from_subdirectory_uses_nearest_config(project, monkeypatch
         project.importer.assert_called_once_with("inner")
     with pytest.raises(api.BindingConfigError, match="Cannot read"), open_project(root=cwd):
         pytest.fail("explicit root searched its parents")
+
+
+@pytest.mark.parametrize("boundary", ["home", "at_home", "above_home", "git_file", "git_dir", "foreign_config"])
+def test_discovery_refusal_imports_no_factory(project, monkeypatch, boundary):
+    home = project.tmp_path / "home"
+    repo = home / "repo"
+    cwd = repo / "notebooks"
+    cwd.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    if boundary in {"home", "at_home", "git_file", "git_dir"}:
+        config_dir = home if boundary in {"home", "at_home"} else repo
+        (config_dir / "config.yaml").write_text("providers: {chosen: {factory: chosen:create}}")
+    if boundary.startswith("git_"):
+        marker = cwd / ".git"
+        if boundary == "git_file":
+            marker.touch()
+        else:
+            marker.mkdir()
+    elif boundary == "foreign_config":
+        (cwd / "config.yaml").write_text("other_tool: true")
+    if boundary == "at_home":
+        cwd = home
+    elif boundary == "above_home":
+        cwd = project.tmp_path
+    monkeypatch.chdir(cwd)
+    with pytest.raises(api.BindingConfigError, match="Cannot read"), open_project(provider="chosen"):
+        pytest.fail("unexpected project")
+    project.importer.assert_not_called()
+    project.factory.assert_not_called()
+
+
+def test_discovery_skips_foreign_config_and_includes_repo_root(project, monkeypatch):
+    (project.tmp_path / ".git").touch()
+    cwd = project.tmp_path / "notebooks"
+    cwd.mkdir()
+    (cwd / "config.yaml").write_text("other_tool: true")
+    monkeypatch.chdir(cwd)
+    with open_project(provider="chosen"):
+        project.importer.assert_called_once_with("chosen")

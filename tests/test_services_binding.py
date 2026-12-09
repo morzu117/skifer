@@ -336,3 +336,24 @@ def test_project_factory_precedes_cached_namesake(tmp_path, monkeypatch, module)
     api.open_binding(root, provider="local", environ={}).close()
     assert sys.modules[module] is namesake
     assert sys.path == path_before
+
+
+@pytest.mark.parametrize("target", ["a..b:f", ".a:f"])
+def test_invalid_factory_module_refused_before_lookup(tmp_path, factory, monkeypatch, target):
+    importer, create, _ = factory
+    config(tmp_path, {"local": {"factory": target}})
+    with pytest.raises(api.BindingConfigError, match="factory"):
+        api.open_binding(tmp_path, provider="local", environ={})
+    joinpath = Mock(side_effect=AssertionError("unexpected path lookup"))
+    monkeypatch.setattr(Path, "joinpath", joinpath)
+    with pytest.raises(api.BindingConfigError, match="factory module"):
+        api._factory_module(tmp_path, target.split(":")[0])
+    joinpath.assert_not_called()
+    importer.assert_not_called()
+    create.assert_not_called()
+
+
+def test_local_factory_relative_import_loads_sibling(tmp_path):
+    (tmp_path / "helper.py").write_text("name = 'project helper'\n")
+    (tmp_path / "provider.py").write_text("from . import helper\n")
+    assert api._factory_module(tmp_path, "provider").helper.name == "project helper"

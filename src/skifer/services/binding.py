@@ -353,6 +353,8 @@ def open_binding(
 def _factory_module(root: Path, module: str):
     """Import a project factory under a per-root package, or use normal Python lookup."""
     root = root.resolve()
+    if not all(part.isidentifier() for part in module.split(".")):
+        raise BindingConfigError("Invalid dotted provider factory module name.")
     target = root.joinpath(*module.split("."))
     if not (target.with_suffix(".py").is_file() or (target / "__init__.py").is_file()):
         return import_module(module)
