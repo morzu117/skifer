@@ -1732,11 +1732,6 @@ def _campaign_plan(
         command, final_message = _agent_command(
             agent, frozen["agents"][agent], workspace, prompt
         )
-        if condition in {"B", "B-control"} and agent == "claude_code":
-            output_format = command.index("--output-format") + 1
-            command[output_format:output_format + 1] = ["stream-json", "--verbose"]
-        if condition in {"B", "B-control"} and agent == "codex":
-            command.insert(2, "--json")
         plan.append(
             {
                 "interpreter": frozen["interpreter"],
@@ -1889,57 +1884,52 @@ def _extract_agent_result(
     return str(message), cost
 
 
-def _guide_command(command: str) -> bool:
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        return False
-    if len(words) == 3 and Path(words[0]).name in {"sh", "bash", "zsh"} and "c" in words[1]:
-        return _guide_command(words[2])
-    for index, word in enumerate(words[:-1]):
-        if index and words[index - 1] not in {";", "&&", "||", "|"}:
-            continue
-        if Path(word).name == "skifer" and words[index + 1] == "guide":
-            return True
-    return False
+def _observed_interpreter(interpreter: Path, directory: Path, journal: Path) -> Path:
+    """Give this trial a private entry point onto the frozen installation."""
+    # The client receives the usual venv PATH and VIRTUAL_ENV. Only Python
+    # processes in this trial load the observer, including nested shell calls.
+    layout = subprocess.check_output(
+        [str(interpreter), "-I", "-c",
+         "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip()
+    packages = Path(layout)
+    private_packages = directory / packages.relative_to(interpreter.parent.parent)
+    private_packages.mkdir(parents=True)
+    shutil.copyfile(interpreter.parent.parent / "pyvenv.cfg", directory / "pyvenv.cfg")
+    bin_dir = directory / interpreter.parent.name
+    bin_dir.mkdir()
+    for executable in interpreter.parent.iterdir():
+        if executable.name != "skifer":
+            (bin_dir / executable.name).symlink_to(executable)
+    # addsitedir also processes the frozen environment's own .pth files.
+    (private_packages / "frozen.pth").write_text(
+        f"import site; site.addsitedir({str(packages)!r})\n", encoding="utf-8"
+    )
+    python = bin_dir / interpreter.name
+    cli = interpreter.with_name("skifer")
+    launcher = bin_dir / "skifer"
+    launcher.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(str(python))} {shlex.quote(str(cli))} "$@"\n',
+        encoding="utf-8",
+    )
+    launcher.chmod(0o755)
+    journal.touch(exist_ok=False)
+    (private_packages / "sitecustomize.py").write_text(
+        f"""import sys
 
-
-def _client_events(stdout: str) -> Iterable[dict[str, Any]]:
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
-
-
-def _guide_observation(agent: str, stdout: str) -> dict[str, Any]:
-    # Only structured tool calls are evidence. The final message and output
-    # of a tool can both quote a command without invoking it.
-    commands = []
-    completed = False
-    saw_trace = False
-    for event in _client_events(stdout):
-        if agent == "codex":
-            completed |= event.get("type") == "turn.completed"
-            item = event.get("item") or {}
-            if item.get("type") == "command_execution":
-                commands.append(item.get("command", ""))
-        else:
-            saw_trace |= event.get("type") in {"system", "assistant"}
-            completed |= saw_trace and event.get("type") == "result"
-            if event.get("type") == "assistant":
-                for block in event.get("message", {}).get("content", []):
-                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
-                        commands.append(block.get("input", {}).get("command", ""))
-    if any(_guide_command(command) for command in commands):
-        return {"invoked": True, "source": "client command trace"}
-    if completed:
-        return {"invoked": False, "source": "client command trace"}
-    return {"invoked": None, "source": "command trace unavailable or incomplete"}
+if sys.argv[1:2] == ["guide"]:
+    entry = None
+    if sys.argv[0] == {str(cli)!r}:
+        entry = "console"
+    elif sys.argv[0] == "-m" and sys.orig_argv[-len(sys.argv)-1:][:2] == ["-m", "skifer"]:
+        entry = "module"
+    if entry:
+        with open({str(journal)!r}, "a", encoding="utf-8") as journal:
+            journal.write(entry + "\\n")
+""", encoding="utf-8",
+    )
+    return python
 
 
 def _run_agent(
@@ -1984,19 +1974,7 @@ def _run_agent(
         Path(plan["final_message_path"]) if plan["final_message_path"] else None
     )
     final_message, cost = _extract_agent_result(plan["agent"], stdout, final_path)
-    observation = {}
-    if plan.get("condition") in {"B", "B-control"}:
-        trace = completed.stdout if not timed_out and startup_error is None else stdout
-        if plan["agent"] == "claude_code":
-            final_message, cost = "", None
-            for event in _client_events(trace):
-                if event.get("type") == "result":
-                    final_message = str(event.get("result") or "")
-                    cost = event.get("total_cost_usd")
-        if plan["condition"] == "B-control":
-            observation["guide_usage"] = _guide_observation(plan["agent"], trace)
     return {
-        **observation,
         "stdout": stdout,
         "stderr": stderr,
         "final_message": _bounded_capture(final_message),
@@ -2030,16 +2008,34 @@ def _execute_trial(
     *,
     run_process: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
+    new_parents = []
+    if plan.get("condition") in {"B", "B-control"}:
+        for parent in Path(plan["workspace"]).parents:
+            if parent.exists():
+                break
+            new_parents.append(parent)
     workspace = _stage_trial_workspace(plan)
     archive = Path(plan["archive"])
     interpreter = Path(frozen["interpreter"])
+    observation = None
+    journal = None
     try:
+        if plan.get("condition") in {"B", "B-control"}:
+            observation = tempfile.TemporaryDirectory(dir=workspace.parent)
+            temporary = Path(observation.name)
+            journal = temporary / "guide-invocations.log"
+            interpreter = _observed_interpreter(interpreter, temporary / "venv", journal)
         result = _run_agent(
             plan,
             environment=_agent_environment(plan["agent"], interpreter),
             timeout=int(frozen["timeout_seconds"]),
             run_process=run_process,
         )
+        if journal is not None:
+            # Grade with the original frozen interpreter, outside the observed session.
+            interpreter = Path(frozen["interpreter"])
+            guide_log = journal.read_bytes()
+            result["guide_usage"] = {"invoked": bool(guide_log), "source": journal.name}
         if result["startup_error"]:
             reason = f"agent client could not be started: {result['startup_error']}"
             verdict = TrialVerdict("failure", [reason]).to_dict()
@@ -2052,6 +2048,8 @@ def _execute_trial(
                 timeout=int(frozen["timeout_seconds"]),
             ).to_dict()
         archive.mkdir(parents=True, exist_ok=False)
+        if journal is not None:
+            (archive / journal.name).write_bytes(guide_log)
         (archive / "verdict.json").write_text(
             json.dumps(verdict, indent=2, sort_keys=True, default=str) + "\n",
             encoding="utf-8",
@@ -2080,7 +2078,16 @@ def _execute_trial(
         _archive_workspace(workspace, archive / "workspace.tar.gz")
         return verdict
     finally:
+        if observation is not None:
+            observation.cleanup()
         shutil.rmtree(workspace, ignore_errors=True)
+        for parent in new_parents:
+            try:
+                parent.rmdir()
+            except OSError:
+                # A concurrent trial can still own a sibling workspace.
+                break
+
 
 
 def campaign(

@@ -244,12 +244,17 @@ commune, B et son témoin se suivent. La graine détermine lequel passe en premi
 alterne entre paires. Le deuxième agent commence dans l'ordre inverse. Chaque essai conserve sa
 propre session et sa propre archive.
 
-Dans chaque archive témoin, `metadata.json` contient `guide_usage`. Les deux clients émettent une trace structurée
-dans les conditions B et B-control. Le lanceur relève les commandes Bash de Claude Code et les
-événements de commande de Codex. `true` indique une invocation observée, `false` une trace de
-tour terminée sans invocation explicite reconnue. Un appel indirect dans un script peut lui
-échapper. Si la trace manque ou reste incomplète sans invocation observée, `invoked` vaut
-`null` et `source` indique la limite. Le texte final de l'agent ne sert pas de preuve.
+Les trois conditions utilisent la commande du client et la lecture du message final de A.
+En B et B-control, `guide-invocations.log` contient une ligne par invocation dans le venv
+de l’essai. `console` désigne le point d’entrée installé et `module` une tentative via
+`python -m skifer guide`. Le wheel figé ne fournit pas de `skifer.__main__` et cette dernière
+commande conserve donc son erreur. Dans `metadata.json`, `guide_usage.invoked` indique si
+le journal contient au moins une ligne. Les processus qui utilisent un autre interpréteur
+ou une autre installation échappent à cet observateur.
+
+Chaque essai dispose de son projet, de son journal et de son archive. Comme en A, le client
+hérite du `HOME` du lanceur. Un client qui écrit dans ce répertoire peut donc y laisser
+un état visible lors d’un essai ultérieur.
 
 ### Préparer et figer les deux conditions
 

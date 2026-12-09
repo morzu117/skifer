@@ -1172,17 +1172,74 @@ def test_control_pair_uses_same_freeze_and_counterbalances(tmp_path):
         grader.freeze_condition("B-control", environment, **(options | {"timeout": 1}), force=True)
 
 
-@pytest.mark.parametrize(("agent", "command", "observed"), [
-    ("codex", "/bin/zsh -lc 'cd work && skifer guide'", True),
-    ("codex", "echo 'skifer guide'", False),
-    ("claude_code", "skifer guide", None),
-])
-def test_control_guide_trace_uses_client_commands(agent, command, observed):
-    trace = "\n".join(map(json.dumps, [
-        {"type": "item.completed", "item": {"type": "command_execution", "command": command}},
-        {"type": "turn.completed"},
-    ]))
-    assert grader._guide_observation(agent, trace)["invoked"] is observed
+@pytest.mark.parametrize("agent", grader.CAMPAIGN_AGENTS)
+def test_all_conditions_send_identical_agent_arguments(tmp_path, agent):
+    _, frozen = _write_campaign_condition(tmp_path)
+    commands = []
+    for condition in ("A", "B", "B-control"):
+        plan, = grader._campaign_plan(
+            frozen | {"condition": condition}, agent, tmp_path, _case_dirs()[:1], 1
+        )
+        commands.append([
+            arg.replace(plan["workspace"], "<trial>").encode() for arg in plan["command"]
+        ])
+    assert commands[0] == commands[1] == commands[2]
+
+
+@pytest.mark.parametrize("condition", ["B", "B-control"])
+def test_source_guide_observation_and_successive_workspaces(tmp_path, monkeypatch, condition):
+    _, frozen = _write_campaign_condition(tmp_path)
+    frozen["condition"] = condition
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(grader, "grade", lambda *a, **kw: grader.TrialVerdict("success", []))
+    plans = grader._campaign_plan(frozen, "claude_code", tmp_path, _case_dirs()[:1], 2)
+    ordinary = grader._agent_environment("claude_code", Path(sys.executable))
+    commands = ["skifer guide", "python -m skifer guide", "env X=1 skifer guide",
+                "sh nested.sh", 'echo "skifer guide"']
+
+    def invoke(script, cwd, environment):
+        process = grader.subprocess.run(
+            ["sh", "-c", script], cwd=cwd, env=environment, capture_output=True
+        )
+        # CPython prefixes module-startup errors with its interpreter path.
+        stderr = process.stderr.replace(environment["VIRTUAL_ENV"].encode(), b"<venv>")
+        return process.returncode, process.stdout, stderr
+
+    for index, plan in enumerate(plans):
+        def fake_client(command, *, cwd, env, **kwargs):
+            workspace = Path(cwd)
+            python = Path(env["VIRTUAL_ENV"]) / "bin/python"
+            assert python.is_relative_to(workspace.parent)
+            assert env == grader._agent_environment("claude_code", python)
+            assert kwargs["timeout"] == frozen["timeout_seconds"]
+            for name in (".skifer/marker", ".cache", "trial.duckdb"):
+                assert not (workspace / name).exists()
+            (workspace / ".skifer/marker").touch()
+            (workspace / ".cache").mkdir()
+            grader.subprocess.run(
+                [str(python), "-c", "import duckdb; "
+                 "duckdb.connect('trial.duckdb').execute('create table marker as select 1 as id')"],
+                cwd=cwd, env=env, check=True,
+            )
+            (workspace / "nested.sh").write_text("set -e\ncd data\nskifer guide\n")
+            for script in commands if index == 0 else commands[-1:]:
+                observed = invoke(script, cwd, env)
+                assert observed == invoke(script, cwd, ordinary)
+                if script == "skifer guide":
+                    assert observed[0] == 0 and observed[1]
+            return grader.subprocess.CompletedProcess(command, 0, stdout='{"result":"done"}', stderr="")
+
+        grader._execute_trial(plan, frozen, run_process=fake_client)
+        archive = Path(plan["archive"])
+        assert (archive / "guide-invocations.log").read_text().splitlines() == (
+            ["console", "module", "console", "console"] if index == 0 else []
+        )
+        metadata = json.loads((archive / "metadata.json").read_text())
+        assert metadata["guide_usage"]["invoked"] == (index == 0)
+        assert not Path(plan["workspace"]).parent.exists()
+        assert list(home.iterdir()) == []
 
 
 def test_regrade_to_separate_output_compares_accepted_verdict(tmp_path, monkeypatch):
@@ -1217,21 +1274,22 @@ def test_initialized_workspace_is_fresh_and_guide_visibility_is_controlled(tmp_p
         grader._stage_trial_workspace(plan)
 
 
-def test_claude_control_trace_preserves_final_cost_after_long_tool_output(tmp_path):
-    events = [
-        {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command": "skifer guide"}}]}},
-        {"type": "user", "message": {"content": "x" * grader._CAMPAIGN_CAPTURE}},
-        {"type": "result", "result": "done", "total_cost_usd": 0.25},
-    ]
-    completed = grader.subprocess.CompletedProcess([], 0, stdout="\n".join(map(json.dumps, events)), stderr="")
+@pytest.mark.parametrize("condition", ["A", "B", "B-control"])
+@pytest.mark.parametrize("agent", grader.CAMPAIGN_AGENTS)
+def test_final_message_and_cost_use_condition_a_format(tmp_path, agent, condition):
+    final = tmp_path / "final.md"
+    final.write_text("Codex answer")
     result = grader._run_agent(
-        {"agent": "claude_code", "condition": "B-control", "workspace": str(tmp_path),
-         "command": ["fake"], "final_message_path": None},
-        environment={}, timeout=10, run_process=lambda *args, **kwargs: completed,
+        {"agent": agent, "condition": condition, "workspace": str(tmp_path),
+         "command": ["fake"], "final_message_path": str(final) if agent == "codex" else None},
+        environment={}, timeout=10,
+        run_process=lambda *a, **kw: grader.subprocess.CompletedProcess(
+            [], 0, stdout='{"result":"Claude answer","total_cost_usd":0.25}', stderr=""
+        ),
     )
-    assert result["guide_usage"]["invoked"] is True
-    assert (result["final_message"], result["cost_usd"]) == ("done", 0.25)
+    assert (result["final_message"], result["cost_usd"]) == (
+        ("Codex answer", None) if agent == "codex" else ("Claude answer", 0.25)
+    )
 
 
 def test_grader_rejects_database_left_by_refused_publication(tmp_path, inspected_empty_table):
