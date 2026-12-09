@@ -17,7 +17,6 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -26,6 +25,7 @@ from uuid import UUID
 import pytest
 
 from scripts.installed_duckdb import CONNECTOR_SHA, CONNECTOR_URL
+from scripts.readme_quickstart import quickstart_script, readme_blocks as _readme_blocks
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -72,29 +72,6 @@ def _failure(script: Path, completed: subprocess.CompletedProcess) -> str:
     )
 
 
-README = REPO_ROOT / "README.md"
-BLOCK = re.compile(
-    r"^<!-- ([\w-]+):begin -->\n```(\w+)\n([\s\S]*?)^```\n<!-- \1:end -->$", re.M
-)
-
-
-def _readme_blocks():
-    text = README.read_text(encoding="utf-8")
-    quickstart = text.split("## Quick start with the authoring kit\n", 1)[1].split(
-        "\n## ", 1
-    )[0]
-    matches = list(BLOCK.finditer(quickstart))
-    assert [(m[1], m[2]) for m in matches] == [
-        ("install", "bash"), ("prepare", "bash"), ("edit-orders", "diff"),
-        ("select-provider", "bash"), ("publish", "python"), ("run-script", "bash"), ("preview", "text"),
-        ("rule-example", "python"),
-    ]
-    assert "```" not in BLOCK.sub("", quickstart), "Unmarked quick-start block"
-    assert quickstart.count("```") == 2 * len(matches)
-    assert text.count(":begin -->") == text.count(":end -->") == len(matches)
-    return {m[1]: m[3] for m in matches}
-
-
 def _dev_env():
     # The editable development distribution contains the split core. Use the
     # already provisioned connector and dependencies, without consulting an index.
@@ -113,27 +90,18 @@ def _dev_env():
 @lru_cache(maxsize=1)
 def _run_readme_quickstart():
     parts = _readme_blocks()
-    script = (
-        parts["install"] + 'cd "$1"\n' + parts["prepare"]
-        + "patch schemas/silver/orders.yaml <<'PATCH'\n" + parts["edit-orders"] + "PATCH\n"
-        + parts["select-provider"]
-        + "cat > run_orders.py <<'PYTHON'\n" + parts["publish"] + "PYTHON\n"
-        + parts["run-script"]
-    )
     with tempfile.TemporaryDirectory(prefix="skifer-readme-") as work:
-        venv = Path(work) / ".venv"
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-        env = {
-            **os.environ,
-            "VIRTUAL_ENV": str(venv),
-            "PATH": str(venv / "bin") + os.pathsep + os.environ["PATH"],
-        }
-        env.pop("PYTHONPATH", None)
-        assert f"{CONNECTOR_URL}{CONNECTOR_SHA}" in parts["install"]
         return subprocess.run(
-            ["bash", "-ec", script, "readme", work], cwd=REPO_ROOT, env=env,
+            ["bash", "-ec", quickstart_script(parts)], cwd=work, env=_dev_env(),
             capture_output=True, text=True, timeout=300,
         )
+
+
+def test_readme_install_commands():
+    assert _readme_blocks()["install"] == (
+        'python -m pip install -e ".[dev,dialects]"\n'
+        f'python -m pip install --no-deps "skifer-duckdb @ {CONNECTOR_URL}{CONNECTOR_SHA}"\n'
+    )
 
 
 def test_readme_uses_installed_example(tmp_path):

@@ -31,6 +31,7 @@ import csv
 import fnmatch
 import io
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -551,6 +552,25 @@ def check_databricks_installs(built, work):
 
 # ---------------------------------------------------------------------------
 
+def check_readme_quickstart(work: pathlib.Path) -> None:
+    """Run the clone installation and publication exactly as documented in the README."""
+    from readme_quickstart import quickstart_script, readme_blocks
+
+    parts = readme_blocks()
+    python = _make_venv(work / "venv")
+    env = dict(os.environ, VIRTUAL_ENV=str(python.parent.parent),
+               PATH=str(python.parent) + os.pathsep + os.environ["PATH"])
+    env.pop("PYTHONPATH", None)
+    subprocess.run(["bash", "-ec", parts["install"]], cwd=ROOT, env=env, check=True)
+    project = work / "project"
+    project.mkdir()
+    output = subprocess.check_output(
+        ["bash", "-ec", quickstart_script(parts)], cwd=project, env=env, text=True,
+    )
+    if output.splitlines()[-1:] != [parts["preview"].strip()]:
+        raise RuntimeError(f"Unexpected README publication output: {output}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keep", type=pathlib.Path, default=None,
@@ -571,6 +591,9 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="skifer-wheels-") as tmp:
         work = args.keep or pathlib.Path(tmp)
         work.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="skifer-readme-") as readme_dir:
+            check_readme_quickstart(pathlib.Path(readme_dir))
+        report["README clone install and published preview"] = []
         built = build_wheels(work / "dist")
         report["records"] = check_records(built)
         report["runtime dependency metadata"] = check_runtime_metadata(built)
