@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 50.9 (part B, re-dev 5) — The generated Spark factory uses the public `skifer.services.binding.open_spark_binding(config_path)` API. Run `skifer init --update` to refresh an unmodified starter.
 - Plan 50.9 (part B, re-dev 4) — Generated projects declare Spark and DuckDB. The orders notebook reads a source prepared from the packaged CSV through a bronze YAML pipeline on Spark or the Python relation API on DuckDB.
 - Plan 50.10 — The public quick start uses the installed authoring kit to prepare, edit and publish orders locally on DuckDB. Example 28 runs the generated pipeline on the same input with local Spark and DuckDB.
 - Plan 50.9 (part B, re-dev 2) — `open_project()` opens the nearest ancestor project (including the current directory). Explicit roots retain their meaning. Provider factories in the trusted project take precedence over installed modules without changing `sys.path`. The generated orders notebook again uses the §5.2 example directly.

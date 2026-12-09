@@ -297,6 +297,14 @@ def _legacy_binding(config: Path) -> Binding:
     return binding
 
 
+def open_spark_binding(config_path: str | Path) -> Binding:
+    """Open the historical Spark runtime using the supplied project config.yaml.
+
+    Call close() on the returned binding to release its owned resources.
+    """
+    return _legacy_binding(Path(config_path).absolute())
+
+
 def _project_dotenv(root: Path) -> Path:
     path = root / ".env"
     if path.is_symlink():

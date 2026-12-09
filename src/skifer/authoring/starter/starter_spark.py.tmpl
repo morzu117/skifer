@@ -2,14 +2,14 @@
 
 from pathlib import Path
 
-from skifer.services.binding import _legacy_binding
+from skifer.services.binding import open_spark_binding
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 
 
 def open_binding():
-    return _legacy_binding(PROJECT_ROOT / "config.yaml")
+    return open_spark_binding(PROJECT_ROOT / "config.yaml")
 
 
 if __name__ == "__main__":

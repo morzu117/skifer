@@ -194,6 +194,21 @@ def test_legacy_config_opens_spark_only_on_demand(tmp_path, monkeypatch):
     engine.spark.stop.assert_called_once_with()
 
 
+def test_public_spark_factory_opens_legacy_runtime(tmp_path, spark):
+    from skifer import SkiferEngine, project_init
+
+    project_init.init_project(tmp_path)
+    config_path = tmp_path / "config.yaml"
+    for factory in (api._legacy_binding, api.open_spark_binding):
+        binding = factory(config_path)
+        try:
+            assert isinstance(binding.runtime._resource, SkiferEngine)
+            assert binding.runtime.config == yaml.safe_load(config_path.read_bytes())
+            assert binding.project_root == tmp_path
+        finally:
+            binding.close()
+
+
 def test_offline_startup_borrowed_duckdb(tmp_path):
     config(tmp_path, {"local": {"factory": "__main__:create"}})
     script = """

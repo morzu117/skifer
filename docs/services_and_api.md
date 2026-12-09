@@ -117,6 +117,12 @@ historique avec le chemin du fichier de démarrage. La liaison partage son regis
 SQLite avec le moteur, applique son suffixe de sandbox aux destinations et ferme
 les stores créés à l’ouverture. Seule une session Spark en mode local est arrêtée.
 
+Dans le projet généré, la fabrique du fournisseur Spark appelle
+`skifer.services.binding.open_spark_binding(config_path)` avec le chemin de son
+`config.yaml`. Cette fonction publique ouvre directement la liaison Spark
+historique, y compris lorsque le projet déclare plusieurs fournisseurs.
+Un appelant qui ouvre lui-même cette liaison doit la fermer avec `close()`.
+
 ## HTTP routes and scopes
 
 Routes are thin adapters over the same container. Each business route declares

@@ -1,5 +1,6 @@
 """Public starter project behavior, including byte-preserving conflict preflight."""
 
+import ast
 import hashlib
 import json
 import re
@@ -133,6 +134,21 @@ def test_generated_pipeline_and_editor_schema(tmp_path):
     assert result.returncode == 0 and "0 error(s)" in result.stdout
 
 
+def test_generated_python_imports_only_public_skifer_names(tmp_path):
+    assert cli(tmp_path, "init").returncode == 0
+    for path in tmp_path.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [f"{node.module}.{alias.name}" for alias in node.names]
+            else:
+                continue
+            for name in names:
+                if name.startswith("skifer."):
+                    assert not any(part.startswith("_") for part in name.split(".")), (path, name)
+
+
 def test_generated_notebook_keeps_section_5_2_example(tmp_path):
     project_init.init_project(tmp_path)
     original = Path(__file__).parent / "fixtures/plan50/15fa7c1/orders.ipynb"
@@ -168,6 +184,23 @@ def test_refresh_previous_project(tmp_path, monkeypatch, edited, revision):
     (root / "schemas/bronze").rmdir()
     manifest.write_bytes(project_init._json_bytes(state))
 
+    assert_refresh_result(root, tmp_path, edited)
+
+
+@pytest.mark.parametrize("edited", [None, "starter_spark.py"])
+def test_refresh_7348958_project(tmp_path, monkeypatch, edited):
+    kit = tmp_path / "old-kit"
+    shutil.copytree(project_init.files("skifer.authoring"), kit)
+    fixture = Path(__file__).parent / "fixtures/plan50/7348958"
+    shutil.copytree(fixture, kit / "starter", dirs_exist_ok=True)
+    root = tmp_path / "project"
+    with monkeypatch.context() as patch:
+        patch.setattr(project_init, "files", lambda package: kit)
+        project_init.init_project(root)
+    assert_refresh_result(root, tmp_path, edited)
+
+
+def assert_refresh_result(root, tmp_path, edited):
     if edited:
         with (root / edited).open("ab") as output:
             output.write(b"\n")
