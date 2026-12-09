@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 50.9 part B (D6) — `skifer init [DIR]` creates an offline starter project. `--update` preserves project instructions and editor associations and reports managed-file conflicts before writing.
+
 - Plan 50.9 (part A) — `skifer guide` prints the installed version and offline authoring guide. The wheel also ships the pipeline JSON Schema and shared agent instructions.
 
 - Plan 50.8 (part B, D1) — Publish and preview from the same notebook on local Spark and DuckDB. Project runs return their run ID and physical destination. Spark projects can declare their rule modules in configuration.

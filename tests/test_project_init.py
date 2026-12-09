@@ -1,0 +1,128 @@
+"""Public starter project behavior, including byte-preserving conflict preflight."""
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from skifer import project_init
+from skifer.authoring import pipeline_schema_json
+
+
+def cli(cwd, *args):
+    return subprocess.run(
+        [sys.executable, "-c", "from skifer.cli import main; main()", *args], cwd=cwd,
+        capture_output=True, text=True,
+    )
+
+
+def snapshot(root):
+    return {path.relative_to(root): path.read_bytes() if path.is_file() else None
+            for path in root.rglob("*")}
+
+
+def test_init_is_idempotent(tmp_path):
+    root = tmp_path / "new" / "project"
+    assert cli(tmp_path, "init", str(root)).returncode == 0
+    before = snapshot(root)
+    assert cli(root, "init").returncode == 0
+    assert cli(root, "init", "--update").returncode == 0
+    assert snapshot(root) == before
+
+
+def test_init_never_writes_a_dotenv_and_ignores_it(tmp_path):
+    project_init.init_project(tmp_path)
+    assert not (tmp_path / ".env").exists()
+    assert (tmp_path / ".gitignore").read_text().splitlines().count(".env") == 1
+    names = (tmp_path / ".env.template").read_text().splitlines()
+    assert "SKIFER_PROVIDER=" in names
+    assert all(re.fullmatch(r"[A-Z][A-Z_0-9]*=", line) for line in names)
+    (tmp_path / ".env").write_bytes(b"# private\r\n")
+    project_init.init_project(tmp_path, update=True)
+    assert (tmp_path / ".env").read_bytes() == b"# private\r\n"
+
+
+def test_update_preserves_human_text(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes/plan.md").write_bytes(b"first draft")
+    (tmp_path / ".gitignore").write_bytes(b"*.tmp\r\n.env\r\n")
+    settings = tmp_path / ".vscode/settings.json"
+    settings.parent.mkdir()
+    settings.write_text('{"editor.tabSize": 4, "yaml.schemas": {"custom": ["other/*.yaml"]}}')
+    path = tmp_path / "AGENTS.md"
+    path.write_bytes(b"human preface\r\n")
+    before = snapshot(tmp_path)
+    refusal = cli(tmp_path, "init")
+    assert refusal.returncode == 3 and str(tmp_path) in refusal.stderr
+    assert snapshot(tmp_path) == before
+    project_init.init_project(tmp_path, update=True)
+    block = (tmp_path / "CLAUDE.md").read_bytes()
+    assert path.read_bytes() == b"human preface\r\n" + block
+    for name in ("CLAUDE.md", "AGENTS.md"):
+        with (tmp_path / name).open("ab") as output:
+            output.write(b"human suffix\r\n")
+    editor = json.loads(settings.read_bytes())
+    assert editor["editor.tabSize"] == 4
+    assert editor["yaml.schemas"]["custom"] == ["other/*.yaml"]
+    editor["yaml.schemas"]["another"] = "elsewhere/**/*.yaml"
+    settings.write_text(json.dumps(editor))
+
+    original = snapshot(tmp_path)
+    monkeypatch.setattr(project_init, "pipeline_schema_json", lambda: '{"new": true}\n')
+    project_init.init_project(tmp_path, update=True)
+    refreshed = snapshot(tmp_path)
+    changed = {p for p in refreshed if original[p] != refreshed[p]}
+    assert changed == {Path(project_init.MANIFEST), Path(project_init.SCHEMA)}
+    assert (tmp_path / project_init.SCHEMA).read_text() == '{"new": true}\n'
+    assert (tmp_path / ".gitignore").read_bytes() == b"*.tmp\r\n.env\r\n"
+
+
+@pytest.mark.parametrize("name", ["config.yaml", "GUIDE.md", "AGENTS.md", ".vscode/settings.json"])
+def test_conflict_writes_nothing(tmp_path, name):
+    project_init.init_project(tmp_path)
+    path = tmp_path / name
+    old = path.read_bytes()
+    if name == "AGENTS.md":
+        path.write_bytes(old.replace(b"Start with", b"Begin with"))
+    elif name.endswith(".json"):
+        path.write_bytes(old.replace(b"schemas/**/*.yaml", b"**/*.yaml"))
+    else:
+        path.write_bytes(old + b"\n# human edit\n")
+    before = snapshot(tmp_path)
+    result = cli(tmp_path, "init", "--update")
+    assert result.returncode == 3 and name in result.stderr
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("markers", [[], ["begin"], ["end"], ["end", "begin"],
+                                      ["begin", "begin", "end"], ["begin", "end", "end"]])
+def test_inconsistent_markers_name_conflict(tmp_path, markers):
+    project_init.init_project(tmp_path)
+    (tmp_path / "CLAUDE.md").write_text("\n".join(f"<!-- skifer:{m} -->" for m in markers))
+    # A previous wheel installed a different guide. Its eligible upgrade
+    # must stay pending when the later instruction block fails preflight.
+    guide = tmp_path / "GUIDE.md"
+    guide.write_bytes(b"previous guide")
+    manifest = tmp_path / project_init.MANIFEST
+    state = json.loads(manifest.read_bytes())
+    state["sha256"]["GUIDE.md"] = hashlib.sha256(guide.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(state))
+    before = snapshot(tmp_path)
+    result = cli(tmp_path, "init", "--update")
+    assert result.returncode == 3 and "CLAUDE.md" in result.stderr
+    assert snapshot(tmp_path) == before
+
+
+def test_generated_pipeline_and_editor_schema(tmp_path):
+    project_init.init_project(tmp_path)
+    settings = json.loads((tmp_path / ".vscode/settings.json").read_bytes())
+    assert settings == {"yaml.schemas": {"./.skifer/pipeline.schema.json": "schemas/**/*.yaml"}}
+    assert (tmp_path / ".skifer/pipeline.schema.json").read_text() == pipeline_schema_json()
+    result = cli(tmp_path, "validate", "schemas/silver/orders.yaml")
+    assert result.returncode == 0 and "1 passed" in result.stdout
+    result = cli(tmp_path, "lint")
+    assert result.returncode == 0 and "0 error(s)" in result.stdout

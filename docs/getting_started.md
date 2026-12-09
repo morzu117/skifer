@@ -1,5 +1,27 @@
 # Getting Started
 
+## Start a project with `skifer init`
+
+With the `skifer` wheel installed, create and check a project offline:
+
+```bash
+skifer init my-project
+cd my-project
+skifer validate schemas/silver/orders.yaml
+skifer lint
+```
+
+With `skifer-duckdb` installed, run `python starter_duckdb.py` to prepare the
+sample table, then launch `orders.ipynb` from the project directory with
+`SKIFER_PROVIDER=duckdb` in the environment. The preview shows order 1 with
+amount 12. The local provider needs no credentials.
+
+Repeat `skifer init` in the project directory to keep the current kit. Run
+`skifer init --update` to refresh it from the installed wheel. The hashes in
+`.skifer/init.json` identify managed files and instruction blocks. Keep your
+own instructions outside the markers. Exit code 0 means success, 3 names a
+conflict before writing, and 1 reports an I/O failure.
+
 This path starts with one local YAML pipeline and ends at governed agent actions. Every example is
 executed by `tests/test_examples.py`, uses local files only, and needs no API key, network access,
 Databricks account, or cluster.

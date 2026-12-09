@@ -140,6 +140,10 @@ def main() -> None:
 
     subparsers.add_parser("guide", help="Print the installed authoring guide.")
 
+    init_parser = subparsers.add_parser("init", help="Create a local Skifer starter project.")
+    init_parser.add_argument("directory", nargs="?", default=".", metavar="DIR")
+    init_parser.add_argument("--update", action="store_true", help="Refresh managed resources.")
+
     lint_parser = subparsers.add_parser(
         "lint",
         help="Inventory author SQL and portability issues across a project (no Spark).",
@@ -773,6 +777,18 @@ def main() -> None:
         sys.exit(run_capabilities(args))
     elif args.command == "guide":
         sys.exit(run_guide())
+    elif args.command == "init":
+        from skifer.project_init import InitConflict, init_project
+
+        try:
+            init_project(Path(args.directory), update=args.update)
+        except InitConflict as exc:
+            print(f"skifer init: conflict: {exc}", file=sys.stderr)
+            sys.exit(3)
+        except OSError as exc:
+            print(f"skifer init: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Skifer project ready in {args.directory}")
     elif args.command == "lint":
         _run_lint(args)
     elif args.command == "audit":

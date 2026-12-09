@@ -186,3 +186,4 @@ exclude = [
 "../../src/skifer/core/config.py" = "skifer/core/config.py"
 "../../src/skifer/core/catalog_inspector.py" = "skifer/core/catalog_inspector.py"
 "../../src/skifer/core/environment.py" = "skifer/core/environment.py"
+"../../src/skifer/project_init.py" = "skifer/project_init.py"

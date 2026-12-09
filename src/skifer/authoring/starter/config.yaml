@@ -1,0 +1,10 @@
+default_env: LOCAL
+priority_check: [LOCAL]
+environments:
+  LOCAL:
+    catalog: null
+    is_production: false
+providers:
+  duckdb:
+    factory: starter_duckdb:open_binding
+    environments: [LOCAL]

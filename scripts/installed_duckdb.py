@@ -168,6 +168,23 @@ def test_guide_from_empty_directory_installed_wheel():
             [script, "guide"], cwd=cwd, text=True,
             env={**os.environ, "PYTHONPATH": guard, "PYTHONNOUSERSITE": "1"},
         )
+        # Keep the same network/Spark guard for the entire installed starter.
+        env = {**os.environ, "PYTHONPATH": guard, "PYTHONNOUSERSITE": "1",
+               "SKIFER_PROVIDER": "duckdb"}
+        commands = ([script, "init"], [script, "lint"], [sys.executable, "starter_duckdb.py"])
+        for command in commands:
+            result = subprocess.check_output(command, cwd=cwd, text=True, env=env)
+            print(result, end="", file=sys.stderr)
+        execute_cells = (
+            "import json; from pathlib import Path\n"
+            "for cell in json.loads(Path('orders.ipynb').read_bytes())['cells']:\n"
+            "    if cell['cell_type'] == 'code': exec(''.join(cell['source']))"
+        )
+        preview = subprocess.check_output([sys.executable, "-c", execute_cells],
+                                          cwd=cwd, text=True, env=env)
+        if preview.splitlines()[1:] != ["[{'order_id': 1, 'amount': 12}]"]:
+            raise RuntimeError(f"Incorrect starter notebook preview: {preview}")
+        print(preview, end="", file=sys.stderr)
     guide = files("skifer.authoring").joinpath("GUIDE.md").read_text(encoding="utf-8")
     if output != f"skifer {metadata.version('skifer')}\n{guide}":
         raise RuntimeError("skifer guide differs from the installed candidate version or guide")
