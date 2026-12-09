@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 50.9 — Run the CLI with `python -m skifer` when the `skifer` console script is outside your `PATH`.
+
 - Plan 50.11 part A (D7) — The authoring harness freezes the Plan 50 wheels and pinned DuckDB connector, initializes fresh B projects, and pairs tasks 1 and 3 with instruction-free controls. Both conditions use A’s client invocation and record guide invocations in a per-trial journal at the evaluated Python entry points.
 
 - Plan 50.9 part B (D6) — `skifer init [DIR]` creates an offline starter project. `--update` preserves project instructions and editor associations and reports managed-file conflicts before writing.

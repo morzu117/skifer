@@ -178,6 +178,7 @@ exclude = [
 "../../src/skifer/services" = "skifer/services"
 "../../src/skifer/sinks" = "skifer/sinks"
 "../../src/skifer/authoring" = "skifer/authoring"
+"../../src/skifer/__main__.py" = "skifer/__main__.py"
 "../../src/skifer/cli.py" = "skifer/cli.py"
 "../../src/skifer/project_lint.py" = "skifer/project_lint.py"
 "../../src/skifer/registry.py" = "skifer/registry.py"

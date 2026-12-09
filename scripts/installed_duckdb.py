@@ -172,6 +172,11 @@ def test_guide_from_empty_directory_installed_wheel():
         # Keep the same network/Spark guard for the entire installed starter.
         env = {**os.environ, "PYTHONPATH": guard, "PYTHONNOUSERSITE": "1",
                "SKIFER_PROVIDER": "duckdb"}
+        module_output = subprocess.check_output(
+            [sys.executable, "-m", "skifer", "guide"], cwd=cwd, text=True, env=env,
+        )
+        if module_output != output:
+            raise RuntimeError("python -m skifer guide differs from skifer guide")
         commands = ([script, "init"], [script, "lint"], [sys.executable, "starter_duckdb.py"])
         for command in commands:
             result = subprocess.check_output(command, cwd=cwd, text=True, env=env)

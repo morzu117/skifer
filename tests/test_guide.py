@@ -14,6 +14,13 @@ from skifer import cli
 from skifer.authoring import AGENT_BLOCKS
 
 
+def test_module_help_from_empty_directory(tmp_path):
+    help_text = subprocess.check_output(
+        [sys.executable, "-m", "skifer", "--help"], cwd=tmp_path, text=True,
+    )
+    assert "usage:" in help_text and "guide" in help_text
+
+
 def test_installed_schema_matches_canonical_file(tmp_path):
     canonical = Path(__file__).resolve().parents[1] / "schemas" / "skifer-pipeline.schema.json"
     packaging = canonical.parents[1] / "packaging"
