@@ -183,6 +183,7 @@ pytest                             # run full test suite
 pytest tests/test_core.py          # single file
 ruff check src/                    # lint
 pip install -e ".[dev]"            # dev mode
+pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 pip install -e ".[llm-anthropic]"  # with LLM support (also: llm-openai, llm-google, semantic-full)
 pip install skifer-databricks            # SQL DB-API driver and language core
 pip install "skifer-databricks[services]" # governed layer and workspace SDK

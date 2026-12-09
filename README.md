@@ -80,123 +80,91 @@ second, looser path for automation.
 
 ---
 
-## Installation
+## Quick start with the authoring kit
 
+Start in an empty directory with a Python environment active. Use a wheelhouse
+containing the authoring-kit build of `skifer`, the matching `skifer-core`,
+`skifer-duckdb` and their dependencies. Set `PIP_FIND_LINKS` to its absolute
+path and `PIP_NO_INDEX=1` so pip selects that build. The DuckDB connector runs
+locally without Spark, Java or credentials. The example tests run these commands
+in a temporary directory with Skifer and the connector already installed in the
+development environment.
+
+<!-- install:begin -->
 ```bash
-pip install skifer
-pip install "skifer[spark]"        # Databricks + local PySpark/Delta
-pip install "skifer[databricks]"   # workspace API: SQL warehouses, materialized views
-pip install "skifer[mcp]"           # optional read-only MCP server (`mcp>=2.1,<3`)
-
-# Optional — LLM providers for the Semantic Layer
-pip install skifer[llm-anthropic]   # Claude (Anthropic)
-pip install skifer[llm-openai]      # GPT (OpenAI)
-pip install skifer[llm-google]      # Gemini (Google)
-
-# Optional — PDF export for session history
-pip install skifer[semantic-pdf]
+python -m pip install skifer skifer-duckdb
 ```
+<!-- install:end -->
 
----
+Generate a project and prepare its two-row source table, `bronze.orders`:
 
-## Local Development Setup
-
-Run the same Spark-oriented framework on your laptop without a Databricks cluster. PySpark runs in `local[*]` mode, Delta Lake is enabled, and Apache Derby serves as the embedded metastore (no installation required).
-
-> **Prerequisite: a Java Runtime (JRE/JDK 8–17).** PySpark itself is launched by the JVM, so `pip install skifer[spark]` is not enough on its own — without a local Java install, `get_spark_session()`/`SkiferEngine()` fail with `JAVA_GATEWAY_EXITED: Java gateway process exited before sending its port number`, and so does `pytest` for the ~180 tests that run against a real local Delta session (see `tests/conftest.py`'s `spark` fixture) and every `examples/*/run.py`. Check with `java -version`; on macOS, `brew install openjdk@17` (or any Temurin/Zulu build) resolves it. This isn't needed for Databricks Connect or Databricks jobs — only for the `local[*]` path described below.
-
-### 1. Create `config.yaml` at your project root
-
-```yaml
-default_env: LOCAL
-priority_check: [DEV, QA, PROD, LOCAL]
-
-environments:
-  LOCAL:
-    catalog: null          # null = no Unity Catalog, triggers local mode
-    is_production: false
-
-  DEV:
-    catalog: "my_dev_catalog"
-    is_production: false
-
-  PROD:
-    catalog: "my_prod_catalog"
-    is_production: true
+<!-- prepare:begin -->
+```bash
+skifer init demo
+cd demo
+python starter_duckdb.py
 ```
+<!-- prepare:end -->
 
-When `catalog` is `null`, the engine skips all Databricks catalog checks and boots in local mode. When Databricks credentials are present (`DATABRICKS_HOST`, `DATABRICKS_TOKEN`, `DATABRICKS_CLUSTER_ID`), the engine tries Databricks Connect first and falls back to local automatically.
+Edit `schemas/silver/orders.yaml` to select the cancelled order:
 
-### 2. (Optional) `.env` for Databricks credentials
-
-```ini
-# Only needed for Databricks Connect (remote cluster from IDE)
-DATABRICKS_HOST=https://your-workspace.azuredatabricks.net
-DATABRICKS_TOKEN=dapiXXXXXX
-DATABRICKS_CLUSTER_ID=0123-456789-abcdef
-
-# LLM provider for the Semantic Layer
-ANTHROPIC_API_KEY=sk-ant-...
+<!-- edit-orders:begin -->
+```diff
+@@ -4,3 +4,3 @@
+     filter:
+-      status: {equals: ACTIVE}
++      status: {equals: CANCELLED}
+ select_final:
 ```
+<!-- edit-orders:end -->
 
-### 3. Boot the engine
+Select the local binding in the same shell:
 
+<!-- select-provider:begin -->
+```bash
+export SKIFER_PROVIDER=duckdb
+```
+<!-- select-provider:end -->
+
+Run the following cell in the generated `orders.ipynb`, or save it as `run_orders.py`
+to use the same Python environment from the shell.
+
+<!-- publish:begin -->
 ```python
-from skifer import SkiferEngine
+from skifer import open_project
 
-engine = SkiferEngine()  # auto-discovers config.yaml upwards from cwd
-# → boots local[*] Spark + Delta Lake + Derby metastore
-# → env=LOCAL, no catalog prefix, sandbox suffix = _<your_os_user>
+with open_project() as project:
+    run = project.run_from_yaml("schemas/silver/orders.yaml", target_layer="silver")
+    print(run.run_id, run.target_fqn)
+    print(project.preview("silver", "orders", limit=20))
 ```
+<!-- publish:end -->
 
-Session detection priority:
-1. **Active Databricks session** — running inside a notebook or cluster
-2. **Databricks Connect v2** — IDE + remote cluster via `.env` credentials
-3. **Local PySpark + Delta Lake** — fully offline, zero configuration
+To execute the script from the project directory:
 
----
-
-## Quick Start: Building a Pipeline
-
-### Option A — YAML file (recommended)
-
-From the repository root, install the Spark extra with `pip install -e ".[spark]"` and make sure
-Java is available. The checked-in
-[`examples/01_first_pipeline/silver_orders.yaml`](examples/01_first_pipeline/silver_orders.yaml)
-reads its checked-in CSV source, so this fragment runs as shown without preparing a table first.
-
-<!-- quickstart:begin -->
-```python
-from pathlib import Path
-
-from skifer import SkiferEngine, setup_notebook
-
-REPO_ROOT = setup_notebook()
-EXAMPLE_DIR = Path(REPO_ROOT) / "examples" / "01_first_pipeline"
-YAML_PATH = EXAMPLE_DIR / "silver_orders.yaml"
-
-engine = SkiferEngine(force_env="LOCAL")
-run_id = engine.run_from_yaml(
-    str(YAML_PATH),
-    target_layer="silver",
-    target_table_name="orders",
-    params={"example_dir": EXAMPLE_DIR.as_posix()},
-)
-print(f"Run ID: {run_id}")
-
-engine.spark.table(
-    f"{engine.get_target_schema('silver')}.orders"
-).orderBy("order_id").show(truncate=False)
+<!-- run-script:begin -->
+```bash
+python run_orders.py
 ```
-<!-- quickstart:end -->
+<!-- run-script:end -->
 
-`run_from_yaml` writes the table and returns its `run_id`. It merges explicit parameters over
-`engine.default_params`; when `target_table_name` is omitted, it derives the table name from the
-YAML filename. The result above has four orders: `1001`, `1002`, `1003`, and `1005`.
+The first line prints the run UUID and `silver.orders`. The next line is the preview:
 
-A `projection` rule (the default) returns a dictionary of named columns. A rule that must return a
-DataFrame is declared with `kind="transform"`. The complete runnable example is
-[`examples/05_rules_join_aggregate/`](examples/05_rules_join_aggregate/).
+<!-- preview:begin -->
+```text
+[{'order_id': 2, 'amount': 20}]
+```
+<!-- preview:end -->
+
+[Example 28](examples/28_authoring_kit/) runs the starter on DuckDB and local Spark
+with the same source rows. [Example 01](examples/01_first_pipeline/) covers the Spark
+CSV pipeline with deduplication and rounding. Continue with the [getting started
+guide](docs/getting_started.md) or see the [installation options](docs/packaging.md).
+
+### Spark business rules
+
+A projection rule returns named Spark columns. Import the rules module before running
+the pipeline, as in [example 05](examples/05_rules_join_aggregate/).
 
 <!-- rule-example:begin -->
 ```python
@@ -213,30 +181,7 @@ def classify_order(df):
 ```
 <!-- rule-example:end -->
 
-### Option B — Inline YAML string
-
-For quick iterations or notebook-local schemas.
-
-```python
-from skifer import SkiferEngine, parse_schema
-
-engine = SkiferEngine()
-
-schema = parse_schema("""
-tables:
-  - name: "{{ catalog }}.silver.transactions"
-    alias: tx
-    filter:
-      - "region:equals:EMEA"
-select_final:
-  - [transaction_id, id]
-  - [amount, amount_eur, [cast:double]]
-""", params=engine.default_params)
-
-engine.run_process_to_table(schema_dict=schema, target_layer="gold", target_table_name="fact_transactions")
-```
-
-### Execution patterns
+## Spark engine execution patterns
 
 | Method | Use case |
 |---|---|

@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import venv
 
 import pytest
 import yaml
@@ -319,24 +320,39 @@ def test_scan_project_finds_sql_literal_after_leading_comment(tmp_path, literal)
     assert "py_sql_literal" in {item.code for item in grader.scan_project(tmp_path)}
 
 
-def test_project_module_does_not_make_binding_available(tmp_path):
-    (tmp_path / "skifer_duckdb.py").write_text("AVAILABLE = True\n", encoding="utf-8")
-    (tmp_path / "run.py").write_text("raise RuntimeError('must not run')\n", encoding="utf-8")
+@pytest.fixture
+def project_with_shadow_connector(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "skifer_duckdb.py").write_text("AVAILABLE = True\n", encoding="utf-8")
+    (project / "run.py").write_text("raise RuntimeError('must not run')\n", encoding="utf-8")
     case_four = CASES / "04_spark_rule_refused_on_sql"
     document, _ = grader._load_case(case_four / "case.yaml")
     document["bindings"] = [
         binding for binding in document["bindings"] if binding["name"] == "sql"
     ]
 
+    return document, project
+
+
+def test_project_module_does_not_make_binding_available(tmp_path, project_with_shadow_connector):
+    interpreter = tmp_path / "isolated"
+    builder = venv.EnvBuilder(with_pip=False)
+    builder.create(interpreter)
     trial = grader.grade(
-        document,
-        tmp_path,
-        python=sys.executable,
+        *project_with_shadow_connector,
+        python=builder.ensure_directories(interpreter).env_exe,
         timeout=10,
     )
 
     assert trial.verdict == "not_gradable"
     assert trial.bindings[0].verdict == "not_gradable"
+
+
+def test_installed_connector_makes_sql_binding_available(project_with_shadow_connector):
+    trial = grader.grade(*project_with_shadow_connector, python=sys.executable, timeout=10)
+    # A public run is attempted only after the installed module passes the probe.
+    assert trial.bindings[0].public is not None, trial.bindings[0].reasons
 
 
 @pytest.mark.parametrize("binding_name", ["local_a", "local_b"])

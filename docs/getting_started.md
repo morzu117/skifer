@@ -1,76 +1,43 @@
 # Getting Started
 
-## Start a project with `skifer init`
+## Quick start with the authoring kit
 
-With the `skifer` wheel installed, create and check a project offline:
-
-```bash
-skifer init my-project
-cd my-project
-skifer validate schemas/silver/orders.yaml
-skifer lint
-```
-
-With `skifer-duckdb` installed, run `python starter_duckdb.py` to prepare the
-sample table, then launch `orders.ipynb` with
-`SKIFER_PROVIDER=duckdb` in the environment. The preview shows order 1 with
-amount 12. The local provider needs no credentials.
-
-Repeat `skifer init` in the project directory to keep the current kit. Run
-`skifer init --update` to refresh it from the installed wheel. The hashes in
-`.skifer/init.json` identify managed files and instruction blocks. Keep your
-own instructions outside the markers. Exit code 0 means success, 3 names a
-conflict before writing, and 1 reports an I/O failure.
-
-If initialization is interrupted, rerun `skifer init --update` because the manifest
-is written last. Once the manifest exists, plain `skifer init` skips managed
-resources, and `--update` checks them for local edits.
-
-This path starts with one local YAML pipeline and ends at governed agent actions. Every example is
-executed by `tests/test_examples.py`, uses local files only, and needs no API key, network access,
-Databricks account, or cluster.
-
-## 1. Install
-
-From a checkout, install the package with its local Spark runtime:
+Start in an empty directory with a Python environment active. Use a wheelhouse
+containing the authoring-kit build of `skifer`, the matching `skifer-core`,
+`skifer-duckdb` and their dependencies. Set `PIP_FIND_LINKS` to its absolute
+path and `PIP_NO_INDEX=1` so pip selects that build. The DuckDB connector runs
+locally without Spark, Java or credentials.
 
 ```bash
-pip install -e ".[spark]"
+python -m pip install skifer skifer-duckdb
 ```
 
-The full extras matrix—including Databricks, LLM providers, serving, tracing, and MCP—is in the
-installation section of the project `README.md`.
-
-Run `skifer guide` from any directory to read the offline authoring guide for your installed version.
-
-## 2. Configure local mode
-
-Skifer discovers `config.yaml` by walking upward from the current directory. The minimum
-local configuration has `default_env` set to `LOCAL`, a `priority_check` containing `LOCAL`, and one
-`LOCAL` environment with `catalog: null` and `is_production: false`.
-
-`catalog: null` is the switch that selects local PySpark, Delta Lake, and the embedded Derby
-metastore. Interactive runs also receive a personal schema suffix, so the first two examples cannot
-overwrite a shared table. The repository's existing `config.yaml` already contains this local
-configuration.
-
-## 3. Run the first pipeline
+Generate a project and prepare its two-row source table, `bronze.orders`:
 
 ```bash
-python examples/01_first_pipeline/run.py
+skifer init demo
+cd demo
+python starter_duckdb.py
 ```
 
-The script reads seven CSV rows, removes a cancelled order and a missing amount, and deduplicates the
-business key. It shapes the remaining four rows and writes a Delta table in your local sandbox
-schema. The table is the pipeline product, and `run_from_yaml` returns the run's `run_id`; the script
-reads the table back explicitly to print it.
+Edit `schemas/silver/orders.yaml` to select the cancelled order:
 
-See `examples/01_first_pipeline/` for the input rows, YAML, expected table, and an
-explanation of each removed row.
+```diff
+@@ -4,3 +4,3 @@
+     filter:
+-      status: {equals: ACTIVE}
++      status: {equals: CANCELLED}
+ select_final:
+```
 
-### Preview a published table in a notebook
+Select the local binding in the same shell:
 
-From the project directory or a subdirectory, read the orders table through the operator's binding:
+```bash
+export SKIFER_PROVIDER=duckdb
+```
+
+Run the following cell in the generated `orders.ipynb`, or save it as `run_orders.py`
+to use the same Python environment from the shell.
 
 ```python
 from skifer import open_project
@@ -80,6 +47,33 @@ with open_project() as project:
     print(run.run_id, run.target_fqn)
     print(project.preview("silver", "orders", limit=20))
 ```
+
+To execute the script from the project directory:
+
+```bash
+python run_orders.py
+```
+
+The first line prints the run UUID and `silver.orders`. The next line is the preview:
+
+```text
+[{'order_id': 2, 'amount': 20}]
+```
+
+Run `skifer guide` for the installed authoring reference. Run `skifer lint` to
+check the project offline. Plain `skifer init` keeps existing managed files.
+Use `skifer init --update` to refresh them. The manifest in `.skifer/init.json`
+tracks local edits. Exit code 3 reports a conflict before writing, and 1 reports
+an I/O failure. After an interrupted initialization, rerun `skifer init --update`.
+
+## Continue with Spark and existing projects
+
+- `examples/28_authoring_kit/` runs the generated starter on DuckDB and local Spark using the same two orders.
+- For CSV ingestion, deduplication and rounding on Spark, run `python examples/01_first_pipeline/run.py` from a checkout with Java and the Spark runtime installed.
+- Use [Spark business rules](rules.md) for calculations that require the DataFrame API. The [historical sandbox bootstrap](sandbox_project_bootstrap.md) documents the engine-based setup.
+- To migrate a SQL check, a loader filter or a materialized-view schedule, follow the [strict authoring migration table](strict_authoring.md#migrate-each-author-sql-gate).
+
+## How the notebook finds the project
 
 Subject to the repository and home-directory boundaries below,
 `open_project()` searches from the current directory up to the filesystem root and opens
@@ -135,7 +129,7 @@ for process-level `SKIFER_PROVIDER` values, including values supplied as job par
 python examples/02_quality_and_contract/run.py
 ```
 
-Example 02 adds `data_product` and `contract` blocks to the pipeline you just ran. That opt-in routes
+Example 02 adds `data_product` and `contract` blocks to the Spark orders example. That opt-in routes
 the write through staged publication: checks run before promotion, a passing snapshot becomes the
 consumer table, and a failing one is quarantined while the previous good table remains in place. The
 run prints the resulting `CERTIFIED` record from a local SQLite certification store.

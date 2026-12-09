@@ -1,5 +1,7 @@
 # Bootstrap — skifer-sandbox
 
+Ce parcours historique utilise `setup_notebook()` pour retrouver le dépôt puis `SkiferEngine` pour exécuter les pipelines Spark du sandbox. Pour initialiser un nouveau projet et publier ses premières lignes, suivez le [démarrage avec le kit](getting_started.md).
+
 Document d'instructions pour Claude Code.  
 Ce projet est un environnement de test end-to-end de Skifer sur Databricks réel, avec un dataset synthétique généré en Python.  
 L'objectif est de valider chaque feature principale avant de construire le Hub Agentic.

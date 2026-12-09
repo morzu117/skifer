@@ -42,7 +42,9 @@ jobs:
       # sqlglot lives in the optional [analyzer] extra (lazy import). The analyzer
       # tests call parse_script() and raise AnalyzerDependencyError without it.
       - name: Install
-        run: pip install -e ".[dev,spark,analyzer]"
+        run: |
+          pip install -e ".[dev,spark,analyzer]"
+          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 
       - name: Import on the declared minimum
         run: python -c "import skifer; print(skifer.__version__)"
@@ -71,7 +73,9 @@ jobs:
           cache: pip
 
       - name: Install
-        run: pip install -e ".[dev,serving]"
+        run: |
+          pip install -e ".[dev,serving]"
+          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 
       - name: Test
         env:
