@@ -1,0 +1,440 @@
+# Plan 51 — Liaison Atlas ↔ Skifer : contrat d'export, sens protégé par le moteur, certification liée à la définition
+
+| | |
+|---|---|
+| **Statut** | Proposé le 9 décembre 2026, **soumis à la relecture du lab**. Décisions D1 – D9 à arbitrer par Julien (§5). Aucun code n'est écrit. |
+| **Branche du plan** | `docs/plan51-atlas-liaison` (depuis `main` @ `1678fc8`) |
+| **Dépôts touchés** | `skifer` (contrat, couche sémantique, certification), `skifer-atlas` (exporteur, mode construction, contrôle) |
+| **Suite de** | [Plan 46](46_multi_platform_plan.md) (46.5 : recette Atlas et fixture reconstruite), [Plan 47](47_wheel_boundaries_plan.md), [ADR 0001](../adr/0001-sql-first-multi-platform.md), [intégration Atlas](../integrations/atlas/README.md). S'articule avec les Plans 49 et 50, encore sur leurs branches (`docs/plan49-platform-agnostic`, `docs/plan50-usage-kit`). |
+| **Dépend de** | Plan 49 M3 (publication certifiée hors Spark) pour 51.15 hors Spark ; Plan 50 J2 (no-SQL strict) pour 51.13. Un corpus réel de KPI Atlas, fourni sur demande hors dépôt, pour 51.11. |
+| **Élaboration** | Confrontation Claude × Codex en trois tours (propositions indépendantes, contre-revue vérifiée dans le code, arbitrages du propriétaire entre les tours), puis contre-relecture critique et retours d'expérience anonymisés (§2.2). |
+
+## 1. Contexte
+
+**Skifer** compile un pipeline YAML en SQL une seule fois, puis le rend dans le dialecte de la
+cible ; il porte la couche sémantique et la certification. **Skifer Atlas** est une application de
+bureau qui définit les KPI d'un groupe : un graphe à vocabulaire fermé, versionné dans Git,
+relu par des validateurs, décliné par entité, et comparé en structure puis en chiffres.
+
+Le chemin d'intégration est écrit depuis 46.5 : **graphe Atlas → vue SQL nommée → modèle
+sémantique → publication certifiée**. Côté Atlas, rien ne produit encore ces fichiers. Ce plan
+dit comment fermer ce chemin sans que le sens d'un KPI se perde en route, et sans doubler la
+maintenance d'un propriétaire qui travaille seul avec des agents.
+
+Le principe qui structure tout le plan : **un fichier valide ne doit pas pouvoir produire un
+total faux en silence.** La confrontation a montré quatre façons d'y arriver aujourd'hui : un
+périmètre traduit en droit de lecture, une somme prise pour une mesure sommable, un même
+calendrier lu à deux grains, une certification qui ne voit pas ce qu'une vue cache.
+
+## 2. Constats au 9 décembre 2026
+
+### 2.1 Ce qui existe
+
+| Constat | Source |
+|---|---|
+| Atlas épingle Skifer sur `v4.0.0` ; la fixture de skifer-atlas#270 tourne déjà sur `4.2.0`. | `skifer-atlas/core/pyproject.toml:67` |
+| Atlas n'importe que `skifer.core.op_catalog` et `skifer.analyzer.frontends`. | Lu par un pair sur `skifer-atlas@c94f576`, non rejoué |
+| Atlas a son propre compilateur multi-dialecte : Databricks, Snowflake, DuckDB, BigQuery ; pas Fabric. Skifer rend Databricks, DuckDB, Snowflake, Fabric ; pas BigQuery. | Plans 0037 (Atlas) et 48 (Skifer) |
+| Le format sémantique `semantic-model/v1` est publié ; il ne fait que s'élargir, tout resserrement exige `v2`. | `schemas/skifer-semantic-model.schema.json`, [intégration Atlas](../integrations/atlas/README.md) §2 |
+| `additivity` existe : `additive`, `semi_additive` avec `non_additive_dimensions`, `non_additive`. | `src/skifer/semantic/planner.py` |
+| **Une métrique sans `additivity` est supposée `additive`.** | `planner.py:376` |
+| **`non_additive` n'est refusé qu'à travers une jointure** : sur un seul modèle, rien n'empêche d'additionner des comptes distincts journaliers. | `planner.py:382`, confirmé par skifer-atlas#270 |
+| `semi_additive` est appliqué à la requête : sans épinglage de la dimension, refus avant SQL. | `tests/test_atlas_contract.py` |
+| Un calendrier versionné existe dans la couche sémantique : `key` (identifiant SQL), `version`, `periods: [{name, start, end}]`, fin incluse. Il résout des périodes nommées en bornes de filtre ; **rien ne convertit une date de ligne en période**. | `src/skifer/semantic/calendar.py` |
+| La clé de calendrier d'Atlas (`fiscal-nordis`) n'est pas un identifiant SQL : le format du moteur la refuse. | `tests/fixtures/atlas/kpi/revenu-net.yaml`, `calendar.py` |
+| La preuve d'exécution porte un `sql_hash`, pas la provenance de la définition Atlas. | `docs/semantic.md` |
+| La fixture Atlas de 46.5 est **reconstruite** : elle attend un vrai graphe. | `tests/fixtures/atlas/README.md` |
+| Une fixture de bout en bout réelle a été fournie : moyenne de dernières valeurs par entité, compte distinct, valeurs justes et naïves, script qui échoue sur une valeur fausse. | skifer-atlas#270 |
+
+### 2.2 Ce que les utilisateurs réels d'Atlas ont appris
+
+Ces retours d'expérience sont anonymisés ; le détail n'est pas dans ce dépôt public.
+
+- **Un corpus réel existe** : des KPI de production définis dans Atlas, de grande taille,
+  validés en CI. C'est le banc d'essai du gabarit du moteur (51.11), bien plus probant que les
+  4 KPI de démonstration. Il se mesure hors dépôt (§6).
+- **« Dernière valeur par entité » est le cas difficile.** Skifer ne sait pas la calculer ;
+  `semi_additive` bloque le piège sans donner la bonne valeur. Une dernière valeur exige aussi
+  une **condition de complétude** (les données récentes peuvent rester partielles quelques
+  jours) et une **règle « à date »** : sans elle, une dernière valeur peut dépendre de l'heure
+  à laquelle on la lit.
+- **La version du moteur fait partie du sens.** Un résultat peut changer avec la version d'une
+  bibliothèque d'exécution : tout changement de version relance la parité.
+- **Des motifs déjà éprouvés**, à reprendre plutôt qu'à réinventer :
+  - un épinglage de chaque nœud sur le code qu'il reflète, qui échoue si ce code bouge ;
+  - des harnais de parité ligne à ligne entre la définition et la production, avec des mutants
+    qui doivent rendre la suite rouge ;
+  - des fixtures témoins qui doivent échouer avec le code et le nœud exacts ;
+  - des versions immuables (identifiant, schéma, unités, couverture, digest), épinglées par le
+    consommateur, jamais « latest » ;
+  - un grain et une clé déclarés par actif publié, clés en double refusées ;
+  - des montants groupés par devise, jamais convertis ni sommés entre devises en silence ; un
+    mois manquant n'est pas zéro.
+- **L'exécution à droits restreints a des précédents** : un accès en lecture seule, limité au
+  périmètre d'une demande, plutôt qu'une politique de lignes par lecteur. Aucun ne couvre
+  aujourd'hui une cible du périmètre de ce plan.
+
+### 2.3 Ce qui reste à rejouer (lu, non exécuté)
+
+Voir §16. Les affirmations de la confrontation qui n'ont pas été rejouées par le présent plan y
+sont listées ; chaque brief commence par rejouer celle qu'il corrige.
+
+## 3. Décisions du propriétaire (ne se rouvrent pas dans un brief)
+
+1. **Atlas définit, il ne crée rien.** Aucune vue, aucune table, aucune écriture sur une
+   plateforme ne part d'Atlas. Exécuter un SELECT pour comparer n'est pas créer.
+2. **Le sens d'un KPI s'arbitre dans Atlas.** Le moteur valide et refuse ; il ne surcharge
+   jamais le sens.
+3. **Le calendrier fiscal se définit dans Atlas**, selon le marché local. Le moteur l'interprète
+   (date civile → période fiscale) sans le définir.
+4. **Le moteur est agnostique.** Mêmes YAML, rules et notebooks partout ; seul le provider change.
+5. **Périmètre cible figé pour les deux projets : Databricks, Fabric, puis GCP.** GCP vient
+   après les deux premiers.
+6. **Un seul dépôt de projet Skifer** par client, déployé tel quel sur n'importe quel provider.
+7. **L'emplacement de construction d'une sortie Groupe est propre à chaque client.**
+8. **La certification garantit l'intégrité** : un certificat ne vaut que pour ce qu'il a vérifié,
+   et expire dès que ce qu'il couvre change.
+
+## 4. Architecture cible
+
+```text
+Dépôt Atlas (Git)                        Projet Skifer (un dépôt)                 Plateforme
+─────────────────                        ────────────────────────                 ──────────
+graphe KPI ──▶ atlas export ──▶ fichiers ──(épinglage d'un commit, PR relue)──▶ valider ──▶ fabriquer
+               (déterministe)  + manifeste                                       │           │
+                                atlas-export/v1                                  refuser     certifier
+                                                                                             │
+Atlas compare ◀────────── totaux de contrôle, certificat lié à la provenance ◀───────────────┘
+```
+
+- **Le manifeste `atlas-export/v1`** accompagne chaque export. C'est un document **séparé** de
+  `semantic-model/v1` : rendre `additivity` obligatoire dans le modèle sémantique serait un
+  resserrement, donc une `v2` qui casserait les projets écrits à la main. Le manifeste est
+  nouveau : il peut être strict dès sa v1, et ses obligations ne valent que pour les modèles
+  livrés par Atlas.
+- **Ce que porte le manifeste :**
+  - la provenance : commit Atlas, chemin et hash de la définition, nom et version de
+    l'exporteur, hash de chaque artefact, versions du moteur et des bibliothèques qui changent
+    le sens (2.2) ;
+  - le chemin de construction : `view` (SQL d'Atlas, opaque en amont) ou `pipeline` (YAML
+    strict), et le dialecte d'entrée du SQL sur le chemin `view` ;
+  - les cibles, avec le verdict lu dans la matrice de capacités du moteur ;
+  - le calendrier : clé, version, fuseau, grains définis, grain demandé, table explicite des
+    périodes ;
+  - le périmètre : dimension entité, application dans la vue avant agrégation, entités
+    attendues avec leur devise et leur calendrier ;
+  - par métrique : unité et devise, `additivity` explicite, `non_additive_dimensions`, mode de
+    construction multi-entités (`combine_results` ou `union_rows`), conversion de devise
+    déclarée, règle de dernière valeur (D4).
+- **Le passage de relais** : le projet Skifer épingle un commit du dépôt Atlas ; changer de
+  version des définitions passe par une PR relue. Aucun service central.
+- **Un seul compilateur par cible, à terme : celui du moteur.** Atlas garde le sien pour les
+  graphes hors gabarit et comme référence pendant les transitions (D7).
+
+## 5. Décisions à arbitrer
+
+| # | Question | Recommandation | Alternative écartée | Point |
+|---|---|---|---|---|
+| **D1** | Format du calendrier | Adopter le format du moteur (`calendar.py`) et l'élargir de deux champs par période, `grain` et `value` (valeur écrite dans la dimension de temps). Imposer des clés de calendrier identifiants SQL côté Atlas. Le calendrier part comme table explicite, sans trou ni chevauchement par grain. | Un second format propre au contrat Atlas : deux interprétations à maintenir. | 51.5 |
+| **D2** | Métrique sans `additivity` | Refus pour tout modèle livré par Atlas (règle du manifeste). Le défaut `additive` reste pour les projets écrits à la main tant qu'une `v2` n'est pas décidée. | Inverser le défaut globalement : resserrement de `semantic-model/v1`. | 51.7 |
+| **D3** | `non_additive` sur un seul modèle | Refuser toute ré-agrégation au-dessus du grain déclaré, avec ou sans jointure. | Garder le refus à travers une jointure seulement : laisse passer la somme de distincts journaliers (#270). | 51.7 |
+| **D4** | Dernière valeur par entité (#270, question 1) | En v1 : la sortie du nœud de dédoublonnage devient une relation nommée du pont, et le contrat déclare la règle « à date » et la condition de complétude. Une agrégation native `last_value` seulement si un second cas réel la demande. | Agrégation native dès la v1 : nouveau sens à prouver sur chaque cible avant d'avoir un second cas. | 51.9 |
+| **D5** | Sortie multi-entités | Le mode (`combine_results` ou `union_rows`) se déclare par métrique dans Atlas. `combine_results` est refusé pour une métrique `non_additive` ou non sommable sur la dimension entité, et entre entités de calendriers différents. Des devises mêlées exigent une conversion déclarée. L'emplacement se choisit par client dans une liste fermée de montages testés (un fournisseur ; copie vers un fournisseur de consolidation ; fédération). | Du code propre à chaque client. | 51.8 |
+| **D6** | Qui lit une sortie Groupe | Une table par audience, lisible seulement par ceux qui ont droit à toutes les lignes ; refus pour les autres. | Une politique de lignes par lecteur : un « total Groupe » partiel sous le même libellé. | 51.8 |
+| **D7** | Deux compilateurs | Geler le compilateur d'Atlas à ses cibles actuelles. Toute nouvelle cible d'Atlas (Fabric d'abord) passe par la compilation du moteur. Pour les graphes dans le gabarit, Atlas exécute le SQL compilé par le moteur et compare en continu avec le sien. Le compilateur BigQuery d'Atlas sert de référence quand le moteur ajoute GCP, puis s'efface. | Un jeu de parité figé : il n'attrape que les cas prévus. | 51.14 |
+| **D8** | Certificat sur le chemin `view` | Deux niveaux de certificat : `view` (le moteur ne voit pas l'amont de la vue) et `pipeline`. Le niveau est affiché au consommateur. | Même certificat pour les deux chemins : le chemin opaque gagnerait parce qu'il marche toujours. | 51.15 |
+| **D9** | Contrôle des chiffres d'Atlas sous politique de lignes | Le moteur publie avec le certificat un total de contrôle par entité ; Atlas compare ses propres lectures et marque « partiel » un résultat qui ne voit pas toutes les lignes. | Laisser Atlas afficher un chiffre calculé sous les droits du lecteur sans le dire. | 51.16, 51.17 |
+
+## 6. Règles communes à tous les briefs
+
+Celles des Plans 47 §4, 48 §4 et 49 §6, inchangées : un point = un brief = un commit ; aucun bump
+de version ; aucun push, PR ou merge sans accord explicite ; gate complet après chaque point ;
+un échec pré-existant se prouve sur la base ; le premier acte d'un brief est de rejouer le
+constat qu'il corrige (§16). S'y ajoutent :
+
+- **Un point `skifer-atlas` devient un plan Atlas** au gabarit `docs/KICKOFF.md` §3 du
+  dépôt `skifer-atlas`, avec ses ADR, avant tout code. Ce plan-ci fixe le but et l'ordre, pas le détail Atlas.
+- **Aucune donnée d'un utilisateur dans ce dépôt public.** Les fixtures restent synthétiques ;
+  un corpus réel sert à mesurer hors dépôt, et seuls des effectifs agrégés en sortent.
+- **Un refus se teste par l'absence d'effet**, et par une mutation qui doit faire échouer le test.
+- **Une règle du contrat n'est « appliquée » que par le moteur**, pas par un test de fixture :
+  le compte rendu distingue « vérifiée sur la fixture » et « appliquée par le moteur ».
+
+## 7. Lot 0 — Remise d'aplomb
+
+### 51.0 — Monter Atlas sur Skifer 4.2 (S, 2 à 4 h) · `skifer-atlas` · indépendant
+
+**But.** Sortir Atlas de son épinglage `v4.0.0`. La fixture de skifer-atlas#270 tourne déjà sur `4.2.0`.
+**Terminé quand** la CI d'Atlas passe sur `4.2.x`, les deux imports Skifer d'Atlas sont
+identifiés par un test, et la fixture de #270 rejoue ses valeurs sur la nouvelle version.
+
+### 51.1 — Refuser la troncature au calendrier civil (S, 2 à 4 h) · `skifer-atlas` · indépendant
+
+**But.** Quand un KPI demande un grain que son calendrier fiscal ne définit pas (un mois sur un
+calendrier à trimestres), Atlas refuse au lieu de tronquer au mois civil. C'est une dégradation
+silencieuse côté Atlas.
+**Terminé quand** le cas est refusé à `check`, avec le nœud et le grain manquant, et qu'aucun
+document existant valide ne change de verdict sans que ce soit listé.
+
+### 51.2 — Étendre le garde SQL aux métriques et au `having` (S, 2 à 4 h) · `skifer-atlas` · indépendant
+
+**But.** Répondre à la question restée ouverte après skifer-atlas#226 : le garde qui refuse une
+expression qui n'est pas du SQL couvre les conditions ; couvre-t-il `metrics` et `having` ?
+**Terminé quand** le constat est rejoué, et que chaque emplacement non couvert est soit couvert,
+soit refusé par construction, avec un test par emplacement.
+
+## 8. Lot A — Le contrat v1
+
+### 51.3 — Schéma `atlas-export/v1` et règles vérifiées par mutation (M, 5 à 8 h) · `skifer` · indépendant
+
+**Fichiers.** `schemas/skifer-atlas-export.schema.json` (nouveau, `$id …/atlas-export/v1`,
+draft-07), `tests/fixtures/atlas/export.yaml`, `tests/test_atlas_export_contract.py`,
+`docs/integrations/atlas/contrat-v1.md`, `CHANGELOG.md`.
+
+**Spécification.** Le schéma porte la structure (§4). Les règles entre fichiers sont écrites
+dans la doc et vérifiées sur la fixture : hash de chaque artefact, définition et KPI cohérents,
+calendrier nommé par la définition, grain demandé présent, périodes sans trou ni chevauchement,
+dimension entité et dimension de temps dans chaque modèle et dans le grain du pont, un seul
+calendrier par modèle, `additivity` explicite et identique entre manifeste et modèle,
+`combine_results` interdit selon D5, devise déclarée par entité et conversion exigée si les
+devises diffèrent. La doc a une colonne « appliqué par le moteur » honnête.
+
+**Tests.** Une mutation refusée par règle, chacune pour la bonne raison ; la fixture existante
+passe ; le calendrier exporté est exactement celui que la vue joint.
+
+**Terminé quand** chaque règle a sa mutation, et que `semantic-model/v1` n'a pas changé.
+
+### 51.4 — Seconde fixture de contrat : la dernière valeur par entité (M, 4 à 6 h) · `skifer` · après 51.3
+
+**But.** Intégrer la fixture de skifer-atlas#270 à `tests/fixtures/atlas/` (avec l'accord de son
+auteur : elle est publique), avec son manifeste. Elle débloque deux attentes de 46.5 : un vrai
+graphe, et le refus d'une mauvaise ré-agrégation d'une moyenne et d'un distinct.
+**Terminé quand** les valeurs justes sont retrouvées, l'AVG naïf et la somme de distincts
+journaliers sont **refusés** (après 51.7 pour le second), et les modèles passent le JSON Schema
+`semantic-model/v1`.
+
+### 51.5 ⚖ D1 — Un seul format de calendrier (M, 5 à 8 h) · `skifer` · après 51.3
+
+**Fichiers.** `src/skifer/semantic/calendar.py`, ses tests, le schéma 51.3, la fixture.
+
+**Spécification.** Élargir le format existant de `grain` et `value` par période (élargissement,
+donc compatible). Le manifeste pointe un fichier dans ce format. Les règles de 51.3 (trous,
+chevauchements, grain demandé) s'appliquent au chargement d'un calendrier de grain déclaré.
+Préciser la comparaison sur la partie date, dans le fuseau du calendrier, pour les colonnes
+horodatées.
+
+**Terminé quand** le calendrier de la fixture se charge par `parse_calendar`, que les calendriers
+existants sans `grain` restent valides, et qu'un calendrier à trou est refusé.
+
+### 51.6 — Premier export réel (L, 8 à 14 h) · `skifer-atlas` · après 51.0, 51.3, 51.5
+
+**But.** `atlas export` écrit, pour un KPI, la vue nommée, le modèle sémantique, le pont, le
+calendrier et le manifeste, de façon déterministe (même définition et même exporteur → mêmes
+octets). Un projet Skifer vide lit ces fichiers, crée lui-même la vue et retrouve les valeurs
+attendues.
+**Terminé quand** la fixture reconstruite de 46.5 est **remplacée** par une sortie réelle de
+l'exporteur, sans changer ses assertions de valeurs, et que la CI d'Atlas appelle
+`skifer semantic validate --schema` et la validation du manifeste.
+
+**Jalon A1 — un KPI réel exporté, validé et recalculé par Skifer sans intervention à la main.**
+
+## 9. Lot B — Le sens protégé par le moteur
+
+### 51.7 ⚖ D2, D3 — Sommabilité explicite et `non_additive` sur un seul modèle (M, 5 à 8 h) · `skifer` · après 51.3
+
+**Fichiers.** `src/skifer/semantic/planner.py`, validation du manifeste, tests.
+
+**Spécification.** Pour un modèle livré par un manifeste Atlas, une métrique sans `additivity`
+est refusée au chargement. `non_additive` refuse toute ré-agrégation au-dessus du grain déclaré,
+avec ou sans jointure (D3). Message : métrique, dimension, remède.
+**Terminé quand** la somme de distincts journaliers de 51.4 est refusée avant SQL, et que les
+tests existants de `test_semantic_planner.py` restent verts ou sont modifiés avec raison écrite.
+
+### 51.8 ⚖ D5, D6 — Sortie multi-entités et devises (L, 8 à 12 h) · `skifer` · après 51.7
+
+**Spécification.** Le moteur applique `across_entities` : `combine_results` interdit selon D5, à
+la requête et à la publication. Il applique la règle des devises : pas de somme entre devises
+sans conversion déclarée ; un montant manquant n'est pas zéro. Les montages d'une sortie Groupe
+sont une liste fermée, chacun avec son test ; une sortie dont le montage n'est pas déclaré, ou
+dont les entrées ne sont pas lisibles là où elle se construit, est refusée. Le modèle d'accès
+(D6) est porté par le montage.
+**Terminé quand** chaque refus est testé par l'absence d'effet, et qu'une sortie Groupe correcte
+passe sur un montage à un fournisseur.
+
+### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
+
+**Spécification.** Selon D4 : la sortie du nœud de dédoublonnage devient une relation nommée du
+pont, avec son grain. Le contrat déclare la règle « à date » et la condition de complétude
+(part minimale de lignes, ou délai) ; une période qui ne la remplit pas n'est pas publiée comme
+complète.
+**Terminé quand** la fixture 51.4 calcule la bonne valeur sans SQL écrit à la main, et qu'une
+période incomplète est marquée comme telle au lieu d'être servie.
+
+### 51.10 — Périmètre appliqué dans la vue, avant l'agrégation (M, 5 à 8 h) · `skifer-atlas` · après 51.6
+
+**But.** Le périmètre de lignes d'une entité, déjà appliqué en comparaison par le plan Atlas
+0044, est appliqué dans la vue exportée, avant l'agrégation. Un périmètre n'est pas un droit :
+il ne se traduit jamais en `row_policy`.
+**Terminé quand** deux déclinaisons d'entités exportent deux vues dont les totaux sont ceux de la
+comparaison Atlas, et qu'aucun export ne produit de `row_policy`.
+
+## 10. Lot C — Gabarit et mode construction
+
+### 51.11 — Mesurer le gabarit sur un corpus réel (M, 4 à 7 h) · `skifer` · après 51.6
+
+**But.** Savoir combien de KPI réels entrent dans le gabarit du moteur, et pourquoi les autres
+n'y entrent pas. Corpus : les 4 KPI de démonstration et un corpus réel, mesuré hors
+dépôt (§6). Publier par cause les effectifs, le dénominateur et les motifs, sur le modèle de
+`50_rule_policy_measurement.md`.
+**Terminé quand** le tableau des causes existe, rejouable par un script, sans aucune donnée ni
+nom de l'utilisateur dans le dépôt.
+
+### 51.12 — Élargir le gabarit aux causes mesurées (L, 8 à 14 h) · `skifer` · après 51.11
+
+**But.** Couvrir, dans l'ordre que donne 51.11, les causes de la confrontation : contrôle de
+cardinalité sur une jointure, référence à un autre KPI (dépendance entre pipelines), ratio
+entre métriques (métrique dérivée de la couche sémantique). Chaque capacité ne devient
+`Supported` sur une cible que par un cas exécuté sur cette cible.
+**Terminé quand** chacun des 4 KPI de démonstration entre dans le gabarit, ou que son refus est
+nommé et voulu.
+
+### 51.13 — Mode construction : Atlas émet un pipeline YAML strict (L, 8 à 14 h) · `skifer-atlas` · après 51.12 et Plan 50 J2
+
+**But.** Pour un graphe dans le gabarit, Atlas émet un pipeline YAML strict au sens du Plan 50
+(aucun SQL d'auteur, aucun Python), à la place de la vue. Le chemin `view` reste pour les
+graphes hors gabarit.
+**Terminé quand** un KPI exporté par les deux chemins donne les mêmes valeurs, et que le
+manifeste porte `construction: pipeline`.
+
+### 51.14 ⚖ D7 — Un seul compilateur par cible (L, 8 à 12 h) · `skifer-atlas` · après 51.13
+
+**Spécification.** Pour un graphe exportable en YAML, Atlas fait compiler le SQL par le moteur et
+l'exécute avec ses propres connecteurs (authentification interactive, refus des résultats
+tronqués). Il exécute aussi son propre SQL et compare les agrégats à chaque comparaison : chaque
+comparaison réelle devient un cas de parité. Le compilateur d'Atlas est gelé à ses cibles ;
+Fabric arrive dans Atlas par ce chemin, avec le seul connecteur. Un changement de version du
+moteur ou d'une bibliothèque qui change le sens relance la comparaison.
+**Terminé quand** une comparaison sur Fabric aboutit sans nouveau dialecte dans Atlas, et qu'un
+écart entre les deux compilateurs est signalé au lieu d'être choisi.
+
+**Jalon C1 — un KPI réel construit en YAML strict, comparé par Atlas avec le SQL du moteur.**
+
+## 11. Lot D — Publication, certification et contrôle
+
+### 51.15 ⚖ D8 — Certificat lié à la provenance (M, 6 à 9 h) · `skifer` · après 51.6 ; hors Spark après Plan 49 M3
+
+**Spécification.** Le certificat se lie au manifeste : version du contrat, commit Atlas, hashes
+des artefacts, version de l'exporteur, versions du moteur et des bibliothèques qui changent le
+sens, calendrier (clé, version, hash), cible, chemin de construction. Tout changement de l'un
+d'eux expire le certificat. Le niveau `view` ou `pipeline` est affiché au consommateur. Un
+certificat nomme sa cible.
+**Terminé quand** modifier la vue, le calendrier ou la version du moteur, à métrique inchangée,
+expire le certificat, et qu'une requête gouvernée sur une table expirée est refusée en `enforce`.
+
+### 51.16 ⚖ D9 — Complétude et totaux de contrôle par entité (M, 5 à 8 h) · `skifer` · après 51.15
+
+**Spécification.** À la certification, chaque entité attendue par le manifeste est présente
+dans la sortie ; sinon refus. Le moteur publie avec le certificat un total de contrôle par
+entité (nombre de lignes). Le format est fixé par ce point.
+**Terminé quand** une entité absente bloque la certification, et que les totaux sont lisibles
+sans droit sur les lignes.
+
+### 51.17 — Atlas compare la définition à la table servie (M, 6 à 9 h) · `skifer-atlas` · après 51.15, 51.16
+
+**But.** Atlas lit la table certifiée et son certificat, vérifie que le certificat couvre bien
+la définition au commit relu, et compare ses propres lectures aux totaux de contrôle. Un
+résultat calculé sous des droits partiels est marqué « partiel » ; une proposition ne se valide
+pas sur des chiffres partiels sans que ce soit écrit.
+**Terminé quand** un certificat expiré, une définition différente et une lecture partielle sont
+chacun signalés dans l'écran de comparaison.
+
+**Jalon D1 — un KPI défini dans Atlas, publié et certifié par Skifer, contrôlé par Atlas.**
+
+## 12. Ordre, estimation, jalons
+
+```text
+51.0 ─┐
+51.1 ─┤ (indépendants)
+51.2 ─┘
+51.3 ─┬─▶ 51.4 ─────────────┐
+      ├─▶ 51.5 ─┐           │
+      └─▶ 51.7 ─┼─▶ 51.8    │
+51.0 ───────────┴─▶ 51.6 ──▶ A1 ─┬─▶ 51.9 ─▶ 51.10
+                                 ├─▶ 51.11 ─▶ 51.12 ─▶ 51.13 ─▶ 51.14 ─▶ C1
+                                 └─▶ 51.15 ─▶ 51.16 ─▶ 51.17 ─▶ D1
+```
+
+| Jalon | Points | Estimation | Décisions requises |
+|---|---|---|---|
+| Lot 0 — remise d'aplomb | 51.0 – 51.2 | 6 à 12 h | — |
+| **A1** — un KPI réel exporté et recalculé | 51.3 – 51.6 | 22 à 36 h | D1 |
+| Lot B — sens protégé | 51.7 – 51.10 | 24 à 37 h | D2 – D6 |
+| **C1** — YAML strict et un seul compilateur | 51.11 – 51.14 | 28 à 47 h | D7 |
+| **D1** — publié, certifié, contrôlé | 51.15 – 51.17 | 17 à 26 h | D8, D9 |
+| **Total** | 18 points | **97 à 158 h** | |
+
+Les estimations sont des ordres de grandeur d'exécution, hors relecture et décision. Le lot 0
+part seul. Le lot B et le lot D peuvent avancer en parallèle après A1 ; le lot C dépend aussi
+du Plan 50 J2.
+
+**Pourquoi cet ordre.** Les champs dont dépend l'exactitude (provenance, sommabilité, grain,
+calendrier, périmètre, devises) entrent dans le contrat dès la v1, même si le moteur ne les
+applique qu'ensuite : ajouter un champ obligatoire après des exports réels casserait tout ce qui
+a été exporté. Le gabarit est mesuré (51.11) avant d'être élargi, et élargi avant le mode
+construction, qui n'a de valeur que sur des KPI réels.
+
+## 13. Hors périmètre, nommé pour ne pas être redécouvert
+
+- **Règles Python hors Spark.** Le Plan 50 ajoute `calc:` et `bool:` et rend le no-SQL strict ;
+  le Plan 49 §13 garde les règles Python sur Spark. Atlas n'émet jamais de Python (vocabulaire
+  fermé) : ce n'est pas sur le chemin de la liaison. Le point « rules portables » de la
+  confrontation est donc renvoyé à la feuille de route du moteur.
+- **La cible GCP dans le moteur** : après Databricks et Fabric (décision 5). D7 prévoit le rôle
+  du compilateur BigQuery d'Atlas à ce moment-là.
+- **Une exécution à droits restreints** (2.2) : à étudier pour D9 si un client l'exige.
+- **Les points d'accès REST d'Atlas** (plan Atlas 0036) : livrés ; leur essai sur des sources
+  réelles est une affaire d'Atlas.
+- **Plusieurs calendriers dans un modèle** : refusé par construction (un modèle, un calendrier) ;
+  une sortie Groupe multi-marchés se construit sur le calendrier du groupe par `union_rows`.
+- **Une agrégation native `last_value`** tant que D4 n'a pas un second cas réel.
+
+## 14. Risques
+
+| Risque | Effet | Mitigation |
+|---|---|---|
+| Le chemin `view` reste le seul utilisé | Des certificats faibles partout | D8 : niveau affiché ; 51.11 – 51.13 réduisent la part hors gabarit |
+| Deux compilateurs dérivent | Atlas compare autre chose que ce que Skifer fabrique | D7 : gel, compilation par le moteur, comparaison continue |
+| Un champ obligatoire ajouté après des exports réels | Exports existants invalides | Contrat v1 complet avant A1 ; `atlas-export/v1` ne fait que s'élargir ensuite |
+| Le sens dépend d'une version de bibliothèque | Même définition, autre résultat | Versions dans la provenance et le certificat (51.15) ; comparaison relancée (51.14) |
+| Une fixture réelle entre dans un dépôt public | Fuite de données d'un utilisateur | §6 : fixtures synthétiques, mesures hors dépôt, seuls des effectifs sortent |
+| Des montages Groupe propres à chaque client | Maintenance qui explose | D5 : liste fermée, un test par montage |
+| Le refus de `non_additive` sans jointure casse des modèles existants | Requêtes refusées après mise à jour | D3 limité d'abord aux modèles livrés par Atlas si la mesure le demande ; liste des modèles touchés dans le compte rendu |
+
+## 15. Vérification
+
+- Gate complet à chaque commit, dans chaque dépôt touché.
+- A1 : la fixture reconstruite de 46.5 remplacée par une sortie réelle, mêmes assertions.
+- C1 : un KPI réel comparé par Atlas avec le SQL compilé par le moteur, sur deux cibles.
+- D1 : un certificat expiré par une modification de la vue à métrique inchangée.
+
+## 16. Constats lus, non exécutés — à rejouer en premier
+
+| Constat | Vérifié par | Point |
+|---|---|---|
+| Aucun des 4 KPI de démonstration n'entre dans un pipeline (cardinalité, deux références à un KPI, ratio) | Lecture, confrontation | 51.11 |
+| Atlas tronque au mois civil quand le calendrier ne définit que des trimestres | Lecture, confrontation | 51.1 |
+| Une division est acceptée sous condition sur une cible et refusée sur une autre | Lecture, confrontation | 51.3 (verdicts), 51.12 |
+| Les rules réelles d'un projet de démonstration sont des calculs de colonnes | Lecture ; mesurées par `50_rule_policy_measurement.md` | Hors périmètre |
+| Atlas n'importe que deux modules de Skifer | Lecture par un pair, `skifer-atlas@c94f576` | 51.0 |
+| Le garde SQL d'Atlas couvre les conditions, pas forcément `metrics` ni `having` | Question ouverte après skifer-atlas#226 | 51.2 |
+| `additivity` absente traitée comme `additive` ; `non_additive` refusé seulement à travers une jointure | Lecture de `planner.py` ; confirmé par #270 | 51.7 |
+
+## 17. Suivi
+
+| Élément | État |
+|---|---|
+| Décisions D1 – D9 | À arbitrer par Julien |
+| Relecture du lab | Demandée le 9 décembre 2026 |
+| Actions 1 à 5 de la note de découpe de Skifer du 7 novembre | Largement livrées par le Plan 46 (ADR 0001, CODEOWNERS, frontières d'import, JSON Schema sémantique, recette Atlas). Restes connus : protection de branche et règle des deux décisions en cas de divergence de KPI à vérifier dans l'ADR 0001 ; tests d'import en processus neuf ; fixture réelle (51.4) |
+| skifer-atlas#270 | Question 1 → D4 et 51.9 ; question 2 → 51.6 et 51.9 ; question 3 → 51.4 |
+| 51.0 – 51.17 | Non commencés |
