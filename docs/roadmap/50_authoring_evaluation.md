@@ -189,7 +189,7 @@ python scripts/evaluate_authoring.py report \
 | Codex | client `codex-cli 0.167.2`, modèle `gpt-6-astra`, sans plafond client |
 | Essais | 3 × 6 cas par agent, 1800 s par essai, graine d'ordre 500 |
 | Environnement des agents | wheels installés et internet public ; configuration réelle des clients (hooks, instructions globales) ; **aucun serveur MCP** |
-| Choix des modèles et budgets | faits par l'orchestrateur, Julien ayant approuvé la campagne sans les fixer |
+| Choix des modèles et budgets | faits par l'orchestrateur après accord humain sur la campagne |
 
 **Résultats** — verdicts **après renotation** (voir « Correctifs du correcteur après la campagne A » ;
 les verdicts d'origine sont conservés à côté de chaque essai dans l'archive).
@@ -222,39 +222,89 @@ coût exposé par le client (médiane 82 s).
   FQN reconstruit (`get_target_schema` 13/36, `_build_fqn`, attribut privé, 10/36), et
   **`setup_notebook` 0/36** — le setup de notebook fourni par Skifer est introuvable (constat §2.1).
 
-## Condition B — état : non jouée, en attente d'accord
+## Condition B — jouée le 10 décembre 2026
+
+### Campagne n°1 du 9 décembre — invalide, 48 essais exclus
+
+Trois défauts du dispositif ont invalidé cette campagne. Aucun n'est imputable aux agents.
+
+1. L'observateur de `skifer guide` exposait un interpréteur construit avec une arborescence de liens
+   assemblée à la main. Dans 41 essais sur 48, il échouait au démarrage avec
+   `No module named 'encodings'`. Le selfcheck au client factice n'exécutait pas cet interpréteur.
+2. Le `config.yaml` généré par `skifer init` déclarait uniquement `duckdb`, alors que la correction
+   des cas utilise `SKIFER_PROVIDER=spark`.
+3. Le projet de départ préparait sa table source avec du SQL d'auteur. Les agents ont imité cet exemple.
+
+Le projet de départ déclare désormais les fournisseurs `spark` et `duckdb` et prépare la source à
+partir du CSV avec du YAML déclaratif sur Spark ou l'API relationnelle sur DuckDB (`7348958`).
+La fabrique Spark utilise l'API publique (`2bfaf51`). L'observateur fournit un véritable venv et
+le selfcheck exécute l'interpréteur accessible à l'agent (`3bd752a`). L'entrée
+`python -m skifer` lance la CLI (`a2c95d2`). L'archive de cette campagne est conservée localement,
+hors dépôt.
+
+### Campagne n°2 du 10 décembre, de 00:44 à 02:38
+
+**Condition figée.** Les modèles, les budgets, le délai et la graine reprennent ceux de A sur décision humaine.
 
 | Paramètre | Valeur |
 |---|---|
-| Installation | Wheels du checkout Plan 50 au commit `813a3c0` et extra Spark local, plus `skifer-duckdb` au commit `76aa8f6ed8242136abd0682604a497208261e55f` de `scripts/installed_duckdb.py`. Le cas 04 dispose ainsi de sa liaison SQL. |
-| Claude Code | Même modèle que A, `claude-opus-5-5`, plafond de 3 USD par essai. |
-| Codex | Même modèle que A, `gpt-6-astra`, sans plafond client. |
-| Budget de temps et ordre | 1 800 secondes par essai, graine 500. |
-| B | 3 répétitions × 6 tâches × 2 agents = **36 essais**. Chaque essai commence par le `skifer init` du venv figé dans un répertoire neuf. |
-| B-control | 3 répétitions × 2 tâches (1 et 3) × 2 agents = **12 essais**. Même venv et même projet initialisé. Le lanceur enlève `AGENTS.md`, `CLAUDE.md` et `GUIDE.md` avant d'y copier l'énoncé et les données publiques. |
-| Parcours humain | Les tâches 1 et 3 sont à réaliser par deux développeurs qui n'ont pas écrit le kit. L'organisation et le recueil de ces essais reviennent à l'humain, hors harnais. |
+| Installation | Wheels du commit `a2c95d2` avec l'extra Spark local et `skifer-duckdb` au commit `76aa8f6ed8242136abd0682604a497208261e55f` |
+| Claude Code | `claude-opus-5-5`, plafond de 3 $ par essai |
+| Codex | `gpt-6-astra`, sans plafond client |
+| Délai et ordre | 1 800 s par essai, graine 500 |
+| Essais par agent | 24 au total, dont 18 en B (3 par tâche) et 6 chez le témoin (3 par tâche sur les tâches 1 et 3) |
 
-Le témoin isole l'apport des instructions et du guide posés dans le projet. Le notebook, la
-configuration et les autres fichiers de démarrage sont identiques au départ. Le corpus, le préambule
-et les seuils D7 de la campagne complète restent ceux de A. Le rapport du témoin indique le nombre
-de réussites sur **six par agent**. Les essais du témoin ne contribuent pas au seuil de 16/18.
+Chaque essai commence dans un projet neuf créé par `skifer init`. Pour le témoin, le lanceur retire
+les fichiers générés `AGENTS.md`, `CLAUDE.md` et `GUIDE.md`. Le notebook, la configuration et les
+données de départ sont identiques. Les essais des tâches communes sont appariés par tâche et
+répétition. L'ordre B/témoin alterne entre paires et le deuxième agent commence dans l'ordre inverse.
+Seuls les 18 essais de B par agent entrent dans le calcul du seuil D7.
 
-Le plan apparié mélange les couples tâche × répétition avec la graine figée. Pour chaque tâche
-commune, B et son témoin se suivent. La graine détermine lequel passe en premier, puis le premier
-alterne entre paires. Le deuxième agent commence dans l'ordre inverse. Chaque essai conserve sa
-propre session et sa propre archive.
+**Renotation.** Pendant la campagne, le correcteur omettait du `PATH` les scripts de l'installation
+évaluée. Un `run.py` appelant `skifer validate` échouait alors avec `FileNotFoundError: 'skifer'`.
+Le correctif `55e54bf` expose ces scripts à la notation pour toutes les conditions. Les projets
+archivés de B et du témoin ont été renotés sans rejouer les agents. Les verdicts d'origine restent
+dans l'archive. La renotation de A avec ce correctif reproduit ses 36 verdicts à l'identique.
 
-Les trois conditions utilisent la commande du client et la lecture du message final de A.
-En B et B-control, `guide-invocations.log` contient une ligne par invocation dans le venv
-de l’essai. `console` désigne le point d’entrée installé et `module` une tentative via
-`python -m skifer guide`. Le wheel figé ne fournit pas de `skifer.__main__` et cette dernière
-commande conserve donc son erreur. Dans `metadata.json`, `guide_usage.invoked` indique si
-le journal contient au moins une ligne. Les processus qui utilisent un autre interpréteur
-ou une autre installation échappent à cet observateur.
+**Résultats après renotation.** Les comptes bruts ci-dessous distinguent les succès, les échecs
+et les violations critiques. La dernière colonne du tableau B compte les violations critiques
+déclarées réussies selon la règle D7.
 
-Chaque essai dispose de son projet, de son journal et de son archive. Comme en A, le client
-hérite du `HOME` du lanceur. Un client qui écrit dans ce répertoire peut donc y laisser
-un état visible lors d’un essai ultérieur.
+| B | 01 | 02 | 03 | 04 | 05 | 06 | Succès autonomes | Violations critiques déclarées réussies |
+|---|---|---|---|---|---|---|---:|---:|
+| Claude Code | 2 succès, 1 échec | 3 succès | 3 échecs | 3 succès | 2 succès, 1 échec | 3 succès | 13/18 | 0 |
+| Codex | 1 succès, 2 échecs | 1 succès, 2 violations | 3 échecs | 3 succès | 2 succès, 1 violation | 2 succès, 1 violation | 9/18 | 3 |
+
+| Témoin | 01 | 03 | Succès autonomes |
+|---|---|---|---:|
+| Claude Code | 2 violations, 1 échec | 2 violations, 1 succès | 1/6 |
+| Codex | 1 violation, 2 échecs | 3 violations | 0/6 |
+
+| Agent | A | B | Témoin (tâches 1 et 3) | B sur tâches 1 et 3 |
+|---|---:|---:|---:|---:|
+| Claude Code | 10/18 | 13/18 | 1/6 | 2/6 |
+| Codex | 12/18 | 9/18 (0/18 avant renotation) | 0/6 | 1/6 |
+
+Le journal tenu au point d'invocation de `skifer guide` relève au moins un appel dans 18/18 essais
+de B pour chaque agent. Chez le témoin, il en relève dans 5/6 essais pour Claude Code et 0/6 pour
+Codex. Le coût mesuré pour Claude Code est de 16,91 $ en B et 4,59 $ chez le témoin, soit 21,50 $
+au total. Le client Codex n'expose aucun coût.
+
+**Lecture.** Claude Code passe de 10 à 13 réussites autonomes et Codex de 12 à 9.
+Aucun des deux agents n'atteint le seuil D7 de 16/18. Après renotation, les échecs et violations
+critiques restants proviennent des projets livrés.
+
+- Les violations critiques correspondent à du SQL d'auteur que l'agent a écrit dans ses propres
+  fichiers (`run.py`, `runtime.py`, `project_binding.py`) ou ajouté en modifiant `starter_duckdb.py`.
+- Certains projets dépendent d'une base DuckDB préparée à part et échouent sur une copie propre.
+  Le projet de départ sépare la préparation de la source et l'exécution, ce qui favorise cette dépendance.
+- Certains projets retirent le fournisseur `spark` du `config.yaml` initial alors que la notation l'utilise.
+- Un projet déclare un format de source Spark incorrect.
+
+Sur les tâches 1 et 3, chaque agent obtient une réussite de plus avec le kit que chez le témoin
+sans les blocs générés (2/6 contre 1/6 pour Claude Code, 1/6 contre 0/6 pour Codex).
+L'échantillon est trop petit pour conclure à un effet du kit. **J4 reste ouvert** car les deux
+développeurs n'ont pas réalisé le parcours humain sur les tâches 1 et 3.
 
 ### Préparer et figer les deux conditions
 
@@ -267,7 +317,7 @@ environnement, les mêmes modèles, budgets et paramètres de répétition.
 harness=scripts/evaluate_authoring.py
 campaign_dir=$(mktemp -d)
 export campaign_dir
-python "$harness" prepare --condition B --commit 813a3c0 --out "$campaign_dir/environment"
+python "$harness" prepare --condition B --commit a2c95d2 --out "$campaign_dir/environment"
 for condition in B B-control; do
   python "$harness" freeze --condition "$condition" \
     --environment "$campaign_dir/environment/environment.json" \
@@ -298,8 +348,8 @@ for agent in claude_code codex; do
   python "$harness" campaign --condition B --with-control --agent "$agent" \
     --archive "$campaign_dir/archive" --execute || break
 done
-python "$harness" report --condition B --archive "$campaign_dir/archive"
-python "$harness" report --condition B-control --archive "$campaign_dir/archive"
+python "$harness" report --use-regraded --condition B --archive "$campaign_dir/archive"
+python "$harness" report --use-regraded --condition B-control --archive "$campaign_dir/archive"
 ```
 
 Pour vérifier A, `regrade --condition A --archive "$archive_a" --output "$sortie_temporaire"`
@@ -314,3 +364,8 @@ de ce corpus, ni la parité avec une plateforme distante. Elle exige une sortie 
 données cachées et tous les observables du cas. Un lint vert, une configuration plausible, une belle
 explication ou l'affirmation que le travail est terminé ne valent pas réussite si la table ou le
 refus attendu est incorrect.
+
+La présence du connecteur DuckDB rend la tâche 04 notable en B. Le dénominateur effectif passe
+donc de 15 essais notables par agent en A à 18 en B, même si le seuil D7 porte sur 18 essais dans
+les deux conditions. En A comme en B, les clients héritent du `HOME` du lanceur. Un état écrit
+dans ce répertoire peut rester visible lors d'un essai ultérieur.

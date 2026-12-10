@@ -729,7 +729,8 @@ Page mémoire de la phase : `skifer/plan/plan50-authoring-kit`. Leçons transver
 | Amendement de 49.7 | Appliqué au document du Plan 49 |
 | 50.0 – 50.7 | Livrés (PR #72 et #73) ; condition A jouée et consignée dans `50_authoring_evaluation.md` |
 | 50.12 – 50.13 | Arbitrés le 7 décembre 2026 (D8 – D10) ; en cours |
-| 50.8 – 50.11 | Non commencés |
+| 50.8 – 50.10 | Façade d’auteur, projet de départ et quick start implémentés |
+| 50.11 | Campagne B jouée ([résultats et lecture](50_authoring_evaluation.md)). Parcours humain non réalisé. Seuils D7 non atteints. |
 
 **Reprise par les agents de la chaîne.** Premier point : **50.1** (documentation et test, aucun
 comportement de bibliothèque modifié), puis 50.0 ; ensuite 50.2 – 50.7 et, sans dépendance
