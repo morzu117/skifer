@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 49.9 — Null, volume and violation counts accept integral driver types and whole-valued decimals, returning a Python `int`.
+
 - Plan 49.9 — An empty aggregate response previously counted as zero for `NullCheck` and `VolumeCheck`. Both now report `ERROR` for malformed scalar results. An empty table still yields a valid zero count.
 
 - Plan 50.9 (part B) — Notebook project discovery recognizes Skifer configuration keys and respects repository and home-directory boundaries. Local factory lookup validates each module segment before constructing a path.

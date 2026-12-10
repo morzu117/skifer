@@ -10,7 +10,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from enum import Enum
+from numbers import Integral
 from typing import Any, Callable, ClassVar
 
 from skifer.core.dialect import render
@@ -133,9 +135,11 @@ def _integer_scalar(rows, *, single_column: bool = True) -> int | None:
         actual = next(iter(row.values())) if isinstance(row, dict) else row[0]
     except (IndexError, KeyError, StopIteration, TypeError):
         return None
-    if isinstance(actual, bool) or not isinstance(actual, int):
-        return None
-    return actual
+    if isinstance(actual, Integral) and not isinstance(actual, bool):
+        return int(actual)
+    if isinstance(actual, Decimal) and actual.is_finite() and actual == actual.to_integral_value():
+        return int(actual)
+    return None
 
 
 @dataclass

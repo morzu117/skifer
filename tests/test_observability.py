@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import pytest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 from skifer.core.ir import ParsedFilter
@@ -1518,3 +1519,87 @@ def test_malformed_scalar_is_check_error(spark, sql):
             assert historical.message == portable.message
             assert "malformed scalar" in portable.message
             assert connector.fetch_rows.call_args.kwargs == {"limit": 2}
+
+
+def _driver_integer(value):
+    try:
+        from numpy import int64
+    except ImportError:
+        from numbers import Integral
+
+        @Integral.register
+        class DriverInteger:
+            def __int__(self):
+                return value
+
+        return DriverInteger()
+    return int64(value)
+
+
+@pytest.mark.parametrize("value, accepted", [
+    (_driver_integer(3), True), (Decimal("3"), True), (Decimal("3.0"), True),
+    (Decimal("3.5"), False), (3.0, False), ("3", False), (True, False), (None, False),
+])
+def test_driver_count_scalar(value, accepted):
+    from skifer.observability.checks import evaluate_with_connector
+
+    connector = MagicMock()
+    connector.capabilities.dialect = "databricks"
+    connector.fetch_rows.return_value = [{"row_count": value}]
+    volume = evaluate_with_connector(VolumeCheck("counts", min_rows=3), connector, "counts")
+
+    backend = MagicMock()
+    backend.sql.return_value.collect.return_value = [(value,)]
+    violations = ViolationCountCheck(
+        "counts", predicates=[{"column": "amount", "operator": "is_null"}], max_violations=3,
+    ).evaluate(backend, "counts")
+
+    for result in (volume, violations):
+        if accepted:
+            assert result.status == CheckStatus.PASS
+            assert type(result.actual_value) is int
+            assert result.actual_value == 3
+        else:
+            assert result.status == CheckStatus.ERROR
+            assert result.actual_value is None
+            assert "malformed scalar" in result.message
+
+
+@pytest.mark.parametrize("fqn, parts", [
+    ("global_temp.count_fqn", ("global_temp", "count_fqn")),
+    ("memory.global_temp.count_fqn", ("memory", "global_temp", "count_fqn")),
+    ("`memory`.`global_temp`.`count_fqn`", ("memory", "global_temp", "count_fqn")),
+])
+@pytest.mark.parametrize("check, alias, count", [
+    (NullCheck("counts", column="amount"), "null_count", 1),
+    (VolumeCheck("counts"), "row_count", 2),
+])
+def test_count_check_quotes_fqn(spark, fqn, parts, check, alias, count):
+    from skifer_duckdb import DuckDBConnector
+    from skifer.observability.checks import evaluate_with_connector
+
+    source = "SELECT * FROM VALUES (1), (NULL) AS t(amount)"
+    backend = MagicMock()
+    if len(parts) == 2:
+        spark.sql(f"CREATE GLOBAL TEMP VIEW count_fqn AS {source}")
+        backend.sql.side_effect = spark.sql
+    try:
+        historical = check.evaluate(backend, fqn)
+        if len(parts) == 2:
+            assert historical.actual_value == count
+    finally:
+        if len(parts) == 2:
+            spark.catalog.dropGlobalTempView("count_fqn")
+
+    with DuckDBConnector() as db:
+        db.execute_sql_with_metadata("CREATE SCHEMA global_temp")
+        db.execute_sql_with_metadata(f"CREATE VIEW global_temp.count_fqn AS {source}")
+        connector = MagicMock(wraps=db)
+        connector.capabilities = db.capabilities
+        portable = evaluate_with_connector(check, connector, fqn)
+        assert portable.actual_value == count
+
+    for sql_method, quote in [(backend.sql, "`"), (connector.execute_sql_with_metadata, '"')]:
+        quoted = ".".join(f"{quote}{part}{quote}" for part in parts)
+        condition = f" WHERE {quote}amount{quote} IS NULL" if alias == "null_count" else ""
+        sql_method.assert_called_once_with(f"SELECT COUNT(*) AS {alias} FROM {quoted}{condition}")
