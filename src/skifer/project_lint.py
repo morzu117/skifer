@@ -16,7 +16,6 @@ from typing import Literal
 import yaml
 
 from skifer.core.authoring_policy import check_authoring_details as check_authoring
-from skifer.core.authoring_policy import resolve_allow_raw_sql
 from skifer.core.rule_policy import analyze_rule_file
 from skifer.core.schema_loader import load_schema
 from skifer.project_init import MANIFEST
@@ -59,6 +58,11 @@ _SQL_STATEMENT = re.compile(
         | TRUNCATE\s+TABLE\s+
     )""",
     re.IGNORECASE | re.DOTALL | re.VERBOSE,
+)
+
+_SQL_CLUE = re.compile(
+    r"[*=;(]|\b[A-Za-z_]\w*\s*,\s*[A-Za-z_]\w*|\b[A-Za-z_]\w*\.[A-Za-z_]\w*"
+    r"|\b(?:WHERE|JOIN|GROUP\s+BY|VALUES|SET|INTO)\b"
 )
 
 
@@ -201,17 +205,10 @@ def _script_sql_waived(config: object) -> bool:
     environments = config.get("environments")
     if not isinstance(environments, dict) or not environments:
         return False
-    selected = config.get("default_env")
-    if selected is None and len(environments) == 1:
-        selected = next(iter(environments))
-    if isinstance(selected, str):
-        for name, settings in environments.items():
-            if isinstance(name, str) and name.casefold() == selected.casefold():
-                try:
-                    return resolve_allow_raw_sql(settings if isinstance(settings, dict) else None)
-                except ValueError as exc:
-                    raise LintConfigurationError(str(exc)) from exc
-    return False
+    return all(
+        isinstance(settings, dict) and settings.get("allow_raw_sql") is True
+        for settings in environments.values()
+    )
 
 
 def _lint_removed_providers(root: Path, config: object) -> list[LintDiagnostic]:
@@ -628,7 +625,7 @@ def _lint_python_source(
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"filter", "where"}
                 and node.args
-                and _is_string_expression(node.args[0])
+                and _string_template(node.args[0]) is not None
             ):
                 raw_kind = f".{node.func.attr}(...)"
                 ignored_literals.add(node.args[0])
@@ -638,6 +635,11 @@ def _lint_python_source(
                 raw_message = f"{raw_kind} accepts author-authored SQL text."
         elif node not in ignored_literals and _statement_literal(node):
             raw_message = "String literal begins with a SQL statement."
+
+        # A reported concatenation (or one consumed by a SQL call) owns its fragments.
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            if raw_message or node in ignored_literals:
+                ignored_literals.update((node.left, node.right))
 
         if raw_message and not _inside_spans(node.lineno, spans):
             diagnostics.append(
@@ -696,19 +698,38 @@ def _lint_python_source(
     return diagnostics
 
 
-def _statement_literal(node: ast.AST) -> bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        value = node.value
-    elif isinstance(node, ast.JoinedStr):
-        value = "".join(
+def _string_template(node: ast.AST) -> str | None:
+    """Preserve literal fragments and mark dynamic operands without evaluating them."""
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bytes):
+            return node.value.decode("utf-8", errors="replace")
+        if isinstance(node.value, str):
+            return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
             part.value if isinstance(part, ast.Constant) else "{value}" for part in node.values
         )
-    else:
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _string_template(node.left)
+        right = _string_template(node.right)
+        if left is not None or right is not None:
+            return (left if left is not None else "{value}") + (
+                right if right is not None else "{value}"
+            )
+    return None
+
+
+def _statement_literal(node: ast.AST) -> bool:
+    value = _string_template(node)
+    if value is None:
         return False
     value = value.lstrip()
     while comment := _SQL_COMMENT.match(value):
         value = value[comment.end():].lstrip()
-    return _SQL_STATEMENT.match(value) is not None
+    return bool(
+        _SQL_STATEMENT.match(value)
+        and (value.split(None, 1)[0].isupper() or _SQL_CLUE.search(value))
+    )
 
 
 def _registered_function_spans(
@@ -728,7 +749,7 @@ def _inside_spans(line: int, spans: tuple[tuple[int, int], ...]) -> bool:
 
 def _raw_sql_call(node: ast.Call) -> str | None:
     parts = _attribute_parts(node.func)
-    if not parts or not any(_is_string_expression(arg) for arg in node.args):
+    if not parts or not any(_string_template(arg) is not None for arg in node.args):
         return None
     name = parts[-1]
     if name == "sql":
@@ -740,14 +761,6 @@ def _raw_sql_call(node: ast.Call) -> str | None:
     if name == "selectExpr":
         return "selectExpr(...)"
     return None
-
-
-def _is_string_expression(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.JoinedStr)
-        or isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-    )
 
 
 def _attribute_parts(node: ast.AST) -> tuple[str, ...]:

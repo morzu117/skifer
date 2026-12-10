@@ -546,6 +546,10 @@ def test_lint_flags_author_sql_in_project_python(tmp_path):
     'async def example():\n    "SELECT id FROM orders"',
     'message = "Create silver.filtered_orders using the installed Skifer runtime."',
     'message = "Create the output"',
+    'message = "create the output"',
+    'message = "Select the config values from cache"',
+    'message = "Update completed"',
+    'message = "Delete failed: retry"',
     'message = "With care"',
     'message = "select the rows"',
     'message = "Update notes"',
@@ -557,16 +561,45 @@ def test_lint_ignores_docstrings_and_prose(tmp_path, source):
 
 
 @pytest.mark.parametrize("statement", [
-    "-- comment\n /* next */ SELECT * FROM orders",
-    "WITH orders AS (SELECT 1) SELECT * FROM orders",
-    "insert into orders values (1)",
-    "update orders set amount = 0",
+    "select a from t",
     "delete from orders",
     "merge into orders using updates",
     "create or replace temp view orders as select 1",
     "drop table orders",
     "alter table orders add amount int",
     "truncate table orders",
+    "Select the config values from cache.",
+])
+def test_statement_pattern_requires_a_sql_clue(tmp_path, statement):
+    _write(_project(tmp_path) / "helper.py", f"query = {statement!r}")
+    assert "script.raw_sql" not in _codes(lint_project(tmp_path))
+
+
+@pytest.mark.parametrize("statement", [
+    "select * from t",
+    "select a, b from t",
+    "select t.id from t",
+    "select a from t;",
+    "select a from t WHERE active",
+    "select a from t JOIN u on true",
+    "select a from t GROUP BY a",
+    "insert INTO t values 1",
+    "insert into t VALUES 1",
+    "update t SET a = 1",
+    "SELECT a FROM t",
+    "delete from t where id = 1",
+    "with x as (select 1) select * from x",
+    "CREATE TABLE x AS SELECT 1",
+    "-- comment\n /* next */ SELECT * FROM orders",
+    "WITH orders AS (SELECT 1) SELECT * FROM orders",
+    "insert into orders values (1)",
+    "update orders set amount = 0",
+    "DELETE from orders",
+    "MERGE into orders using updates",
+    "CREATE or replace temp view orders as select 1",
+    "DROP table orders",
+    "ALTER table orders add amount int",
+    "TRUNCATE table orders",
 ])
 def test_script_sql_uses_environment_waiver(tmp_path, statement):
     root = _project(tmp_path, "default_env: DEV\nenvironments:\n  dev:\n    allow_raw_sql: true\n")
@@ -574,6 +607,18 @@ def test_script_sql_uses_environment_waiver(tmp_path, statement):
     report = lint_project(root)
     assert report.exit_code == 0
     assert [d.severity for d in report.diagnostics if d.code == "script.raw_sql"] == ["warning"]
+
+
+@pytest.mark.parametrize("expression", [
+    '"SELECT a FROM " + table',
+    '"SELECT " + col + " FROM t"',
+    'df.filter("amount > " + str(x))',
+    'df.where(column + " > 0")',
+    'b"SELECT a FROM t"',
+])
+def test_script_sql_string_expressions(tmp_path, expression):
+    _write(_project(tmp_path) / "helper.py", f"result = {expression}")
+    assert _codes(lint_project(tmp_path)).count("script.raw_sql") == 1
 
 
 def test_registered_rule_keeps_its_own_sql_diagnostic(tmp_path):
@@ -607,11 +652,15 @@ def test_example_project_has_no_script_raw_sql(root, capsys):
 
 
 @pytest.mark.parametrize(("config", "severity"), [
-    ("environments: {local: {allow_raw_sql: true}}", "warning"),
-    ("environments: {local: {allow_raw_sql: true}, prod: {}}", "error"),
-    ("default_env: prod\nenvironments: {local: {allow_raw_sql: true}, prod: {}}", "error"),
+    ("environments: {dev: {allow_raw_sql: true}, prod: {allow_raw_sql: true}}", "warning"),
+    ("environments: {dev: {allow_raw_sql: true}, prod: {}}", "error"),
+    ("default_env: dev\nenvironments: {dev: {allow_raw_sql: true}, prod: {allow_raw_sql: false}}", "error"),
+    ("default_env: prod\nenvironments: {dev: {allow_raw_sql: true}, prod: {allow_raw_sql: false}}", "error"),
+    ("environments: {dev: {allow_raw_sql: 'true'}}", "error"),
+    ("environments: {}", "error"),
+    ("{}", "error"),
 ])
-def test_script_sql_waiver_selects_the_project_environment(tmp_path, config, severity):
+def test_script_sql_waiver_requires_every_environment(tmp_path, config, severity):
     root = _project(tmp_path, config)
     _write(root / "run.py", 'cursor.execute("SELECT id FROM orders")')
     findings = [d for d in lint_project(root).diagnostics if d.code == "script.raw_sql"]

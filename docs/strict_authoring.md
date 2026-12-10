@@ -28,14 +28,14 @@ configuration could not be used.
 In project Python files, including helper modules and Python notebook cells, `script.raw_sql`
 reports statement-shaped strings such as `query = "SELECT id FROM orders"` at their definition.
 It skips leading SQL comments and ignores docstrings. It also reports string arguments to
-`.sql()`, `.execute()`, `expr()` and `selectExpr()`, and a literal or f-string used as the
+`.sql()`, `.execute()`, `expr()` and `selectExpr()`, and a string or bytes literal, f-string, or string concatenation used as the
 first argument to `.filter()` or `.where()`. Registered rule bodies have their own rule checks.
 Move the query into a pipeline YAML. For example, replace `df.filter("amount > 0")` with
 the typed filter `amount:greater_than:0` or use a Column predicate in a registered rule.
 
-These script findings are errors by default. They become warnings when the configured
-`default_env` (or the sole environment if no default is named) sets `allow_raw_sql: true`.
-With multiple environments and no selected default, the lint uses the strict policy.
+These script findings are errors by default. They become warnings only if the project declares
+at least one environment and every declared environment explicitly sets the boolean
+`allow_raw_sql: true`, regardless of `default_env`.
 
 For projects created by `skifer init`, the lint compares the provider keys recorded in
 `.skifer/init.json` with the `providers` mapping in `config.yaml`. A missing key produces
