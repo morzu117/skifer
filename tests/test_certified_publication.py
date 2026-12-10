@@ -1,5 +1,7 @@
 """Staging identity tests for Plan 29 certified publication."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from threading import Lock
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -2000,6 +2002,7 @@ class TestSparkCertifiedPublication(CertifiedPublicationConformance):
         self.spark = spark
         self.backend = SparkBackend(spark)
         self.target_fqn = "default.certified_" + uuid4().hex
+        self.reader_stores = {}
         self.db_path = str(tmp_path / "certification.db")
         self.store = SqliteCertificationStore(self.db_path)
         self.definition = _definition()
@@ -2053,12 +2056,31 @@ class TestSparkCertifiedPublication(CertifiedPublicationConformance):
         return self.store.get_run(run.run_id).state
 
     @contextmanager
+    def foreign_validation(self, run, foreign_run, kind):
+        method = "get_validation_records" if kind == "records" else "get_check_results"
+        records = getattr(self.store, method)(run.run_id)
+        with patch.object(self.store, method, return_value=[
+            replace(record, run_id=foreign_run.run_id) for record in records
+        ]):
+            yield
+
+    @property
+    def writer_connection(self):
+        return self.spark
+
+    def read_on(self, connection):
+        store = self.store if connection is self.spark else self.reader_stores[connection]
+        return self._visible(connection, store)
+
+    @contextmanager
     def second_connection(self):
         session = self.spark.newSession()
         store = SqliteCertificationStore(self.db_path)
         try:
-            yield lambda: self._visible(session, store)
+            self.reader_stores[session] = store
+            yield session
         finally:
+            del self.reader_stores[session]
             store.close()
 
     @contextmanager
@@ -2087,6 +2109,45 @@ class TestSparkCertifiedPublication(CertifiedPublicationConformance):
         with patch.object(self.publisher, "atomic", True):
             with pytest.raises(AssertionError, match="Inconsistent publication visible to second connection"):
                 self.test_atomic_publication()
+
+    def test_kit_detects_early_atomic_fault(self):
+        @contextmanager
+        def before_write(callback):
+            with patch.object(self.backend, "write_table", side_effect=lambda *args: callback()):
+                yield
+
+        self.expected_atomic = True
+        with patch.object(self.publisher, "atomic", True), patch.object(self, "after_replacement", before_write):
+            with pytest.raises(AssertionError, match="Fault occurred before physical replacement"):
+                self.test_atomic_publication()
+
+    def test_kit_detects_writer_as_reader(self):
+        self.expected_atomic = True
+        with patch.object(self.publisher, "atomic", True), patch.object(
+            self, "second_connection", return_value=nullcontext(self.spark)
+        ):
+            with pytest.raises(AssertionError, match="Second connection is the writer session"):
+                self.test_atomic_publication()
+
+    def test_kit_detects_two_successful_writers(self):
+        lock = Lock()
+
+        class IgnoresStalePredecessor(SparkCertifiedPublisher):
+            concurrent_writers = True
+
+            def commit_validated(self, run, validation, expected_previous):
+                with lock:
+                    latest = self.store.get_latest_promoted(run.target_fqn)
+                    return super().commit_validated(run, validation, latest.run_id if latest else None)
+
+        @contextmanager
+        def writer():
+            with self.second_connection() as session:
+                yield session, IgnoresStalePredecessor(SparkBackend(session), self.reader_stores[session])
+
+        with patch.object(self.publisher, "concurrent_writers", True), patch.object(self, "writer", writer):
+            with pytest.raises(AssertionError, match="Concurrent writers did not produce exactly one winner"):
+                self.test_concurrent_publication()
 
     def test_kit_detects_missing_certification(self):
         class LosesCertification(SparkCertifiedPublisher):

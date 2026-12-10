@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 49.10 (part A, re-dev 1) — The certified publication kit probes uncommitted replacement visibility, recovery and independent writer conflicts. Spark requires external writer serialization, checks validation ownership and enforces the original predecessor on replay.
 - Plan 50.16 (re-dev 1) — Script lint checks SQL clues to avoid flagging prose and recognizes concatenations and bytes literals.
 - Plan 50.16 — Projects that previously passed `skifer lint` can now receive `script.raw_sql` errors for SQL statement strings in Python helpers or scripts and for string predicates in `.filter()` or `.where()`. These findings are warnings only when every declared environment enables the raw SQL waiver.
 - Plan 50.14 — The generated orders notebook runs from a clean project copy. Opening a DuckDB or Spark binding prepares its missing source table from the packaged CSV and reuses an existing table.

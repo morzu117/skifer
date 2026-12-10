@@ -136,8 +136,13 @@ l'inscription définitive de la certification. Le refus de
 
 Les garanties sont publiées par surface. Sur Spark, le remplacement et
 l'événement `PROMOTED` sont deux écritures successives. Le profil est non
-atomique et les producteurs indépendants doivent sérialiser leurs publications.
+atomique (`atomic = False`). Le verrou Spark est local au processus
+et les producteurs indépendants doivent sérialiser leurs publications
+(`concurrent_writers = False`). Une surface déclarant `concurrent_writers = True`
+doit départager deux écrivains sur deux connexions ayant lu le même prédécesseur.
 DuckDB est la première surface prévue pour le profil atomique. Sa qualification
-exige une panne entre les deux écritures et une lecture depuis une seconde
-connexion. La partie A livre le protocole et le kit. L'entrée gouvernée relève
+exige que l’écrivain lise la nouvelle cible avant la panne, tandis qu’une seconde
+connexion voit encore l’ancienne publication. Après réouverture, la cible et le
+certificat doivent appartenir au même run. Le rejeu doit rendre la nouvelle
+publication visible. La partie A livre le protocole et le kit. L'entrée gouvernée relève
 de la partie B et la qualification DuckDB du point 49.11.

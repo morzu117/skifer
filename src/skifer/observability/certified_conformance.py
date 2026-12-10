@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest import SkipTest
 from uuid import uuid4
 
@@ -60,8 +62,25 @@ class CertifiedPublicationConformance:
         """Return stored rows as dictionaries, or None for an absent table."""
         raise NotImplementedError
 
+    @property
+    def writer_connection(self):
+        """The underlying writer session, usable with read_on()."""
+        raise NotImplementedError
+
+    def read_on(self, connection):
+        """Read target ids and certified run through this exact session, including its own writes."""
+        raise NotImplementedError
+
+    def writer(self):
+        """Open an independent writer in the calling thread, yielding (connection, publisher)."""
+        raise NotImplementedError
+
+    def foreign_validation(self, run, foreign_run, kind):
+        """Expose validation 'records' or 'results' for run with only their run_id changed."""
+        raise NotImplementedError
+
     def second_connection(self):
-        """Context manager opening an independent reader yielding a fresh visible() read per call."""
+        """Context manager opening an independent storage session for read_on()."""
         raise NotImplementedError
 
     def after_replacement(self, callback):
@@ -110,6 +129,7 @@ class CertifiedPublicationConformance:
         _check(self.visible() == ((1,), run.run_id), "Replay changed publication")
 
     def _expect_refusal(self, run, previous, error_type, message):
+        state = self.stored_state(run)
         before = self.visible(), self.replacements(), self.rows(run.staging_fqn)
         try:
             self.publisher.commit_validated(run, self.definition, previous)
@@ -117,11 +137,19 @@ class CertifiedPublicationConformance:
             _check(message in str(exc), "Unexpected publication refusal")
         else:
             raise AssertionError(f"Missing refusal: {message}")
-        _check(self.stored_state(run) == "STAGED", "Refusal advanced run")
+        _check(self.stored_state(run) == state, "Refusal advanced run")
         _check(
             before == (self.visible(), self.replacements(), self.rows(run.staging_fqn)),
             "Refusal changed target, certification or staging",
         )
+
+    def test_foreign_validation(self):
+        other = self._stage(1)
+        run = self._stage(2)
+        self.validate(run)
+        for kind in ("records", "results"):
+            with self.foreign_validation(run, other, kind):
+                self._expect_refusal(run, None, ValueError, "Validation belongs to another run")
 
     def test_incomplete_validation(self):
         run = self._stage(2)
@@ -146,6 +174,15 @@ class CertifiedPublicationConformance:
             self.visible() == ((2,), run.run_id),
             "Successor missing definitive certification",
         )
+
+        self._expect_refusal(
+            run, None, ConcurrentPublicationConflict, "Concurrent publication conflict"
+        )
+        count = self.replacements()
+        self._commit(run, first.run_id)
+        self._commit(first, None)
+        _check(self.replacements() == count, "Replay doubled promotion")
+        _check(self.visible() == ((2,), run.run_id), "Replay changed publication")
 
     def test_failed_validation_and_quarantine(self):
         good = self._first()
@@ -186,6 +223,48 @@ class CertifiedPublicationConformance:
             "Incorrect atomic publication profile",
         )
 
+        _check(
+            type(getattr(self.publisher, "concurrent_writers", None)) is bool,
+            "Missing concurrent writers profile",
+        )
+
+    def test_concurrent_publication(self):
+        self.test_declared_profile()
+        if not self.publisher.concurrent_writers:
+            raise SkipTest("Independent writers require external serialization")
+        first = self._first()
+        candidates = [self._stage(2), self._stage(3)]
+        for run in candidates:
+            self.validate(run)
+        ready = Barrier(2)
+        connections = [None, None]
+
+        def publish(index):
+            run = candidates[index]
+            with self.writer() as (connection, publisher):
+                connections[index] = connection
+                rows, previous = self.read_on(connection)
+                ready.wait(timeout=30)
+                _check(connections[0] is not connections[1], "Writers share a connection")
+                _check((rows, previous) == ((1,), first.run_id), "Writers read different predecessors")
+                try:
+                    result = publisher.commit_validated(run, self.definition, previous)
+                except ConcurrentPublicationConflict as exc:
+                    _check(str(exc) == "Concurrent publication conflict", "Unexpected writer conflict")
+                    return False
+                _check(result.run_id == run.run_id and result.state == RunState.PROMOTED,
+                       "Promotion identity lost")
+                return True
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(publish, range(2)))
+        _check(sum(outcomes) == 1, "Concurrent writers did not produce exactly one winner")
+        winner = outcomes.index(True)
+        _check(self.visible() == ((2 + winner,), candidates[winner].run_id)
+               and self.stored_state(candidates[winner]) == "PROMOTED"
+               and self.stored_state(candidates[1 - winner]) != "PROMOTED",
+               "Concurrent publication certified the wrong content")
+
     def test_atomic_publication(self):
         self.test_declared_profile()
         if not self.publisher.atomic:
@@ -194,11 +273,22 @@ class CertifiedPublicationConformance:
         run = self._stage(2)
         self.validate(run)
         old = ((1,), first.run_id)
-        observations = []
-        with self.second_connection() as read:
+        new = ((2,), run.run_id)
+        count = self.replacements()
+        with self.second_connection() as reader:
+            _check(reader is not self.writer_connection, "Second connection is the writer session")
+            interrupted = False
 
             def fail():
-                observations.append(read())
+                nonlocal interrupted
+                # The replacement itself is the isolation probe. A counter alone
+                # could advance on entry to write_table, before it changed data.
+                _check(self.replacements() == count + 1
+                       and self.read_on(self.writer_connection) == (new[0], old[1]),
+                       "Fault occurred before physical replacement")
+                _check(self.read_on(reader) == old,
+                       "Inconsistent publication visible to second connection")
+                interrupted = True
                 raise _InjectedFailure()
 
             with self.after_replacement(fail):
@@ -207,15 +297,11 @@ class CertifiedPublicationConformance:
                 except _InjectedFailure:
                     pass
                 else:
-                    raise AssertionError(
-                        "Replacement fault did not interrupt publication"
-                    )
-            _check(
-                observations == [old] and read() == old,
-                "Inconsistent publication visible to second connection",
-            )
+                    raise AssertionError("Replacement fault did not interrupt publication")
+            _check(interrupted, "Replacement fault was not observed")
+
+        with self.second_connection() as reader:
+            _check(reader is not self.writer_connection, "Second connection is the writer session")
+            _check(self.read_on(reader) in (old, new), "Mixed publication after recovery")
             self._commit(run, first.run_id)
-            _check(
-                read() == ((2,), run.run_id),
-                "Committed publication invisible to second connection",
-            )
+            _check(self.read_on(reader) == new, "Committed publication invisible to second connection")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import Lock
 from typing import Any, Protocol, Sequence
 from uuid import UUID
@@ -35,6 +36,11 @@ class CertifiedPublisher(Protocol):
         ...
 
     @property
+    def concurrent_writers(self) -> bool:
+        """Whether independent writers arbitrate the predecessor without external locking."""
+        ...
+
+    @property
     def staging_schema(self) -> str: ...
 
     @property
@@ -55,7 +61,8 @@ class CertifiedPublisher(Protocol):
         """Promote and register once, using persisted validation for this run and definition.
 
         expected_previous identifies the last promoted run, or None for a first
-        publication. Replaying a completed commit must never replace a target again.
+        publication. A replay must match the committed predecessor or raise
+        ConcurrentPublicationConflict. A matching replay never replaces the target.
         """
         ...
 
@@ -67,15 +74,68 @@ class CertifiedPublisher(Protocol):
     ) -> QuarantineResult: ...
 
 
+class _PromotionStore:
+    """Bind the predecessor to the definitive event and check ownership on each evidence read."""
+
+    def __init__(self, store, expected_previous):
+        self.store = store
+        self.expected_previous = expected_previous
+
+    def get_run(self, run_id):
+        return self.store.get_run(run_id)
+
+    def append_run_event(self, event):
+        if event.state == RunState.PROMOTED.value:
+            # One durable write for the certificate and its replay precondition.
+            event = replace(event, event_id=f"{event.event_id}:after:{self.expected_previous}")
+        self.store.append_run_event(event)
+
+    @staticmethod
+    def _owned(records, run_id):
+        if any(record.run_id != run_id for record in records):
+            raise ValueError("Validation belongs to another run")
+        return records
+
+    def get_validation_records(self, run_id):
+        return self._owned(self.store.get_validation_records(run_id), run_id)
+
+    def get_check_results(self, run_id):
+        return self._owned(self.store.get_check_results(run_id), run_id)
+
+
+def _committed_predecessor(store, event):
+    prefix = f"{event.run_id}:PROMOTED:after:"
+    if event.event_id.startswith(prefix):
+        predecessor = event.event_id[len(prefix):]
+        return None if predecessor == "None" else predecessor
+
+    # Older events predate the explicit predecessor. History is newest first.
+    limit = 50
+    while True:
+        history = store.list_history(event.target_fqn, limit)
+        found = False
+        for entry in history:
+            if found and entry.state == RunState.PROMOTED.value:
+                return entry.run_id
+            found = entry.event_id == event.event_id or found
+        if len(history) < limit:
+            if found:
+                return None
+            raise ConcurrentPublicationConflict()
+        limit *= 2
+
+
 class SparkCertifiedPublisher:
     """Historical two-write profile. Independent Spark writers require external serialization.
 
+    The lock is process-local.
     The legacy helpers create the namespaces on first write, keep the staged
     table for recovery, and drop it after promotion or successful quarantine.
     Quarantine snapshots remain available to the operator.
     """
 
     atomic = False
+    concurrent_writers = False
     staging_schema = "_skifer_staging"
     quarantine_schema = "_skifer_quarantine"
     _lock = Lock()
@@ -114,11 +174,16 @@ class SparkCertifiedPublisher:
     def commit_validated(self, run, validation, expected_previous):
         with self._lock:
             current = self._stored_run(run, validation)
-            if current.state != RunState.PROMOTED.value:
+            if current.state == RunState.PROMOTED.value:
+                if _committed_predecessor(self.store, current) != expected_previous:
+                    raise ConcurrentPublicationConflict()
+            else:
                 latest = self.store.get_latest_promoted(run.target_fqn)
                 if (latest.run_id if latest else None) != expected_previous:
                     raise ConcurrentPublicationConflict()
-            return promote_staging(self.backend, run, validation, self.store)
+            return promote_staging(
+                self.backend, run, validation, _PromotionStore(self.store, expected_previous)
+            )
 
     def quarantine(self, run, definition, results):
         with self._lock:
