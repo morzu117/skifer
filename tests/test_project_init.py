@@ -33,6 +33,7 @@ def snapshot(root):
 def test_init_is_idempotent(tmp_path):
     root = tmp_path / "new" / "project"
     assert cli(tmp_path, "init", str(root)).returncode == 0
+    assert json.loads((root / project_init.MANIFEST).read_bytes())["providers"] == ["duckdb", "spark"]
     before = snapshot(root)
     assert cli(root, "init").returncode == 0
     assert cli(root, "init", "--update").returncode == 0
@@ -209,6 +210,10 @@ def test_refresh_dual_provider_project(tmp_path, monkeypatch, edited, revision):
 
 
 def assert_refresh_result(root, tmp_path, edited):
+    manifest = root / project_init.MANIFEST
+    state = json.loads(manifest.read_bytes())
+    del state["providers"]  # Historical manifests recorded only resource hashes.
+    manifest.write_bytes(project_init._json_bytes(state))
     if edited:
         with (root / edited).open("ab") as output:
             output.write(b"\n")

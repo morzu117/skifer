@@ -6,6 +6,8 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+import yaml
+
 from skifer.authoring import AGENT_BLOCKS, pipeline_schema_json
 
 MANIFEST = ".skifer/init.json"
@@ -148,7 +150,8 @@ def init_project(root: Path, *, update: bool = False) -> None:
             ignore += b"\n"
         ignore += b".env\n"
     desired[".gitignore"] = ignore
-    desired[MANIFEST] = _json_bytes({"version": 1, "sha256": hashes})
+    providers = sorted(yaml.safe_load(desired["config.yaml"])["providers"])
+    desired[MANIFEST] = _json_bytes({"version": 1, "sha256": hashes, "providers": providers})
     existing[MANIFEST] = manifest
 
     for name, content in desired.items():

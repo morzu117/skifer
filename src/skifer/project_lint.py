@@ -17,6 +17,7 @@ import yaml
 from skifer.core.authoring_policy import check_authoring_details as check_authoring
 from skifer.core.rule_policy import analyze_rule_file
 from skifer.core.schema_loader import load_schema
+from skifer.project_init import MANIFEST
 
 
 Severity = Literal["error", "warning", "info"]
@@ -147,6 +148,8 @@ def lint_project(root: Path) -> LintReport:
         elif suffix == ".ipynb":
             diagnostics.extend(_lint_notebook(path, project_root))
 
+    config, _ = yaml_documents.get(project_root / "config.yaml", (None, ""))
+    diagnostics.extend(_lint_removed_providers(project_root, config))
     diagnostics.extend(_lint_tracked_files(project_root))
     unique = {
         (
@@ -166,6 +169,30 @@ def lint_project(root: Path) -> LintReport:
         )
     )
     return LintReport(project_root, ordered)
+
+
+def _lint_removed_providers(root: Path, config: object) -> list[LintDiagnostic]:
+    if not isinstance(config, dict):
+        return []
+    try:
+        manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return []
+    expected = manifest.get("providers") if isinstance(manifest, dict) else None
+    if not isinstance(expected, list):
+        return []
+    declared = config.get("providers")
+    if not isinstance(declared, dict):
+        declared = {}
+    return [
+        LintDiagnostic(
+            "config.provider_removed", "warning", "config.yaml", f"providers.{key}",
+            f"Provider '{key}' installed by skifer init is missing.",
+            f"Restore '{key}' in config.yaml or run skifer init --update, "
+            "which reports a conflict if config.yaml has been modified.",
+        )
+        for key in expected if isinstance(key, str) and key not in declared
+    ]
 
 
 def format_text_report(report: LintReport) -> str:

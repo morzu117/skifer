@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from skifer import open_project
 from skifer.services import binding as api
 from skifer.core.connector import ExecutionContract, RowsContract
 
@@ -39,6 +40,25 @@ SPEC = {
     "options": {"schema": "silver"},
     "environments": ["dev", "prod"],
 }
+
+
+def test_unknown_provider_lists_declared_providers(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKIFER_PROVIDER", "missing")
+    path = tmp_path / "config.yaml"
+    providers = {"spark": SPEC, "duckdb": dict(SPEC, options={"token": "x"})}
+    path.write_text(yaml.safe_dump({"providers": providers}, sort_keys=False))
+    with pytest.raises(api.BindingConfigError) as error, open_project(tmp_path):
+        pass
+    assert str(error.value) == "Supply provider credentials through the environment."
+
+    providers["duckdb"] = dict(SPEC, options={"schema": "private-marker"})
+    path.write_text(yaml.safe_dump({"providers": providers}, sort_keys=False))
+    with pytest.raises(api.BindingConfigError) as error, open_project(tmp_path):
+        pass
+    assert str(error.value) == (
+        "Unknown provider key. Select a configured provider with SKIFER_PROVIDER. "
+        "Declared providers: duckdb, spark."
+    )
 
 
 def test_explicit_selection_without_probe(tmp_path, factory):

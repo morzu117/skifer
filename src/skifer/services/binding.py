@@ -400,7 +400,11 @@ def _open_binding_file(config, provider, environ, *, legacy):
             return legacy(config)
         raise BindingConfigError("Select a configured provider with SKIFER_PROVIDER.")
     if not isinstance(key, str) or key not in providers:
-        raise BindingConfigError("Unknown provider key. Select a configured provider with SKIFER_PROVIDER.")
+        declared_keys = ", ".join(sorted(providers)) or "(none)"
+        raise BindingConfigError(
+            "Unknown provider key. Select a configured provider with SKIFER_PROVIDER. "
+            f"Declared providers: {declared_keys}."
+        )
 
     spec = providers[key]
     # Snapshot only this provider's stages before acquiring any resources.

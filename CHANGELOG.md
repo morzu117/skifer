@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+- Plan 50.15 — `skifer lint` warns when a provider recorded by `skifer init` is missing from `config.yaml`. Selecting an unknown provider lists the declared provider keys in sorted order.
 
 - Plan 50.9 — Run the CLI with `python -m skifer` when the `skifer` console script is outside your `PATH`.
 

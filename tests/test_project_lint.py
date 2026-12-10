@@ -8,9 +8,11 @@ from pathlib import Path
 import subprocess
 
 import pytest
+import yaml
 
 import skifer.project_lint as project_lint
 from skifer.cli import run_lint
+from skifer.project_init import MANIFEST, init_project
 from skifer.project_lint import lint_project
 
 
@@ -28,6 +30,40 @@ def _write(path: Path, source: str) -> Path:
 
 def _codes(report) -> list[str]:
     return [diagnostic.code for diagnostic in report.diagnostics]
+
+
+@pytest.fixture
+def initialised_config(tmp_path):
+    init_project(tmp_path)
+    return yaml.safe_load((tmp_path / "config.yaml").read_text())
+
+
+def test_lint_warns_when_an_initialised_provider_is_removed(tmp_path, initialised_config):
+    del initialised_config["providers"]["spark"]
+    _write(tmp_path / "config.yaml", yaml.safe_dump(initialised_config))
+    report = lint_project(tmp_path)
+    warning, = (item for item in report.diagnostics if item.code == "config.provider_removed")
+    assert report.exit_code == 0
+    assert (warning.severity, warning.file, warning.location) == ("warning", "config.yaml", "providers.spark")
+    assert "spark" in warning.message
+    assert "Restore" in warning.remedy and "skifer init --update" in warning.remedy
+    assert "conflict" in warning.remedy
+
+
+def test_lint_does_not_warn_on_an_added_provider(tmp_path, initialised_config):
+    initialised_config["providers"]["extra"] = initialised_config["providers"]["duckdb"]
+    _write(tmp_path / "config.yaml", yaml.safe_dump(initialised_config))
+    assert "config.provider_removed" not in _codes(lint_project(tmp_path))
+
+
+def test_old_manifest_without_providers_is_silent(tmp_path, initialised_config):
+    manifest = tmp_path / MANIFEST
+    state = json.loads(manifest.read_bytes())
+    del state["providers"]
+    _write(manifest, json.dumps(state))
+    del initialised_config["providers"]["spark"]
+    _write(tmp_path / "config.yaml", yaml.safe_dump(initialised_config))
+    assert "config.provider_removed" not in _codes(lint_project(tmp_path))
 
 
 def test_lint_from_nested_scripts_layout(tmp_path, monkeypatch, capsys):

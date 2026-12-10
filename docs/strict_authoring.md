@@ -25,6 +25,12 @@ skifer lint --json
 `0` means the inventory is clean, `1` reports findings, and `2` means the invocation or project
 configuration could not be used.
 
+For projects created by `skifer init`, the lint compares the provider keys recorded in
+`.skifer/init.json` with the `providers` mapping in `config.yaml`. A missing key produces
+a `config.provider_removed` warning and, on its own, exit code `0`. Restore the named provider
+or run `skifer init --update` to identify a conflict in an edited `config.yaml`. You can add
+your own providers freely. Older manifests gain the provider list on the next successful update.
+
 ## Migrate each author-SQL gate
 
 | Legacy gate | Strict migration |
