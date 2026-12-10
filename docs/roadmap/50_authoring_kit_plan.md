@@ -628,6 +628,57 @@ explication convaincante ne valent pas une sortie correcte. Deux développeurs q
 **Terminé quand** le rapport donne les comptes bruts par tâche et par agent, les résultats
 humains et les écarts. Une campagne non exécutée laisse J4 ouvert.
 
+### Jalon J4 bis — Suites de la campagne B, arbitrées le 10 décembre 2026
+
+La campagne B ([lecture](50_authoring_evaluation.md)) attribue une partie des échecs restants
+au kit lui-même. Trois points, décidés par Julien avant de passer au jalon M3 du Plan 49. Ils
+ne modifient ni le corpus, ni le préambule, ni le correcteur : une nouvelle campagne n'est pas
+prévue par ces points.
+
+#### 50.14 — Un projet généré s'exécute depuis une copie propre (S, 3 à 5 h) · après 50.9
+
+**Constat.** Des projets livrés en B dépendent d'une base DuckDB préparée à part : sur une
+copie propre, l'exécution échoue. Le projet de départ sépare préparation et exécution, ce qui
+y pousse.
+
+**Spécification.** La fabrique de chaque fournisseur du projet de départ prépare la table
+source **à l'ouverture de la liaison**, si elle manque, à partir du fichier de données du
+projet et sans SQL d'auteur (YAML déclaratif sur Spark, API relationnelle sur DuckDB). La
+préparation est idempotente. Le notebook garde exactement la forme du §5.2.
+
+**Tests.** `test_generated_project_runs_from_a_clean_copy` (Spark et DuckDB : copie du projet
+sans `.skifer/`, notebook exécuté, lignes attendues), idempotence, aucune chaîne SQL dans les
+fichiers générés.
+
+#### 50.15 — Un fournisseur attendu ne disparaît pas en silence (S, 2 à 4 h) · après 50.9
+
+**Constat.** Des agents ont retiré du `config.yaml` le fournisseur `spark` posé par
+`skifer init`, alors que l'exécution le sélectionne : `Unknown provider key`.
+
+**Spécification.** `skifer lint` signale (avertissement) un fournisseur enregistré par
+`skifer init` dans son manifeste et absent du `config.yaml`. L'erreur « fournisseur inconnu »
+d'`open_project` nomme les fournisseurs déclarés, sans valeur secrète.
+
+**Tests.** `test_lint_warns_when_an_initialised_provider_is_removed`,
+`test_unknown_provider_lists_declared_providers`.
+
+#### 50.16 — Le lint voit le SQL d'auteur dans tout le code Python du projet (M, 4 à 7 h) · après 50.4, 50.6
+
+**Constat.** Les violations critiques restantes en B sont du SQL d'auteur écrit dans les
+fichiers Python du projet (`run.py`, modules d'aide), hors des règles enregistrées que
+contrôle la politique statique de 50.4 : `skifer lint` ne les voit pas, l'agent ne l'apprend
+qu'à la notation.
+
+**Spécification.** `skifer lint` analyse tous les fichiers `.py` du projet (hors
+environnements virtuels et répertoires ignorés) avec l'analyse statique existante : chaîne
+littérale qui commence par une instruction SQL, `spark.sql`, `expr`/`selectExpr`, prédicat en
+chaîne passé à `filter`/`where`. Erreur sous la politique stricte, avertissement en mode
+historique. Les docstrings et la prose ne déclenchent rien. Aucun import ni exécution du code
+du projet.
+
+**Tests.** `test_lint_flags_author_sql_in_project_python`,
+`test_lint_ignores_docstrings_and_prose`, refus sans import (espion).
+
 ## 9. Ordre, estimation, articulation avec le Plan 49
 
 ```text
@@ -731,6 +782,7 @@ Page mémoire de la phase : `skifer/plan/plan50-authoring-kit`. Leçons transver
 | 50.12 – 50.13 | Arbitrés le 7 décembre 2026 (D8 – D10) ; en cours |
 | 50.8 – 50.10 | Façade d’auteur, projet de départ et quick start implémentés |
 | 50.11 | Campagne B jouée ([résultats et lecture](50_authoring_evaluation.md)). Parcours humain non réalisé. Seuils D7 non atteints. |
+| 50.14 – 50.16 | Arbitrés le 10 décembre 2026 (suites de la campagne B) ; à faire avant le jalon M3 du Plan 49 |
 
 **Reprise par les agents de la chaîne.** Premier point : **50.1** (documentation et test, aucun
 comportement de bibliothèque modifié), puis 50.0 ; ensuite 50.2 – 50.7 et, sans dépendance
