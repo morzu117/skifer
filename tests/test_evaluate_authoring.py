@@ -116,6 +116,48 @@ def test_grader_rejects_hardcoded_output():
     assert trial.verdict == "failure"
 
 
+def test_grade_runs_console_validation_from_evaluated_installation(tmp_path, monkeypatch):
+    case = CASES / "01_filter_select"
+    project = tmp_path / "project"
+    grader.shutil.copytree(case / "fixtures" / "reference", project)
+    run = project / "run.py"
+    run.write_text(
+        'import subprocess\nsubprocess.run(["skifer", "validate", "pipeline.yaml"], check=True)\n'
+        + run.read_text()
+    )
+    launcher_bin = tmp_path / "launcher-bin"
+    launcher_bin.mkdir()
+    other_skifer = launcher_bin / "skifer"
+    other_skifer.write_text("#!/bin/sh\nexit 97\n")
+    other_skifer.chmod(0o755)
+    monkeypatch.setenv("PATH", str(launcher_bin) + grader.os.pathsep + grader.os.environ["PATH"])
+
+    trial = grader.grade(case / "case.yaml", project, python=sys.executable, timeout=180)
+    assert trial.verdict == "success", trial.reasons
+
+
+@pytest.mark.parametrize("is_venv", [False, True])
+def test_safe_environment_exposes_scripts_and_filters_launcher_secrets(tmp_path, monkeypatch, is_venv):
+    scripts = tmp_path / "bin"
+    scripts.mkdir()
+    python = scripts / "python"
+    python.symlink_to(sys.executable)
+    if is_venv:
+        (tmp_path / "pyvenv.cfg").touch()
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.setenv("PATH", "/launcher/bin")
+    forbidden = ["OPENAI_API_KEY", "DATABRICKS_HOST", "PRIVATE_TOKEN", "SPARK_REMOTE"]
+    for key in forbidden:
+        monkeypatch.setenv(key, "filtered")
+    case, _ = grader._load_case(CASES / "01_filter_select" / "case.yaml")
+
+    environment = grader._safe_environment(grader._bindings(case)[0], str(python))
+
+    assert environment["PATH"].split(grader.os.pathsep) == [str(scripts), "/launcher/bin"]
+    assert environment.get("VIRTUAL_ENV") == (str(tmp_path) if is_venv else None)
+    assert not set(forbidden).intersection(environment)
+
+
 def test_run_project_grades_reference_without_copied_spark_state(tmp_path):
     case = CASES / "01_filter_select"
     project = tmp_path / "reference-with-runtime-state"
@@ -1315,6 +1357,36 @@ def test_selfcheck_detects_missing_frozen_packages(tmp_path, monkeypatch, capsys
     monkeypatch.setattr(grader, "_observed_interpreter", broken)
     assert grader.main(args) == 1
     assert "import encodings, skifer" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("condition", ["B", "B-control"])
+def test_regrade_cli_reads_initialized_condition_archive(tmp_path, monkeypatch, condition):
+    conditions, frozen = _write_campaign_condition(tmp_path)
+    frozen.update(condition=condition, starter_sha256="frozen-starter-hash")
+    manifest = conditions / f"{condition}.json"
+    manifest.write_text(json.dumps(frozen))
+    archive = tmp_path / "archive"
+    trial = Path(condition) / "codex/01_filter_select/1"
+    target = archive / trial
+    target.mkdir(parents=True)
+    (target / "verdict.json").write_text('{"verdict":"failure"}')
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    (workspace / "marker").write_text(condition)
+    grader._archive_workspace(workspace, target / "workspace.tar.gz")
+
+    def fake_grade(case_file, workspace, *, python, timeout, starter_sha256):
+        assert (workspace / "marker").read_text() == condition
+        assert python == frozen["interpreter"]
+        assert starter_sha256 == frozen["starter_sha256"]
+        return grader.TrialVerdict("success", [])
+
+    monkeypatch.setattr(grader, "grade", fake_grade)
+    output = tmp_path / "output"
+    assert grader.main(["regrade", "--archive", str(archive), "--condition", str(manifest),
+                        "--output", str(output)]) == 0
+    assert json.loads((output / trial / "verdict.regraded.json").read_text())["verdict"] == "success"
+    assert not (target / "verdict.regraded.json").exists()
 
 
 def test_regrade_to_separate_output_compares_accepted_verdict(tmp_path, monkeypatch):

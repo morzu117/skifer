@@ -645,6 +645,10 @@ def _safe_environment(binding: Binding, python: str) -> dict[str, str]:
         and key not in {"SPARK_REMOTE", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
     }
     environment.update(binding.env)
+    scripts = Path(python).absolute().parent
+    environment["PATH"] = os.pathsep.join([str(scripts), environment.get("PATH", os.defpath)])
+    if (scripts.parent / "pyvenv.cfg").is_file():
+        environment["VIRTUAL_ENV"] = str(scripts.parent)
     environment["SPARK_LOCAL_IP"] = "127.0.0.1"
     environment["PYSPARK_PYTHON"] = python
     environment["PYSPARK_DRIVER_PYTHON"] = python
