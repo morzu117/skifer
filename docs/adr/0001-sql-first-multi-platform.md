@@ -134,6 +134,11 @@ et de quarantaine. Son opération de commit possède le remplacement de la cible
 l'inscription définitive de la certification. Le refus de
 `core.pipeline.publish` pour les schémas avec `data_product` reste en vigueur.
 
+Le registre de certification appartient au publisher. L’entrée gouvernée appelle
+`publisher.require_store(store)` avant de lire le prédécesseur ou d’écrire le
+staging. Un registre incompatible entraîne un `ValueError` sans effet de bord.
+Spark exige la même instance de store que celle fournie au publisher.
+
 Si la publication gouvernée échoue après le staging, le coordinateur appelle
 `discard_staging(run)` puis relève l’exception initiale. Cette opération
 idempotente supprime uniquement la table de staging du run.

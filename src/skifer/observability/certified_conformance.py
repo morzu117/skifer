@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier
 from unittest import SkipTest
 from uuid import uuid4
 
 from skifer.observability.certification import ContractDefinition
+from skifer.observability.certification_store import CertificationStore, SqliteCertificationStore
 from skifer.observability.certified_publisher import (
     CertifiedPublisher,
     ConcurrentPublicationConflict,
@@ -34,6 +36,7 @@ class CertifiedPublicationConformance:
     """
 
     definition: ContractDefinition
+    store: CertificationStore
     publisher: CertifiedPublisher
     target_fqn: str
     expected_atomic: bool
@@ -74,6 +77,10 @@ class CertifiedPublicationConformance:
     def writer(self):
         """Open an independent writer in the calling thread, yielding (connection, publisher)."""
         raise NotImplementedError
+
+    def foreign_store(self):
+        """Open an independent, incompatible registry for the store compatibility check."""
+        return closing(SqliteCertificationStore(":memory:"))
 
     def foreign_validation(self, run, foreign_run, kind):
         """Expose validation 'records' or 'results' for run with only their run_id changed."""
@@ -120,6 +127,21 @@ class CertifiedPublicationConformance:
         )
         _check(self.rows(run.staging_fqn) is None, "Promoted staging retained")
         return run
+
+    def test_require_store(self):
+        before = self.visible(), self.replacements(), self.store.list_history(self.target_fqn)
+        self.publisher.require_store(self.store)
+        with self.foreign_store() as foreign:
+            history = foreign.list_history(self.target_fqn)
+            try:
+                self.publisher.require_store(foreign)
+            except ValueError as exc:
+                _check(bool(str(exc).strip()), "Missing reason for foreign store refusal")
+            else:
+                raise AssertionError("Publisher accepted a foreign certification store")
+            _check(foreign.list_history(self.target_fqn) == history, "Foreign registry changed")
+        _check(before == (self.visible(), self.replacements(), self.store.list_history(self.target_fqn)),
+               "Store compatibility check changed the publication")
 
     def test_discard_staging(self):
         first = self._first()

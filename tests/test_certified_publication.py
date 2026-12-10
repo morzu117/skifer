@@ -2311,6 +2311,27 @@ def publication_target(spark):
             spark.sql(f"DROP TABLE IF EXISTS {target}")
 
 
+def test_publish_certified_refuses_foreign_store_before_read_or_stage(spark, publication_target):
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import publish_certified
+    from skifer.observability.publication import staging_table_for_run
+
+    target, store, publisher = publication_target
+    run_id = str(uuid4())
+    with closing(SqliteCertificationStore(":memory:")) as foreign:
+        with patch.object(foreign, "get_latest_promoted", wraps=foreign.get_latest_promoted) as lookup:
+            with patch.object(publisher, "stage", wraps=publisher.stage) as stage:
+                with pytest.raises(ValueError) as caught:
+                    publish_certified(parse_to_ir(_legacy_schema()), target_fqn=target, run_id=run_id,
+                                      publisher=publisher, monitor=Mock(), store=foreign)
+        assert str(caught.value) == "Certified publication requires the publisher's certification store."
+        lookup.assert_not_called()
+        stage.assert_not_called()
+        assert foreign.list_history(target) == store.list_history(target) == []
+    assert not spark.catalog.tableExists(staging_table_for_run(target, run_id))
+    assert not spark.catalog.tableExists(target)
+
+
 def test_publish_certified_portable_reads_predecessor_before_stage(spark, publication_target):
     from unittest.mock import Mock
     from skifer.observability.certified_publisher import (

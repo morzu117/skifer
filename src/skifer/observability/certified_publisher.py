@@ -97,6 +97,10 @@ class CertifiedPublisher(Protocol):
     @property
     def quarantine_schema(self) -> str: ...
 
+    def require_store(self, store: CertificationStore) -> None:
+        """Raise ValueError without side effects if this store cannot certify the publication."""
+        ...
+
     def stage(
         self, source: Any, target_fqn: str, definition: ContractDefinition, run_id: str
     ) -> PublicationRun:
@@ -214,6 +218,10 @@ class SparkCertifiedPublisher:
         self.backend = backend
         self.store = store
 
+    def require_store(self, store: CertificationStore) -> None:
+        if store is not self.store:
+            raise ValueError("Certified publication requires the publisher's certification store.")
+
     def stage(self, source, target_fqn, definition, run_id):
         with self._lock:
             if self.store.get_run(str(UUID(run_id))) is not None:
@@ -312,6 +320,7 @@ def publish_certified(
     profile.require(contracts)
     if monitor is None or store is None:
         raise ValueError("Certified publication requires a monitor and certification store.")
+    publisher.require_store(store)
     target_fqn = target_fqn.replace("`", "")
     previous = store.get_latest_promoted(target_fqn)
     expected_previous = previous.run_id if previous else None

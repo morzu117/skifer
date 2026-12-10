@@ -120,7 +120,12 @@ print(result.state, result.run.run_id, result.report.summary())
 `from_engine` uses the engine's source resolution, Python business rules and
 operator environment. A standalone `SparkCertifiedPublisher(backend, store)`
 executes SQL-compilable pipelines against their declared source names with
-strict authoring. The publisher and caller must share the certification registry.
+strict authoring. The publisher owns the certification registry. After checking
+policies, contracts and the presence of the monitor and store, the entry calls
+`publisher.require_store(store)` before reading the predecessor or staging the run.
+An incompatible store raises `ValueError` without side effects. Spark requires
+the exact store instance supplied to the publisher and reports
+`Certified publication requires the publisher's certification store.`
 The ordinary `core.pipeline.publish` continues to refuse a `data_product`.
 
 | Publisher check profile | Evaluation on the physical staging table |
