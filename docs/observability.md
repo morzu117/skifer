@@ -128,8 +128,8 @@ The ordinary `core.pipeline.publish` continues to refuse a `data_product`.
 | `SparkPublicationChecks` | Historical `DataMonitor` with null, uniqueness, type, filter invariant, event/load freshness, volume, volume variation, schema drift, violation count and custom SQL checks. Custom SQL requires the operator's raw SQL waiver. |
 | `PortablePublicationChecks` | Pass the publisher's SQL connector as `monitor`. The profile uses `require_portable_checks` and `evaluate_with_connector` for `NullCheck` and `VolumeCheck`. |
 
-The entry checks the full extracted list before staging, including checks derived
-from filters, casts, deduplication, volume variation and the contract SLA.
+The entry resolves the operator policy, extracts checks with that policy and validates
+the full list before staging, including checks derived from filters, casts, deduplication, volume variation and the contract SLA.
 An unsupported check raises `Certified publication does not support check '<name>'`.
 The same refusal applies to strict classification propagation (the entry has no
 classification registry integration), configured alerts, UC certification tags,
@@ -139,7 +139,11 @@ as the Spark publisher does.
 
 The publisher owns the staging and quarantine namespaces. Spark creates
 `_skifer_staging` and `_skifer_quarantine` on demand in the target catalog.
-A successful commit or quarantine drops the run's staging table. The shared
+A successful commit or quarantine drops the run's staging table. If validation,
+evidence persistence or the decision raises, the entry calls
+`discard_staging(run)` and re-raises the original exception. Discard is
+idempotent and removes only that run's staging table. A cleanup failure emits
+a warning containing only the exception class name. The shared
 namespaces persist and quarantine snapshots remain under operator retention.
 The coordinator records the check manifest, results and completion marker
 before deciding. A critical failure returns `QUARANTINED` and preserves the

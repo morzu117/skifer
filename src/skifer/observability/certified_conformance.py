@@ -121,6 +121,17 @@ class CertifiedPublicationConformance:
         _check(self.rows(run.staging_fqn) is None, "Promoted staging retained")
         return run
 
+    def test_discard_staging(self):
+        first = self._first()
+        run = self._stage(2)
+        count = self.replacements()
+        _check(self.rows(run.staging_fqn) == [{"id": 2}], "Staging missing before discard")
+        for _ in range(2):
+            self.publisher.discard_staging(run)
+            _check(self.rows(run.staging_fqn) is None, "Discard retained staging")
+            _check(self.visible() == ((1,), first.run_id), "Discard changed publication")
+            _check(self.replacements() == count, "Discard replaced target")
+
     def test_completed_replay(self):
         run = self._first()
         count = self.replacements()

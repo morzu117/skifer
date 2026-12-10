@@ -492,6 +492,12 @@ def _schema_record_factory(schema_dict, target_fqn):
     return factory
 
 
+def staging_table_for_run(target_fqn: str, run_id: str) -> str:
+    parts = target_fqn.split(".")
+    prefix = parts[:1] if len(parts) == 3 else []
+    return ".".join(prefix + ["_skifer_staging", f"{parts[-1]}_{run_id.replace('-', '')}"])
+
+
 def start_publication_run(target_fqn: str, definition: ContractDefinition, store, run_id: str | None = None) -> PublicationRun:
     """Create and persist a safely named staging run before any write occurs."""
     target_fqn = target_fqn.replace("`", "")
@@ -502,9 +508,7 @@ def start_publication_run(target_fqn: str, definition: ContractDefinition, store
         run_id = str(UUID(run_id))
     except ValueError as exc:
         raise ValueError("run_id must be a UUID.") from exc
-    parts = target_fqn.split(".")
-    prefix = parts[:1] if len(parts) == 3 else []
-    staging = ".".join(prefix + ["_skifer_staging", f"{parts[-1]}_{run_id.replace('-', '')}"])
+    staging = staging_table_for_run(target_fqn, run_id)
     run = PublicationRun(run_id, target_fqn, staging, RunState.STARTED)
     store.register_contract(definition)
     store.append_run_event(RunEvent(f"{run_id}:STARTED", run_id, target_fqn, run.state.value,

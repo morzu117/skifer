@@ -1,5 +1,5 @@
 """Staging identity tests for Plan 29 certified publication."""
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import replace
 from threading import Lock
 from unittest.mock import patch
@@ -2271,6 +2271,22 @@ def test_publish_certified_preflight_has_no_effects(extra, environment, name):
     assert publisher.mock_calls == monitor.mock_calls == store.mock_calls == []
 
 
+@pytest.mark.parametrize("allow_raw_sql", [False, True])
+def test_publish_certified_extracts_with_operator_policy(allow_raw_sql):
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import PortablePublicationChecks, publish_certified
+    from skifer.observability.contracts import ContractExtractor
+
+    publisher = Mock(environment={"allow_raw_sql": allow_raw_sql}, check_profile=PortablePublicationChecks)
+    parsed = parse_to_ir(_legacy_schema())
+    with patch.object(ContractExtractor, "extract", wraps=ContractExtractor().extract) as extract:
+        with pytest.raises(ValueError, match="requires a monitor"):
+            publish_certified(parsed, target_fqn="gold.orders", run_id=str(uuid4()),
+                              publisher=publisher, monitor=None, store=None)
+    extract.assert_called_once_with(parsed.raw, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
+    publisher.stage.assert_not_called()
+
+
 def test_core_publish_still_refuses_certified_product_without_effect():
     from unittest.mock import Mock
     from skifer.core.pipeline import PublicationRefused, publish
@@ -2281,63 +2297,113 @@ def test_core_publish_still_refuses_certified_product_without_effect():
     assert connector.mock_calls == []
 
 
-def test_publish_certified_portable_reads_predecessor_before_stage():
+@pytest.fixture
+def publication_target(spark):
+    target = "default.certified_" + uuid4().hex
+    with closing(SqliteCertificationStore(":memory:")) as store:
+        publisher = SparkCertifiedPublisher(SparkBackend(spark), store)
+        try:
+            yield target, store, publisher
+        finally:
+            for event in store.list_history(target):
+                if event.state == "STARTED":
+                    spark.sql(f"DROP TABLE IF EXISTS {event.staging_fqn}")
+            spark.sql(f"DROP TABLE IF EXISTS {target}")
+
+
+def test_publish_certified_portable_reads_predecessor_before_stage(spark, publication_target):
     from unittest.mock import Mock
     from skifer.observability.certified_publisher import (
         ConcurrentPublicationConflict, PortablePublicationChecks, publish_certified,
     )
 
-    backend, store = FakeBackend(), SqliteCertificationStore(":memory:")
-    target = "gold.orders"
+    target, store, publisher = publication_target
     raw = _legacy_schema()
     raw["observability"] = {"volume": {"min_rows": 1}}
     parsed = parse_to_ir(raw)
     definition = canonicalize_contract(parsed)
-    publisher = SparkCertifiedPublisher(backend, store)
-    frame = FakeDataFrame([{"id": 7}])
+    frame = spark.sql("SELECT 7 AS id")
+    winner_id = str(uuid4())
     first = publisher.stage(frame, target, definition, str(uuid4()))
     _complete_validation(store, first, definition)
     publisher.commit_validated(first, definition, None)
 
     def competing_stage(source, fqn, contract, run_id):
         assert source is parsed
-        winner = publisher.stage(frame, fqn, contract, str(uuid4()))
+        winner = publisher.stage(frame, fqn, contract, winner_id)
         _complete_validation(store, winner, contract)
         publisher.commit_validated(winner, contract, first.run_id)
-        return publisher.stage(frame, fqn, contract, run_id)
+        return publisher.stage(spark.sql("SELECT 9 AS id"), fqn, contract, run_id)
+
+    conflicts = []
+
+    def commit(*args):
+        try:
+            return publisher.commit_validated(*args)
+        except ConcurrentPublicationConflict as exc:
+            conflicts.append(exc)
+            raise
 
     portable = Mock(store=store, environment={}, check_profile=PortablePublicationChecks,
-                    stage=competing_stage, commit_validated=Mock(wraps=publisher.commit_validated))
+                    stage=competing_stage, discard_staging=publisher.discard_staging,
+                    commit_validated=Mock(side_effect=commit))
     monitor = Mock()
     monitor.capabilities.dialect = "duckdb"
     monitor.fetch_rows.return_value = [{"row_count": 1}]
     run_id = str(uuid4())
-    with pytest.raises(ConcurrentPublicationConflict, match="^Concurrent publication conflict$"):
+    with pytest.raises(ConcurrentPublicationConflict, match="^Concurrent publication conflict$") as caught:
         publish_certified(parsed, target_fqn=target, run_id=run_id,
                           publisher=portable, monitor=monitor, store=store)
     event = store.get_run(run_id)
+    assert caught.value is conflicts[0]
     assert event.state == "STAGED"
+    assert not spark.catalog.tableExists(event.staging_fqn)
+    assert spark.table(target).collect() == [(7,)]
+    assert store.get_latest_promoted(target).run_id == winner_id
     assert event.staging_fqn.split(".")[-1] in monitor.execute_sql_with_metadata.call_args.args[0]
     assert portable.commit_validated.call_args.args[2] == first.run_id
     assert [r.status for r in store.get_check_results(run_id)] == [CheckStatus.PASS]
 
 
-def test_publish_certified_incomplete_report_cannot_certify():
+def test_publish_certified_incomplete_report_cannot_certify(spark, publication_target):
     from unittest.mock import Mock
     from skifer.observability.certified_publisher import publish_certified
 
-    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
-    publisher = SparkCertifiedPublisher(backend, store)
+    target, store, publisher = publication_target
     monitor = Mock()
     monitor.check_table.side_effect = lambda fqn, *args, **kwargs: MonitorReport(fqn, [])
     raw = _legacy_schema()
     raw.update(keep_all_columns=True, observability={"volume": {"min_rows": 1}})
+    parsed = parse_to_ir(raw)
+    definition = canonicalize_contract(parsed)
+    first = publisher.stage(spark.sql("SELECT 1 AS id"), target, definition, str(uuid4()))
+    _complete_validation(store, first, definition)
+    publisher.commit_validated(first, definition, None)
     run_id = str(uuid4())
-    with patch.object(backend, "sql", create=True, return_value=FakeDataFrame([{"id": 7}])):
-        with pytest.raises(ValueError, match="Validation incomplete"):
-            publish_certified(parse_to_ir(raw), target_fqn="gold.orders", run_id=run_id,
+    with patch.object(publisher.backend, "sql", return_value=spark.sql("SELECT 7 AS id")):
+        with pytest.raises(ValueError) as caught:
+            publish_certified(parsed, target_fqn=target, run_id=run_id,
                               publisher=publisher, monitor=monitor, store=store)
-    assert store.get_run(run_id).state == "STAGED"
+    assert str(caught.value) == f"Validation incomplete for run '{run_id}': report differs from expected checks."
+    event = store.get_run(run_id)
+    assert event.state == "STAGED"
+    assert not spark.catalog.tableExists(event.staging_fqn)
     assert store.get_validation_records(run_id) == []
-    assert store.get_latest_promoted("gold.orders") is None
-    assert "gold.orders" not in backend._written
+    assert store.get_latest_promoted(target).run_id == first.run_id
+    assert spark.table(target).collect() == [(1,)]
+
+
+def test_publish_certified_discard_failure_preserves_evaluation_error():
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import SparkPublicationChecks, publish_certified
+
+    publisher = Mock(check_profile=SparkPublicationChecks, environment={})
+    publisher.discard_staging.side_effect = OSError("private cleanup detail")
+    monitor = Mock()
+    original = RuntimeError("evaluation failed")
+    monitor.check_table.side_effect = original
+    with pytest.warns(RuntimeWarning, match="^OSError$"), pytest.raises(RuntimeError) as caught:
+        publish_certified(parse_to_ir(_legacy_schema()), target_fqn="gold.orders", run_id=str(uuid4()),
+                          publisher=publisher, monitor=monitor, store=Mock())
+    assert caught.value is original
+    publisher.discard_staging.assert_called_once_with(publisher.stage.return_value)

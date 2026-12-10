@@ -134,6 +134,10 @@ et de quarantaine. Son opération de commit possède le remplacement de la cible
 l'inscription définitive de la certification. Le refus de
 `core.pipeline.publish` pour les schémas avec `data_product` reste en vigueur.
 
+Si la publication gouvernée échoue après le staging, le coordinateur appelle
+`discard_staging(run)` puis relève l’exception initiale. Cette opération
+idempotente supprime uniquement la table de staging du run.
+
 Les garanties sont publiées par surface. Sur Spark, le remplacement et
 l'événement `PROMOTED` sont deux écritures successives. Le profil est non
 atomique (`atomic = False`). Le verrou Spark est local au processus

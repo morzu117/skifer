@@ -10,8 +10,9 @@ from uuid import UUID
 
 from skifer.core.authoring_policy import authoring_run_boundary, enforce_authoring, resolve_allow_raw_sql
 from skifer.core.ir import ParsedSchema
-from skifer.core.sql_compiler import compile_select
+from skifer.core.sql_compiler import compile_select, quote_fqn
 from skifer.observability import checks
+from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.certification import canonicalize_contract
 from skifer.observability.contracts import ContractExtractor
 from skifer.observability.monitor import MonitorReport
@@ -26,6 +27,7 @@ from skifer.observability.publication import (
     RunState,
     promote_staging,
     stage_dataframe,
+    staging_table_for_run,
     start_publication_run,
 )
 from skifer.observability.quarantine import QuarantineResult, quarantine_staging
@@ -99,6 +101,10 @@ class CertifiedPublisher(Protocol):
         self, source: Any, target_fqn: str, definition: ContractDefinition, run_id: str
     ) -> PublicationRun:
         """Stage a fresh run. Once validated, its staging contents are immutable."""
+        ...
+
+    def discard_staging(self, run: PublicationRun) -> None:
+        """Remove only this run's staging table, including on repeated calls."""
         ...
 
     def commit_validated(
@@ -220,6 +226,12 @@ class SparkCertifiedPublisher:
             run = start_publication_run(target_fqn, definition, self.store, run_id)
             return stage_dataframe(self.backend, run, definition, self.store, source)
 
+    def discard_staging(self, run: PublicationRun) -> None:
+        if run.staging_fqn != staging_table_for_run(run.target_fqn, str(UUID(run.run_id))):
+            raise ValueError("Staging table does not belong to this publication run.")
+        # The legacy drop helper suppresses backend failures. Surface them to the caller.
+        self.backend.execute_sql(f"DROP TABLE IF EXISTS {quote_fqn(run.staging_fqn)}")
+
     def _stored_run(self, run, definition):
         current = self.store.get_run(run.run_id)
         if current is None or (
@@ -294,10 +306,10 @@ def publish_certified(
 ) -> PublicationResult:
     """Validate a versioned product on its immutable stage before publishing it."""
     definition = canonicalize_contract(parsed)
-    contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=True, _warn_legacy=False)
+    allow_raw_sql = _preflight_policies(parsed, publisher)
+    contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
     profile = publisher.check_profile
     profile.require(contracts)
-    allow_raw_sql = _preflight_policies(parsed, publisher)
     if monitor is None or store is None:
         raise ValueError("Certified publication requires a monitor and certification store.")
     target_fqn = target_fqn.replace("`", "")
@@ -305,11 +317,18 @@ def publish_certified(
     expected_previous = previous.run_id if previous else None
     coordinator = PublicationCoordinator(None, monitor, store)
     run = publisher.stage(parsed, target_fqn, definition, run_id)
-    expected = [(contract, contract.severity) for contract in contracts]
-    report = profile.evaluate(monitor, contracts, run.staging_fqn, allow_raw_sql)
-    if report.table != run.staging_fqn or [(r.contract, r.severity) for r in report.results] != expected:
-        raise ValueError(f"Validation incomplete for run '{run_id}': report differs from expected checks.")
-    persist_validation_report(report, store, run, definition)
-    return coordinator.finish_validation(
-        run, definition, report, publisher=publisher, expected_previous=expected_previous
-    )
+    try:
+        expected = [(contract, contract.severity) for contract in contracts]
+        report = profile.evaluate(monitor, contracts, run.staging_fqn, allow_raw_sql)
+        if report.table != run.staging_fqn or [(r.contract, r.severity) for r in report.results] != expected:
+            raise ValueError(f"Validation incomplete for run '{run_id}': report differs from expected checks.")
+        persist_validation_report(report, store, run, definition)
+        return coordinator.finish_validation(
+            run, definition, report, publisher=publisher, expected_previous=expected_previous
+        )
+    except Exception:
+        try:
+            publisher.discard_staging(run)
+        except Exception as cleanup_error:
+            warn_best_effort(type(cleanup_error).__name__)
+        raise
