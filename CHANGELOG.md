@@ -43,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 49.9 — An empty aggregate response previously counted as zero for `NullCheck` and `VolumeCheck`. Both now report `ERROR` for malformed scalar results. An empty table still yields a valid zero count.
+
 - Plan 50.9 (part B) — Notebook project discovery recognizes Skifer configuration keys and respects repository and home-directory boundaries. Local factory lookup validates each module segment before constructing a path.
 
 - Plan 50.9 part B — the generated orders notebook opens its project databases from subdirectories and the DuckDB factory names the install command when the connector is missing.
@@ -84,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+
+- Plan 49.9 — Connector evaluation and pre-staging contract validation for `NullCheck` and `VolumeCheck`, with Spark and DuckDB parity coverage.
 - Plan 50.15 — `skifer lint` warns when a provider recorded by `skifer init` is missing from `config.yaml`. Selecting an unknown provider lists the declared provider keys in sorted order.
 
 - Plan 50.9 — Run the CLI with `python -m skifer` when the `skifer` console script is outside your `PATH`.

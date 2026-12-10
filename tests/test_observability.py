@@ -1431,3 +1431,90 @@ class TestAlertDispatcher:
         assert payload["source"] == "skifer"
         assert payload["table"] == "silver.orders"
         assert isinstance(payload["failures"], list)
+
+
+def _check_fields(result):
+    return (
+        result.status, result.severity, result.actual_value, result.expected_value,
+        result.contract.violation_predicate(),
+    )
+
+
+@pytest.fixture
+def portable_check_tables(spark):
+    from skifer_duckdb import DuckDBConnector
+
+    # A reserved column name exercises dialect-specific identifier quoting.
+    source = "SELECT * FROM VALUES (1), (1), (NULL), (NULL) AS t(amount)"
+    with DuckDBConnector() as db:
+        for name, condition in [("count_sample", ""), ("count_empty", " WHERE 1=0")]:
+            view = f"CREATE TEMP VIEW {name} AS SELECT amount AS"
+            source_rows = f"FROM ({source}) t{condition}"
+            spark.sql(f"{view} `order` {source_rows}")
+            db.execute_sql_with_metadata(f'{view} "order" {source_rows}')
+        try:
+            yield spark, db
+        finally:
+            for name in ("count_sample", "count_empty"):
+                spark.catalog.dropTempView(name)
+
+
+def test_null_check_spark_duckdb_parity(portable_check_tables):
+    from skifer.observability.checks import evaluate_with_connector
+
+    spark, db = portable_check_tables
+    for table, count, status in [
+        ("count_sample", 2, CheckStatus.FAIL), ("count_empty", 0, CheckStatus.PASS),
+    ]:
+        check = NullCheck(table, column="order", severity="critical")
+        historical = check.evaluate(spark, table)
+        portable = evaluate_with_connector(check, db, table)
+        assert _check_fields(historical) == _check_fields(portable) == (
+            status, "critical", count, 0, "`order` IS NULL",
+        )
+
+
+def test_volume_check_empty_table_parity(portable_check_tables):
+    from skifer.observability.checks import evaluate_with_connector
+
+    spark, db = portable_check_tables
+    for table, minimum, maximum, status, count, bounds in [
+        ("count_empty", None, None, CheckStatus.PASS, 0, "unbounded"),
+        ("count_empty", 1, None, CheckStatus.FAIL, 0, ">= 1"),
+        ("count_sample", 4, 4, CheckStatus.PASS, 4, ">= 4 and <= 4"),
+    ]:
+        check = VolumeCheck(table, min_rows=minimum, max_rows=maximum)
+        historical = check.evaluate(spark, table)
+        portable = evaluate_with_connector(check, db, table)
+        assert _check_fields(historical) == _check_fields(portable) == (
+            status, "warning", count, bounds, None,
+        )
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 0 WHERE 1=0", "SELECT 0 UNION ALL SELECT 1", "SELECT NULL",
+    "SELECT TRUE", "SELECT '0'", "SELECT 0.5", "SELECT 0 AS a, 1 AS b",
+])
+def test_malformed_scalar_is_check_error(spark, sql):
+    from skifer_duckdb import DuckDBConnector
+    from skifer.observability.checks import evaluate_with_connector
+
+    # Substitute a malformed aggregate response, retaining each engine's native rows.
+    backend = MagicMock()
+    backend.sql.return_value = spark.sql(sql)
+    with DuckDBConnector() as db:
+        connector = MagicMock(wraps=db)
+        connector.capabilities = db.capabilities
+        connector.execute_sql_with_metadata.side_effect = lambda _: db.execute_sql_with_metadata(sql)
+        for check, threshold, predicate in [
+            (NullCheck("counts", column="amount"), 0, "`amount` IS NULL"),
+            (VolumeCheck("counts", max_rows=1), "<= 1", None),
+        ]:
+            historical = check.evaluate(backend, "counts")
+            portable = evaluate_with_connector(check, connector, "counts")
+            assert _check_fields(historical) == _check_fields(portable) == (
+                CheckStatus.ERROR, "warning", None, threshold, predicate,
+            )
+            assert historical.message == portable.message
+            assert "malformed scalar" in portable.message
+            assert connector.fetch_rows.call_args.kwargs == {"limit": 2}

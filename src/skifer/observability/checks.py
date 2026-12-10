@@ -7,11 +7,13 @@ The backend must expose a sql(query) method returning an object on which
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Callable, ClassVar
 
+from skifer.core.dialect import render
 from skifer.core.ir import ParsedFilter
 from skifer.core.sql_compiler import _SQL_FILTER_DISPATCH, quote_ident
 from skifer.core.sql_compiler import compile_filter, quote_fqn
@@ -120,6 +122,22 @@ class DataContract:
 # NullCheck
 # ---------------------------------------------------------------------------
 
+def _integer_scalar(rows, *, single_column: bool = True) -> int | None:
+    """Read one integer from Spark Rows or connector dictionaries."""
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    try:
+        if single_column and len(row) != 1:
+            return None
+        actual = next(iter(row.values())) if isinstance(row, dict) else row[0]
+    except (IndexError, KeyError, StopIteration, TypeError):
+        return None
+    if isinstance(actual, bool) or not isinstance(actual, int):
+        return None
+    return actual
+
+
 @dataclass
 class NullCheck(DataContract):
     """Checks that a column contains no NULL values."""
@@ -129,10 +147,18 @@ class NullCheck(DataContract):
     def violation_predicate(self) -> str:
         return f"{quote_ident(self.column)} IS NULL"
 
+    def _query(self, fqn: str, dialect: str) -> str:
+        query = f"SELECT COUNT(*) AS null_count FROM {quote_fqn(fqn)} WHERE {self.violation_predicate()}"
+        return render(query, dialect)
+
     def evaluate(self, backend, fqn: str) -> CheckResult:
-        query = f"SELECT COUNT(*) AS null_count FROM {fqn} WHERE {self.violation_predicate()}"
-        rows = backend.sql(query).collect()
-        null_count = rows[0]["null_count"] if rows else 0
+        rows = backend.sql(self._query(fqn, "databricks")).collect()
+        return self._result(rows)
+
+    def _result(self, rows) -> CheckResult:
+        null_count = _integer_scalar(rows)
+        if null_count is None:
+            return _malformed_count(self, 0)
         passed = (null_count == 0)
         return CheckResult(
             contract=self,
@@ -421,16 +447,16 @@ class VolumeCheck(DataContract):
     min_rows: int | None = None
     max_rows: int | None = None
 
-    def evaluate(self, backend, fqn: str) -> CheckResult:
-        query = f"SELECT COUNT(*) AS row_count FROM {fqn}"
-        rows = backend.sql(query).collect()
-        row_count = rows[0]["row_count"] if rows else 0
+    def _query(self, fqn: str, dialect: str) -> str:
+        query = f"SELECT COUNT(*) AS row_count FROM {quote_fqn(fqn)}"
+        return render(query, dialect)
 
-        passed = True
-        if self.min_rows is not None and row_count < self.min_rows:
-            passed = False
-        if self.max_rows is not None and row_count > self.max_rows:
-            passed = False
+    def evaluate(self, backend, fqn: str) -> CheckResult:
+        rows = backend.sql(self._query(fqn, "databricks")).collect()
+        return self._result(rows)
+
+    def _result(self, rows) -> CheckResult:
+        row_count = _integer_scalar(rows)
 
         bounds = []
         if self.min_rows is not None:
@@ -438,6 +464,14 @@ class VolumeCheck(DataContract):
         if self.max_rows is not None:
             bounds.append(f"<= {self.max_rows}")
         bounds_str = " and ".join(bounds) or "unbounded"
+
+        if row_count is None:
+            return _malformed_count(self, bounds_str)
+        passed = True
+        if self.min_rows is not None and row_count < self.min_rows:
+            passed = False
+        if self.max_rows is not None and row_count > self.max_rows:
+            passed = False
 
         return CheckResult(
             contract=self,
@@ -451,6 +485,33 @@ class VolumeCheck(DataContract):
             ),
             severity=self.severity,
         )
+
+
+def _malformed_count(check: DataContract, expected) -> CheckResult:
+    return CheckResult(
+        contract=check,
+        status=CheckStatus.ERROR,
+        actual_value=None,
+        expected_value=expected,
+        message=f"{type(check).__name__} ERROR: malformed scalar.",
+        severity=check.severity,
+    )
+
+
+def require_portable_checks(contracts: Iterable[DataContract]) -> None:
+    """Validate the complete extracted contract list before staging."""
+    for check in contracts:
+        if type(check) not in (NullCheck, VolumeCheck):
+            name = getattr(check, "name", None) or type(check).__name__
+            raise ValueError(f"Certified publication does not support check '{name}'")
+
+
+def evaluate_with_connector(check: DataContract, connector, fqn: str) -> CheckResult:
+    """Evaluate a portable check on the supplied physical table."""
+    require_portable_checks((check,))
+    query = check._query(fqn, connector.capabilities.dialect)
+    result = connector.execute_sql_with_metadata(query)
+    return check._result(connector.fetch_rows(result.dataframe, limit=2))
 
 
 # ---------------------------------------------------------------------------
@@ -598,15 +659,9 @@ class ViolationCountCheck(DataContract):
             f"FROM {quote_fqn(fqn)} WHERE {predicate}"
         )
         rows = backend.sql(query).collect()
-        if len(rows) != 1:
-            return self._malformed_scalar()
-
-        row = rows[0]
-        try:
-            actual = next(iter(row.values())) if isinstance(row, dict) else row[0]
-        except (IndexError, KeyError, StopIteration, TypeError):
-            return self._malformed_scalar()
-        if isinstance(actual, bool) or not isinstance(actual, int):
+        # The historical violations check reads the first field of its count row.
+        actual = _integer_scalar(rows, single_column=False)
+        if actual is None:
             return self._malformed_scalar()
 
         passed = actual <= self.max_violations

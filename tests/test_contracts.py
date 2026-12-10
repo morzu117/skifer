@@ -105,3 +105,36 @@ observability:
 )
 def test_observability_output_column_call_points_match(schema):
     assert _output_columns(schema) == _known_observability_output_columns(schema)
+
+
+def test_connector_refuses_violation_check_before_execution():
+    from unittest.mock import Mock
+    from skifer.observability.checks import evaluate_with_connector
+
+    db = Mock()
+    check = ViolationCountCheck("orders", name="negative_amount")
+    with pytest.raises(ValueError) as error:
+        evaluate_with_connector(check, db, "stage.orders")
+    assert str(error.value) == "Certified publication does not support check 'negative_amount'"
+    db.execute_sql_with_metadata.assert_not_called()
+
+
+def test_connector_preflight_refuses_auto_extracted_volume_variation():
+    from unittest.mock import Mock
+    from skifer.observability.checks import require_portable_checks, evaluate_with_connector
+
+    schema = parse_schema("""
+tables:
+  - name: silver.orders
+observability:
+  volume: {min_rows: 1, variation_threshold: 0.3}
+""")
+    checks = ContractExtractor().extract(schema)
+    assert [type(check).__name__ for check in checks] == ["VolumeCheck", "VolumeVariationCheck"]
+    db = Mock()
+    with pytest.raises(ValueError) as error:
+        require_portable_checks(checks)
+        for check in checks:
+            evaluate_with_connector(check, db, "stage.orders")
+    assert str(error.value) == "Certified publication does not support check 'VolumeVariationCheck'"
+    db.execute_sql_with_metadata.assert_not_called()

@@ -10,6 +10,21 @@ Skifer's YAML schemas are already data contracts:
 
 Most observability tools (Great Expectations, Soda, Monte Carlo) require you to re-declare these rules separately. Skifer already has them in the YAML.
 
+## Portable count checks
+
+`NullCheck` and `VolumeCheck` can run on a connector through
+`evaluate_with_connector(check, connector, fqn)` in `skifer.observability.checks`.
+Pass the physical table name. Spark callers can continue to use
+`check.evaluate(backend, fqn)`. Both paths expect one integer count. An empty
+table produces a count of zero. An empty or malformed aggregate result produces
+`ERROR` with the check's configured severity.
+
+Before creating a staging table, pass the **complete** list from
+`ContractExtractor().extract(schema)` to `require_portable_checks(contracts)`
+in the same module. It raises `ValueError` for every other check type, including
+`ViolationCountCheck` and the `VolumeVariationCheck` automatically derived
+when a volume block specifies `variation_threshold`. These checks remain Spark-only.
+
 ## Contract identity and ODCS export
 
 `canonicalize_contract(parse_to_ir(schema))` creates the stable identity used by
