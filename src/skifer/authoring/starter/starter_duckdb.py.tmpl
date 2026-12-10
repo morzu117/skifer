@@ -19,8 +19,11 @@ DUCKDB_PATH = PROJECT_ROOT / ".skifer" / "silver.duckdb"
 
 def open_binding():
     with ExitStack() as cleanup:
+        DUCKDB_PATH.parent.mkdir(exist_ok=True)
         connector = DuckDBConnector(DUCKDB_PATH)
         cleanup.callback(connector.close)
+        if not connector.table_exists("main.orders_input"):
+            connector.connection.read_csv(PROJECT_ROOT / "starter_data/orders.csv").create("orders_input")
         store = SqliteCertificationStore(PROJECT_ROOT / ".skifer" / "certification.db")
         cleanup.callback(store.close)
         binding = Binding(connector, store, owned=[store.close, connector.close])
@@ -29,6 +32,4 @@ def open_binding():
 
 
 if __name__ == "__main__":
-    with DuckDBConnector(DUCKDB_PATH) as setup:
-        if not setup.table_exists("main.orders_input"):
-            setup.connection.read_csv(PROJECT_ROOT / "starter_data/orders.csv").create("orders_input")
+    open_binding().close()

@@ -130,7 +130,6 @@ def test_quickstart_returns_run_id_and_expected_rows():
 def test_generated_notebook_from_project_subdirectory(tmp_path):
     env = {**_dev_env(), "SKIFER_PROVIDER": "duckdb"}
     subprocess.run(["skifer", "init"], cwd=tmp_path, env=env, check=True)
-    subprocess.run([sys.executable, "starter_duckdb.py"], cwd=tmp_path, env=env, check=True)
     nested = tmp_path / "notebooks"
     nested.mkdir()
     notebook = json.loads((tmp_path / "orders.ipynb").read_text())

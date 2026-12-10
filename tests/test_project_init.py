@@ -4,7 +4,6 @@ import ast
 import hashlib
 import json
 import re
-import runpy
 import shutil
 import subprocess
 import sys
@@ -14,6 +13,7 @@ from uuid import uuid4
 
 import pytest
 
+from scripts.evaluate_authoring import scan_project
 from skifer import project_init
 from skifer.authoring import pipeline_schema_json
 
@@ -149,6 +149,11 @@ def test_generated_python_imports_only_public_skifer_names(tmp_path):
                     assert not any(part.startswith("_") for part in name.split(".")), (path, name)
 
 
+def test_generated_project_passes_authoring_scan(tmp_path):
+    project_init.init_project(tmp_path)
+    assert scan_project(tmp_path) == []
+
+
 def test_generated_notebook_keeps_section_5_2_example(tmp_path):
     project_init.init_project(tmp_path)
     original = Path(__file__).parent / "fixtures/plan50/15fa7c1/orders.ipynb"
@@ -187,12 +192,15 @@ def test_refresh_previous_project(tmp_path, monkeypatch, edited, revision):
     assert_refresh_result(root, tmp_path, edited)
 
 
-@pytest.mark.parametrize("edited", [None, "starter_spark.py"])
-def test_refresh_7348958_project(tmp_path, monkeypatch, edited):
+@pytest.mark.parametrize("edited", [None, "starter_spark.py", "starter_duckdb.py", "orders.ipynb"])
+@pytest.mark.parametrize("revision", ["7348958", "9ae4337"])
+def test_refresh_dual_provider_project(tmp_path, monkeypatch, edited, revision):
     kit = tmp_path / "old-kit"
     shutil.copytree(project_init.files("skifer.authoring"), kit)
-    fixture = Path(__file__).parent / "fixtures/plan50/7348958"
-    shutil.copytree(fixture, kit / "starter", dirs_exist_ok=True)
+    fixtures = Path(__file__).parent / "fixtures/plan50"
+    shutil.copytree(fixtures / "9ae4337", kit / "starter", dirs_exist_ok=True)
+    if revision != "9ae4337":
+        shutil.copytree(fixtures / revision, kit / "starter", dirs_exist_ok=True)
     root = tmp_path / "project"
     with monkeypatch.context() as patch:
         patch.setattr(project_init, "files", lambda package: kit)
@@ -242,30 +250,46 @@ def test_generated_project_requires_provider(tmp_path, monkeypatch, dotenv):
         pass
 
 
-def test_generated_spark_project_reads_csv_and_runs_notebook(tmp_path, monkeypatch, spark):
-    assert cli(tmp_path, "init").returncode == 0
+@pytest.mark.parametrize("provider", ["duckdb", "spark"])
+def test_generated_project_runs_from_a_clean_copy(tmp_path, monkeypatch, request, provider):
+    from skifer import open_project
+
+    spark = request.getfixturevalue("spark") if provider == "spark" else None
+    original = tmp_path / "original"
+    assert cli(tmp_path, "init", str(original)).returncode == 0
+    root = tmp_path / "copy"
+    shutil.copytree(original, root, ignore=shutil.ignore_patterns(".skifer"))
+    assert not (root / ".skifer").exists()
     user = "starter" + uuid4().hex
-    (tmp_path / ".skifer_user").write_text(f"suffix={user}\n")
-    nested = tmp_path / "notebooks"
+    (root / ".skifer_user").write_text(f"suffix={user}\n")
+    nested = root / "notebooks"
     nested.mkdir()
     monkeypatch.chdir(nested)
     monkeypatch.delenv("SKIFER_RUN_MODE", raising=False)
-    monkeypatch.setenv("SKIFER_PROVIDER", "spark")
+    monkeypatch.setenv("SKIFER_PROVIDER", provider)
+    # An unqualified session view must not stand in for the physical bronze table.
+    add_temp_view = spark is not None and not spark.catalog.tableExists("orders")
+    if add_temp_view:
+        spark.range(1).createTempView("orders")
     try:
-        runpy.run_path(str(tmp_path / "starter_spark.py"), run_name="__main__")
-        from skifer import open_project
-
-        with open_project() as project:
-            assert sorted(project.preview("bronze", "orders"), key=lambda row: row["order_id"]) == [
-                {"order_id": 1, "status": "ACTIVE", "amount": 12},
-                {"order_id": 2, "status": "CANCELLED", "amount": 20},
-            ]
-        notebook = json.loads((tmp_path / "orders.ipynb").read_bytes())
+        notebook = json.loads((root / "orders.ipynb").read_bytes())
         output = Mock()
         for cell in notebook["cells"]:
             if cell["cell_type"] == "code":
                 exec("".join(cell["source"]), {"print": output})
         assert output.call_args.args == ([{"order_id": 1, "amount": 12}],)
+
+        # A second open must reuse the persisted source, even without the CSV.
+        (root / "starter_data/orders.csv").unlink()
+        layer, table = ("bronze", "orders") if spark else ("main", "orders_input")
+        with open_project() as project:
+            assert sorted(project.preview(layer, table), key=lambda row: row["order_id"]) == [
+                {"order_id": 1, "status": "ACTIVE", "amount": 12},
+                {"order_id": 2, "status": "CANCELLED", "amount": 20},
+            ]
     finally:
-        for layer in ("bronze", "silver"):
-            spark.sql(f"DROP DATABASE IF EXISTS {layer}_{user} CASCADE")
+        if add_temp_view:
+            spark.catalog.dropTempView("orders")
+        if spark:
+            for layer in ("bronze", "silver"):
+                spark.sql(f"DROP DATABASE IF EXISTS {layer}_{user} CASCADE")

@@ -177,15 +177,11 @@ def test_guide_from_empty_directory_installed_wheel():
         )
         if module_output != output:
             raise RuntimeError("python -m skifer guide differs from skifer guide")
-        commands = ([script, "init"], [script, "lint"], [sys.executable, "starter_duckdb.py"])
+        commands = ([script, "init"], [script, "lint"])
         for command in commands:
             result = subprocess.check_output(command, cwd=cwd, text=True, env=env)
             print(result, end="", file=sys.stderr)
-        with duckdb.connect(str(Path(cwd, ".skifer/silver.duckdb")), read_only=True) as db:
-            if db.table("main.orders_input").order("order_id").fetchall() != [
-                (1, "ACTIVE", 12), (2, "CANCELLED", 20),
-            ]:
-                raise RuntimeError("Starter source differs from the packaged orders")
+        shutil.rmtree(Path(cwd, ".skifer"))
         execute_cells = (
             "import json; from pathlib import Path\n"
             "for cell in json.loads(Path('orders.ipynb').read_bytes())['cells']:\n"
@@ -196,6 +192,11 @@ def test_guide_from_empty_directory_installed_wheel():
         if preview.splitlines()[1:] != ["[{'order_id': 1, 'amount': 12}]"]:
             raise RuntimeError(f"Incorrect starter notebook preview: {preview}")
         print(preview, end="", file=sys.stderr)
+        with duckdb.connect(str(Path(cwd, ".skifer/silver.duckdb")), read_only=True) as db:
+            if db.table("main.orders_input").order("order_id").fetchall() != [
+                (1, "ACTIVE", 12), (2, "CANCELLED", 20),
+            ]:
+                raise RuntimeError("Starter source differs from the packaged orders")
         nested = Path(cwd, "notebooks")
         nested.mkdir()
         # Load the generated notebook by path while leaving the kernel in notebooks/.

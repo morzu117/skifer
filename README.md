@@ -99,22 +99,21 @@ Once the split Skifer wheels and the DuckDB connector are published on PyPI,
 `pip install skifer skifer-duckdb` will be the short form.
 
 With the same environment active, switch to an empty working directory. Generate a
-project there. The DuckDB preparation reads `starter_data/orders.csv` with its Python
-relation API and creates `main.orders_input` in the local `silver.duckdb` catalog:
+project there. The notebook runs from a clean copy of this project, including one
+without `.skifer/`. On open, DuckDB creates `main.orders_input` from
+`starter_data/orders.csv` through its Python relation API if the table is missing.
 
 <!-- prepare:begin -->
 ```bash
 skifer init demo
 cd demo
-python starter_duckdb.py
 ```
 <!-- prepare:end -->
 
 For local Spark, install the Spark runtime and set `SKIFER_PROVIDER=spark` before
 starting a notebook kernel with an active local Delta-enabled Spark session.
-From the project root, run `%run starter_spark.py` in that kernel to publish
-the same CSV as `bronze.orders` through `schemas/bronze/orders.yaml`. Keep the
-session active for the orders notebook. The silver YAML takes its source table
+Opening the project publishes the same CSV through `schemas/bronze/orders.yaml`
+if the Spark source table is missing. The silver YAML takes its source table
 from the selected environment in `config.yaml`.
 
 Edit `schemas/silver/orders.yaml` to select the cancelled order:
