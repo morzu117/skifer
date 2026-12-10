@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Plan 50.16 — Projects that previously passed `skifer lint` can now receive `script.raw_sql` errors for SQL statement strings in Python helpers or scripts and for string predicates in `.filter()` or `.where()`. An environment with the raw SQL waiver reports these as warnings.
 - Plan 50.14 — The generated orders notebook runs from a clean project copy. Opening a DuckDB or Spark binding prepares its missing source table from the packaged CSV and reuses an existing table.
 - Plan 50.9 (part B, re-dev 5) — The generated Spark factory uses the public `skifer.services.binding.open_spark_binding(config_path)` API. Run `skifer init --update` to refresh an unmodified starter.
 - Plan 50.9 (part B, re-dev 4) — Generated projects declare Spark and DuckDB. The orders notebook reads a source prepared from the packaged CSV through a bronze YAML pipeline on Spark or the Python relation API on DuckDB.

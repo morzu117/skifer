@@ -518,3 +518,101 @@ def test_invalid_notebook_json_is_diagnostic(tmp_path, source, exception_name):
     assert diagnostic.code == "rule.unverifiable"
     assert exception_name in diagnostic.message
     assert report.exit_code == 1
+
+
+def test_lint_flags_author_sql_in_project_python(tmp_path):
+    root = _project(tmp_path)
+    _write(root / "run.py", 'query = "SELECT * FROM orders"\nspark.sql(query)\n')
+    _write(root / "pipeline.py", 'df.filter("amount > 0")\ndf.where(f"amount > {limit}")\n')
+    _write(
+        root / "helpers" / "orders.py",
+        'raise RuntimeError("lint imported the helper")\n\nQUERY = "SELECT id FROM orders"\n',
+    )
+    report = lint_project(root)
+    assert report.exit_code == 1
+    assert [(d.file, d.location, d.severity) for d in report.diagnostics
+            if d.code == "script.raw_sql"] == [
+        ("helpers/orders.py", "line 3", "error"),
+        ("pipeline.py", "line 1", "error"),
+        ("pipeline.py", "line 2", "error"),
+        ("run.py", "line 1", "error"),
+    ]
+
+
+@pytest.mark.parametrize("source", [
+    '"SELECT id FROM orders"',
+    'class Example:\n    "SELECT id FROM orders"',
+    'def example():\n    "SELECT id FROM orders"',
+    'async def example():\n    "SELECT id FROM orders"',
+    'message = "Create silver.filtered_orders using the installed Skifer runtime."',
+    'message = "Create the output"',
+    'message = "With care"',
+    'message = "select the rows"',
+    'message = "Update notes"',
+    'df.where(df.amount > 0)\nfilter("amount > 0", items)',
+])
+def test_lint_ignores_docstrings_and_prose(tmp_path, source):
+    _write(_project(tmp_path) / "helper.py", source)
+    assert "script.raw_sql" not in _codes(lint_project(tmp_path))
+
+
+@pytest.mark.parametrize("statement", [
+    "-- comment\n /* next */ SELECT * FROM orders",
+    "WITH orders AS (SELECT 1) SELECT * FROM orders",
+    "insert into orders values (1)",
+    "update orders set amount = 0",
+    "delete from orders",
+    "merge into orders using updates",
+    "create or replace temp view orders as select 1",
+    "drop table orders",
+    "alter table orders add amount int",
+    "truncate table orders",
+])
+def test_script_sql_uses_environment_waiver(tmp_path, statement):
+    root = _project(tmp_path, "default_env: DEV\nenvironments:\n  dev:\n    allow_raw_sql: true\n")
+    _write(root / "helper.py", f"query = {statement!r}")
+    report = lint_project(root)
+    assert report.exit_code == 0
+    assert [d.severity for d in report.diagnostics if d.code == "script.raw_sql"] == ["warning"]
+
+
+def test_registered_rule_keeps_its_own_sql_diagnostic(tmp_path):
+    root = _project(tmp_path)
+    _write(root / "rules.py", """\
+from skifer import RuleRegistry
+
+@RuleRegistry.register_rule()
+def bad(df):
+    return df.where("amount > 0")
+""")
+    codes = _codes(lint_project(root))
+    assert "rule.raw_sql" in codes
+    assert "script.raw_sql" not in codes
+
+
+def test_new_project_has_no_script_raw_sql(tmp_path):
+    init_project(tmp_path)
+    assert "script.raw_sql" not in _codes(lint_project(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "root",
+    sorted(path.parent for path in (Path(__file__).parents[1] / "examples").glob("*/config.yaml")),
+    ids=lambda root: root.name,
+)
+def test_example_project_has_no_script_raw_sql(root, capsys):
+    assert run_lint(argparse.Namespace(root=str(root), json=True)) in {0, 1}
+    report = json.loads(capsys.readouterr().out)
+    assert [item for item in report["diagnostics"] if item["code"] == "script.raw_sql"] == []
+
+
+@pytest.mark.parametrize(("config", "severity"), [
+    ("environments: {local: {allow_raw_sql: true}}", "warning"),
+    ("environments: {local: {allow_raw_sql: true}, prod: {}}", "error"),
+    ("default_env: prod\nenvironments: {local: {allow_raw_sql: true}, prod: {}}", "error"),
+])
+def test_script_sql_waiver_selects_the_project_environment(tmp_path, config, severity):
+    root = _project(tmp_path, config)
+    _write(root / "run.py", 'cursor.execute("SELECT id FROM orders")')
+    findings = [d for d in lint_project(root).diagnostics if d.code == "script.raw_sql"]
+    assert [d.severity for d in findings] == [severity]

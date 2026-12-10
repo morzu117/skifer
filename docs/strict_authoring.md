@@ -25,6 +25,18 @@ skifer lint --json
 `0` means the inventory is clean, `1` reports findings, and `2` means the invocation or project
 configuration could not be used.
 
+In project Python files, including helper modules and Python notebook cells, `script.raw_sql`
+reports statement-shaped strings such as `query = "SELECT id FROM orders"` at their definition.
+It skips leading SQL comments and ignores docstrings. It also reports string arguments to
+`.sql()`, `.execute()`, `expr()` and `selectExpr()`, and a literal or f-string used as the
+first argument to `.filter()` or `.where()`. Registered rule bodies have their own rule checks.
+Move the query into a pipeline YAML. For example, replace `df.filter("amount > 0")` with
+the typed filter `amount:greater_than:0` or use a Column predicate in a registered rule.
+
+These script findings are errors by default. They become warnings when the configured
+`default_env` (or the sole environment if no default is named) sets `allow_raw_sql: true`.
+With multiple environments and no selected default, the lint uses the strict policy.
+
 For projects created by `skifer init`, the lint compares the provider keys recorded in
 `.skifer/init.json` with the `providers` mapping in `config.yaml`. A missing key produces
 a `config.provider_removed` warning and, on its own, exit code `0`. Restore the named provider

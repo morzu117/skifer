@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from dataclasses import dataclass, field
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Literal
 import yaml
 
 from skifer.core.authoring_policy import check_authoring_details as check_authoring
+from skifer.core.authoring_policy import resolve_allow_raw_sql
 from skifer.core.rule_policy import analyze_rule_file
 from skifer.core.schema_loader import load_schema
 from skifer.project_init import MANIFEST
@@ -41,6 +43,23 @@ _PIPELINE_KEY_RE = re.compile(r"(?m)^\s*(?:tables|partials)\s*:")
 _PROVIDER_RE = re.compile(r"^\s*(?:export\s+)?SKIFER_PROVIDER\s*=\s*(.*)$")
 _DATABRICKS_HEADER = "# Databricks notebook source"
 _DATABRICKS_SEPARATOR = "# COMMAND ----------"
+
+
+_SQL_COMMENT = re.compile(r"--[^\r\n]*|/\*.*?\*/", re.DOTALL)
+_SQL_STATEMENT = re.compile(
+    r"""(?:
+        SELECT\b(?=\s)(?:.+?\bFROM\b|\s+[+-]?\d+(?:\.\d+)?(?:\s*;)?\s*$)
+        | WITH\s+(?:RECURSIVE\s+)?\w+\s+AS\s*\(
+        | (?:INSERT|MERGE)\s+INTO\s+
+        | UPDATE\s+\S+\s+SET\s+
+        | DELETE\s+FROM\s+
+        | CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?
+          (?:TABLE|VIEW|SCHEMA|DATABASE|INDEX)\s+
+        | (?:DROP|ALTER)\s+(?:TABLE|VIEW|SCHEMA|DATABASE|INDEX)\s+
+        | TRUNCATE\s+TABLE\s+
+    )""",
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
+)
 
 
 @dataclass(frozen=True)
@@ -149,6 +168,11 @@ def lint_project(root: Path) -> LintReport:
             diagnostics.extend(_lint_notebook(path, project_root))
 
     config, _ = yaml_documents.get(project_root / "config.yaml", (None, ""))
+    if _script_sql_waived(config):
+        diagnostics = [
+            replace(item, severity="warning") if item.code == "script.raw_sql" else item
+            for item in diagnostics
+        ]
     diagnostics.extend(_lint_removed_providers(project_root, config))
     diagnostics.extend(_lint_tracked_files(project_root))
     unique = {
@@ -169,6 +193,25 @@ def lint_project(root: Path) -> LintReport:
         )
     )
     return LintReport(project_root, ordered)
+
+
+def _script_sql_waived(config: object) -> bool:
+    if not isinstance(config, dict):
+        return False
+    environments = config.get("environments")
+    if not isinstance(environments, dict) or not environments:
+        return False
+    selected = config.get("default_env")
+    if selected is None and len(environments) == 1:
+        selected = next(iter(environments))
+    if isinstance(selected, str):
+        for name, settings in environments.items():
+            if isinstance(name, str) and name.casefold() == selected.casefold():
+                try:
+                    return resolve_allow_raw_sql(settings if isinstance(settings, dict) else None)
+                except ValueError as exc:
+                    raise LintConfigurationError(str(exc)) from exc
+    return False
 
 
 def _lint_removed_providers(root: Path, config: object) -> list[LintDiagnostic]:
@@ -568,23 +611,47 @@ def _lint_python_source(
         return []
     spans = _registered_function_spans(tree, registered_functions or set())
     diagnostics = []
+    ignored_literals = set()
     for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if ast.get_docstring(node, clean=False) is not None:
+                ignored_literals.add(node.body[0].value)
+        elif isinstance(node, ast.JoinedStr):
+            # Inspect the whole f-string, never its individual text fragments.
+            ignored_literals.update(node.values)
+
+    for node in ast.walk(tree):
+        raw_message = None
         if isinstance(node, ast.Call):
             raw_kind = _raw_sql_call(node)
-            if raw_kind and not _inside_spans(node.lineno, spans):
-                diagnostics.append(
-                    _python_diagnostic(
-                        code="script.raw_sql",
-                        severity="error",
-                        file=file,
-                        cell=cell,
-                        line=node.lineno + line_offset,
-                        message=f"{raw_kind} accepts author-authored SQL text.",
-                        remedy=(
-                            "Move the transformation to the Skifer YAML dialect or a Column rule."
-                        ),
-                    )
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"filter", "where"}
+                and node.args
+                and _is_string_expression(node.args[0])
+            ):
+                raw_kind = f".{node.func.attr}(...)"
+                ignored_literals.add(node.args[0])
+            elif raw_kind:
+                ignored_literals.update(node.args)
+            if raw_kind:
+                raw_message = f"{raw_kind} accepts author-authored SQL text."
+        elif node not in ignored_literals and _statement_literal(node):
+            raw_message = "String literal begins with a SQL statement."
+
+        if raw_message and not _inside_spans(node.lineno, spans):
+            diagnostics.append(
+                _python_diagnostic(
+                    code="script.raw_sql",
+                    severity="error",
+                    file=file,
+                    cell=cell,
+                    line=node.lineno + line_offset,
+                    message=raw_message,
+                    remedy="Move the transformation to the Skifer YAML dialect or a Column rule.",
                 )
+            )
+        if isinstance(node, ast.Call):
             attribute = _attribute_parts(node.func)
             if attribute[-3:] == ("engine", "spark", "table"):
                 diagnostics.append(
@@ -627,6 +694,21 @@ def _lint_python_source(
                 )
             )
     return diagnostics
+
+
+def _statement_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        value = node.value
+    elif isinstance(node, ast.JoinedStr):
+        value = "".join(
+            part.value if isinstance(part, ast.Constant) else "{value}" for part in node.values
+        )
+    else:
+        return False
+    value = value.lstrip()
+    while comment := _SQL_COMMENT.match(value):
+        value = value[comment.end():].lstrip()
+    return _SQL_STATEMENT.match(value) is not None
 
 
 def _registered_function_spans(
