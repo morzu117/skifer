@@ -89,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 49.10 (part A, D6/D7) — The governed wheel adds the optional `CertifiedPublisher` protocol, its reusable publication conformance suite and the explicitly non-atomic historical Spark adapter.
+
 - Plan 49.9 — Connector evaluation and pre-staging contract validation for `NullCheck` and `VolumeCheck`, with Spark and DuckDB parity coverage.
 - Plan 50.15 — `skifer lint` warns when a provider recorded by `skifer init` is missing from `config.yaml`. Selecting an unknown provider lists the declared provider keys in sorted order.
 

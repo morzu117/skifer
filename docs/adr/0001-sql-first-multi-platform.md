@@ -123,3 +123,21 @@ La partie C exige le passage de `ConnectorConformance` sur warehouse réel, la r
 de la vue, la vérification de la transaction appelante et de la conservation de la cible
 en cas d'échec pour chaque publication. Elle exige aussi la parité des résultats sur
 le même corpus entre Spark DataFrame, Spark SQL de session et SQL warehouse.
+
+## Addendum D6 et D7 du Plan 49 — publication certifiée
+
+La D5 du Plan 47 est rouverte pour une entrée gouvernée facultative. Le wheel
+`skifer` porte le protocole `CertifiedPublisher` et son kit
+`CertifiedPublicationConformance`. Le coordinateur conserve les décisions, les
+transitions et la preuve de complétude. Le publisher gère ses espaces de staging
+et de quarantaine. Son opération de commit possède le remplacement de la cible et
+l'inscription définitive de la certification. Le refus de
+`core.pipeline.publish` pour les schémas avec `data_product` reste en vigueur.
+
+Les garanties sont publiées par surface. Sur Spark, le remplacement et
+l'événement `PROMOTED` sont deux écritures successives. Le profil est non
+atomique et les producteurs indépendants doivent sérialiser leurs publications.
+DuckDB est la première surface prévue pour le profil atomique. Sa qualification
+exige une panne entre les deux écritures et une lecture depuis une seconde
+connexion. La partie A livre le protocole et le kit. L'entrée gouvernée relève
+de la partie B et la qualification DuckDB du point 49.11.

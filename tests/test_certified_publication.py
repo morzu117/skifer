@@ -1,10 +1,16 @@
 """Staging identity tests for Plan 29 certified publication."""
+from contextlib import contextmanager
+from unittest.mock import patch
+from uuid import uuid4
+
 import json
 import subprocess
 import sys
 import warnings
 
 import skifer.observability.certification_store as certification_store
+from skifer.observability.certified_conformance import CertifiedPublicationConformance
+from skifer.observability.certified_publisher import SparkCertifiedPublisher
 from skifer.core.ir import parse_to_ir
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification import canonicalize_contract
@@ -1984,3 +1990,131 @@ def test_missing_uc_mirror_warns_once_and_never_fails_certified_publication(monk
     assert backend._written["gold.orders"] == [{"id": 2}]
     assert len(uc_warnings) == 1
     assert "skifer-databricks" in str(uc_warnings[0].message)
+
+
+class TestSparkCertifiedPublication(CertifiedPublicationConformance):
+    expected_atomic = False
+
+    @pytest.fixture(autouse=True)
+    def disposable_target(self, spark, tmp_path):
+        self.spark = spark
+        self.backend = SparkBackend(spark)
+        self.target_fqn = "default.certified_" + uuid4().hex
+        self.db_path = str(tmp_path / "certification.db")
+        self.store = SqliteCertificationStore(self.db_path)
+        self.definition = _definition()
+        self.publisher = SparkCertifiedPublisher(self.backend, self.store)
+        with patch.object(self.backend, "write_table", wraps=self.backend.write_table) as self.writes:
+            yield
+        for event in self.store.list_history(self.target_fqn):
+            if event.quarantine_fqn:
+                spark.sql(f"DROP TABLE IF EXISTS {event.quarantine_fqn}")
+            if event.state == "STARTED":
+                spark.sql(f"DROP TABLE IF EXISTS {event.staging_fqn}")
+        spark.sql(f"DROP TABLE IF EXISTS {self.target_fqn}")
+        self.store.close()
+
+    def source(self, ids):
+        return self.spark.createDataFrame([(value,) for value in ids], "id INT")
+
+    def validate(self, run, *, complete=True):
+        def evaluate(fqn):
+            return NullCheck(table=fqn, column="id", severity="critical").evaluate(self.backend, fqn)
+
+        append = self.store.append_validation_record
+
+        def record(entry):
+            if complete or entry.kind != "complete":
+                append(entry)
+
+        with patch.object(self.store, "append_validation_record", record):
+            return validate_staging(_Monitor(evaluate), self.store, run, {}, self.definition).results
+
+    def rows(self, fqn):
+        if self.spark.catalog.tableExists(fqn):
+            return [row.asDict() for row in self.spark.table(fqn).collect()]
+        return None
+
+    def _visible(self, session, store):
+        ids = ()
+        if session.catalog.tableExists(self.target_fqn):
+            ids = tuple(row.id for row in session.table(self.target_fqn).collect())
+        event = store.get_latest_promoted(self.target_fqn)
+        certified = store.get_certification(self.target_fqn).status == "CERTIFIED"
+        return ids, event.run_id if event and certified else None
+
+    def visible(self):
+        return self._visible(self.spark, self.store)
+
+    def replacements(self):
+        return sum(call.args[1] == self.target_fqn for call in self.writes.call_args_list)
+
+    def stored_state(self, run):
+        return self.store.get_run(run.run_id).state
+
+    @contextmanager
+    def second_connection(self):
+        session = self.spark.newSession()
+        store = SqliteCertificationStore(self.db_path)
+        try:
+            yield lambda: self._visible(session, store)
+        finally:
+            store.close()
+
+    @contextmanager
+    def after_replacement(self, callback):
+        append = self.store.append_run_event
+
+        def intercept(event):
+            if event.state == "PROMOTED":
+                callback()
+            append(event)
+
+        with patch.object(self.store, "append_run_event", intercept):
+            yield
+
+    def test_validated_stage_cannot_be_overwritten(self):
+        run = self._stage(1)
+        self.validate(run)
+        with pytest.raises(ValueError, match="Publication run already exists"):
+            self.publisher.stage(self.source([2]), self.target_fqn, self.definition, run.run_id)
+        assert self.rows(run.staging_fqn) == [{"id": 1}]
+        assert self.stored_state(run) == "STAGED"
+        assert self.visible() == ((), None)
+
+    def test_strong_case_detects_exposed_spark_replacement(self):
+        self.expected_atomic = True
+        with patch.object(self.publisher, "atomic", True):
+            with pytest.raises(AssertionError, match="Inconsistent publication visible to second connection"):
+                self.test_atomic_publication()
+
+    def test_kit_detects_missing_certification(self):
+        class LosesCertification(SparkCertifiedPublisher):
+            def commit_validated(self, run, validation, expected_previous):
+                append = self.store.append_run_event
+
+                def lose_promotion(event):
+                    if event.state != "PROMOTED":
+                        append(event)
+
+                with patch.object(self.store, "append_run_event", lose_promotion):
+                    return super().commit_validated(run, validation, expected_previous)
+
+        self.publisher = LosesCertification(self.backend, self.store)
+        with pytest.raises(AssertionError, match="Promotion missing definitive certification"):
+            self.test_completed_replay()
+
+    def test_kit_detects_duplicate_replacement(self):
+        class DoublesPromotion(SparkCertifiedPublisher):
+            def stage(self, source, target_fqn, definition, run_id):
+                self.source = source
+                return super().stage(source, target_fqn, definition, run_id)
+
+            def commit_validated(self, run, validation, expected_previous):
+                if self.store.get_run(run.run_id).state == "PROMOTED":
+                    self.backend.write_table(self.source, run.target_fqn)
+                return super().commit_validated(run, validation, expected_previous)
+
+        self.publisher = DoublesPromotion(self.backend, self.store)
+        with pytest.raises(AssertionError, match="Replay doubled promotion"):
+            self.test_completed_replay()
