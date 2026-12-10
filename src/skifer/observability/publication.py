@@ -52,6 +52,7 @@ class RunState(str, Enum):
     STAGED = "STAGED"
     PROMOTING = "PROMOTING"
     PROMOTED = "PROMOTED"
+    QUARANTINED = "QUARANTINED"
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,17 @@ class PublicationCoordinator:
             self.monitor, self.store, run, schema_dict, definition
         )
 
+        return self.finish_validation(run, definition, report)
+
+    def finish_validation(
+        self, run, definition, report, *, publisher=None, expected_previous=None
+    ) -> PublicationResult:
+        """Decide once, after the report and its completeness manifest are durable."""
+        attributes = {
+            "run_id": run.run_id,
+            "contract_id": definition.contract_id,
+            "contract_version": definition.contract_version,
+        }
         with configured_span_scope(
             self.tracer,
             "skifer.publication.promote",
@@ -168,7 +180,7 @@ class PublicationCoordinator:
             required=self.tracing_required,
         ) as span:
             if report.has_critical_failures():
-                result = self._quarantine_failed_validation(run, definition, report)
+                result = self._quarantine_failed_validation(run, definition, report, publisher=publisher)
                 set_span_attribute(
                     span, "decision", "QUARANTINED", required=self.tracing_required
                 )
@@ -181,7 +193,10 @@ class PublicationCoordinator:
                     warn_best_effort(
                         f"[Alerts] failed to read previous publication: {type(exc).__name__}"
                     )
-            promoted = promote_staging(self.backend, run, definition, self.store)
+            if publisher is None:
+                promoted = promote_staging(self.backend, run, definition, self.store)
+            else:
+                promoted = publisher.commit_validated(run, definition, expected_previous)
             self._resolve_recovered(promoted)
             if self.alert_router is not None:
                 try:
@@ -318,10 +333,15 @@ class PublicationCoordinator:
             self.monitor, self.store, run, schema_dict, definition
         )
 
-    def _quarantine_failed_validation(self, run, definition, report):
-        outcome = quarantine_staging(
-            self.backend, run, definition, self.store, results=report.results
-        )
+    def _quarantine_failed_validation(self, run, definition, report, *, publisher=None):
+        if publisher is None:
+            outcome = quarantine_staging(
+                self.backend, run, definition, self.store, results=report.results
+            )
+        else:
+            outcome = publisher.quarantine(run, definition, report.results)
+            if outcome.state != "QUARANTINED":
+                raise RuntimeError(f"Quarantine failed for run '{run.run_id}': {outcome.state}")
         if outcome.state == "QUARANTINED":
             incidents = self._record_incidents(run, definition, report)
             if self.alert_router is not None and incidents:
@@ -336,6 +356,8 @@ class PublicationCoordinator:
                     warn_best_effort(
                         f"[Alerts] failed to alert incident: {type(exc).__name__}"
                     )
+        if publisher is not None:
+            run = PublicationRun(run.run_id, run.target_fqn, run.staging_fqn, RunState.QUARANTINED)
         return PublicationResult(run=run, report=report, state=outcome.state)
 
     def _mirror_certification(self, target_fqn, definition) -> None:
@@ -509,6 +531,11 @@ def validate_staging(monitor, store, run, schema_dict, definition):
     report = monitor.check_from_schema(
         run.staging_fqn, schema_dict, raise_on_critical=False
     )
+    return persist_validation_report(report, store, run, definition)
+
+
+def persist_validation_report(report, store, run, definition):
+    """Record all results with the run's manifest and completion marker."""
     results = [
         StoredCheckResult(
             event_id=f"{run.run_id}:{type(result.contract).__name__}:{index}",

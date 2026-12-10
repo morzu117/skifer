@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from threading import Lock
 from typing import Any, Protocol, Sequence
 from uuid import UUID
 
+from skifer.core.authoring_policy import authoring_run_boundary, enforce_authoring, resolve_allow_raw_sql
+from skifer.core.ir import ParsedSchema
+from skifer.core.sql_compiler import compile_select
+from skifer.observability import checks
+from skifer.observability.certification import canonicalize_contract
+from skifer.observability.contracts import ContractExtractor
+from skifer.observability.monitor import MonitorReport
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification_store import CertificationStore
 from skifer.observability.checks import CheckResult
 from skifer.observability.publication import (
+    PublicationCoordinator,
+    PublicationResult,
+    persist_validation_report,
     PublicationRun,
     RunState,
     promote_staging,
@@ -27,8 +38,46 @@ class ConcurrentPublicationConflict(RuntimeError):
         super().__init__("Concurrent publication conflict")
 
 
+class PortablePublicationChecks:
+    """The monitor for this profile is a SQL connector with bounded row reads."""
+
+    require = staticmethod(checks.require_portable_checks)
+
+    @staticmethod
+    def evaluate(monitor, contracts, fqn, allow_raw_sql):
+        return MonitorReport(fqn, [
+            checks.evaluate_with_connector(contract, monitor, fqn) for contract in contracts
+        ])
+
+
+class SparkPublicationChecks:
+    """Checks implemented by the historical DataMonitor."""
+
+    supported = frozenset({
+        checks.NullCheck, checks.UniqueCheck, checks.TypeCheck, checks.FilterInvariantCheck,
+        checks.FreshnessCheck, checks.DataFreshnessCheck, checks.LoadFreshnessCheck,
+        checks.VolumeCheck, checks.VolumeVariationCheck, checks.SchemaDriftCheck,
+        checks.CustomSqlCheck, checks.ViolationCountCheck,
+    })
+
+    @classmethod
+    def require(cls, contracts):
+        for contract in contracts:
+            if type(contract) not in cls.supported:
+                name = getattr(contract, "name", None) or type(contract).__name__
+                raise ValueError(f"Certified publication does not support check '{name}'")
+
+    @staticmethod
+    def evaluate(monitor, contracts, fqn, allow_raw_sql):
+        return monitor.check_table(fqn, contracts, allow_raw_sql=allow_raw_sql)
+
+
 class CertifiedPublisher(Protocol):
     """Publisher-owned namespaces retain quarantine snapshots and release consumed stages."""
+
+    check_profile: type[PortablePublicationChecks] | type[SparkPublicationChecks]
+    environment: Mapping
+    supports_delta_sink: bool
 
     @property
     def atomic(self) -> bool:
@@ -134,6 +183,21 @@ class SparkCertifiedPublisher:
     Quarantine snapshots remain available to the operator.
     """
 
+    check_profile = SparkPublicationChecks
+    supports_delta_sink = True
+    engine = None
+
+    @property
+    def environment(self):
+        return self.engine.context.env_config() if self.engine is not None else {}
+
+    @classmethod
+    def from_engine(cls, engine):
+        """Use the engine's configured environment, transformations and source resolution."""
+        publisher = cls(engine._get_backend(), engine.certification_store)
+        publisher.engine = engine
+        return publisher
+
     atomic = False
     concurrent_writers = False
     staging_schema = "_skifer_staging"
@@ -148,6 +212,11 @@ class SparkCertifiedPublisher:
         with self._lock:
             if self.store.get_run(str(UUID(run_id))) is not None:
                 raise ValueError("Publication run already exists.")
+            if isinstance(source, ParsedSchema):
+                if self.engine is not None:
+                    source = self.engine.process_schema(source.raw)
+                else:
+                    source = self.backend.sql(compile_select(source))
             run = start_publication_run(target_fqn, definition, self.store, run_id)
             return stage_dataframe(self.backend, run, definition, self.store, source)
 
@@ -192,3 +261,55 @@ class SparkCertifiedPublisher:
             return quarantine_staging(
                 self.backend, run, definition, self.store, results
             )
+
+
+def _preflight_policies(parsed: ParsedSchema, publisher: CertifiedPublisher) -> bool:
+    environment = publisher.environment
+    if environment.get("classification_propagation") == "strict":
+        raise ValueError("Certified publication does not support check 'classification_propagation: strict'")
+    alerts = environment.get("alerts") or {}
+    channels = ("webhook_url", "slack_webhook", "msteams_webhook", "google_chat_webhook", "email")
+    if any(alerts.get(channel) for channel in channels):
+        raise ValueError("Certified publication does not support check 'alerts'")
+    if environment.get("uc_certification_tags"):
+        raise ValueError("Certified publication does not support check 'uc_certification_tags'")
+    materialization = (parsed.materialization or {}).get("type", "table")
+    if materialization != "table":
+        raise ValueError(f"Certified publication does not support check '{materialization}'")
+    if parsed.sink:
+        sink_type = parsed.sink.get("type")
+        if sink_type != "delta" or publisher.supports_delta_sink is not True:
+            raise ValueError(f"Certified publication does not support check 'sink: {sink_type}'")
+        if "table" in parsed.sink or "schema" in parsed.sink:
+            raise ValueError("Certified publication does not support check 'sink target override'")
+    allow_raw_sql = resolve_allow_raw_sql(environment)
+    enforce_authoring(parsed, allow_raw_sql=allow_raw_sql)
+    return allow_raw_sql
+
+
+@authoring_run_boundary
+def publish_certified(
+    parsed: ParsedSchema, *, target_fqn: str, run_id: str, publisher: CertifiedPublisher,
+    monitor, store: CertificationStore,
+) -> PublicationResult:
+    """Validate a versioned product on its immutable stage before publishing it."""
+    definition = canonicalize_contract(parsed)
+    contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=True, _warn_legacy=False)
+    profile = publisher.check_profile
+    profile.require(contracts)
+    allow_raw_sql = _preflight_policies(parsed, publisher)
+    if monitor is None or store is None:
+        raise ValueError("Certified publication requires a monitor and certification store.")
+    target_fqn = target_fqn.replace("`", "")
+    previous = store.get_latest_promoted(target_fqn)
+    expected_previous = previous.run_id if previous else None
+    coordinator = PublicationCoordinator(None, monitor, store)
+    run = publisher.stage(parsed, target_fqn, definition, run_id)
+    expected = [(contract, contract.severity) for contract in contracts]
+    report = profile.evaluate(monitor, contracts, run.staging_fqn, allow_raw_sql)
+    if report.table != run.staging_fqn or [(r.contract, r.severity) for r in report.results] != expected:
+        raise ValueError(f"Validation incomplete for run '{run_id}': report differs from expected checks.")
+    persist_validation_report(report, store, run, definition)
+    return coordinator.finish_validation(
+        run, definition, report, publisher=publisher, expected_previous=expected_previous
+    )

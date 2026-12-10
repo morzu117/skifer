@@ -93,6 +93,64 @@ Freshness has two distinct meanings: `DataFreshnessCheck` (the compatible
 uses the latest `PROMOTED` certification event. They must not be substituted
 for one another.
 
+### Governed entry for certified publication
+
+Use `publish_certified` from the governed `skifer` distribution when the caller
+needs the terminal state, publication run and check report. Supply a UUID and
+the physical target in an existing destination schema. For a configured Spark
+engine with a monitor and certification store, the call is:
+
+```python
+from uuid import uuid4
+
+from skifer.core.ir import parse_to_ir
+from skifer.observability.certified_publisher import SparkCertifiedPublisher, publish_certified
+
+result = publish_certified(
+    parse_to_ir(schema),
+    target_fqn="gold.orders",
+    run_id=str(uuid4()),
+    publisher=SparkCertifiedPublisher.from_engine(engine),
+    monitor=engine.monitor,
+    store=engine.certification_store,
+)
+print(result.state, result.run.run_id, result.report.summary())
+```
+
+`from_engine` uses the engine's source resolution, Python business rules and
+operator environment. A standalone `SparkCertifiedPublisher(backend, store)`
+executes SQL-compilable pipelines against their declared source names with
+strict authoring. The publisher and caller must share the certification registry.
+The ordinary `core.pipeline.publish` continues to refuse a `data_product`.
+
+| Publisher check profile | Evaluation on the physical staging table |
+| --- | --- |
+| `SparkPublicationChecks` | Historical `DataMonitor` with null, uniqueness, type, filter invariant, event/load freshness, volume, volume variation, schema drift, violation count and custom SQL checks. Custom SQL requires the operator's raw SQL waiver. |
+| `PortablePublicationChecks` | Pass the publisher's SQL connector as `monitor`. The profile uses `require_portable_checks` and `evaluate_with_connector` for `NullCheck` and `VolumeCheck`. |
+
+The entry checks the full extracted list before staging, including checks derived
+from filters, casts, deduplication, volume variation and the contract SLA.
+An unsupported check raises `Certified publication does not support check '<name>'`.
+The same refusal applies to strict classification propagation (the entry has no
+classification registry integration), configured alerts, UC certification tags,
+non-table materialization, sink target overrides and unsupported sink types.
+An explicit Delta sink requires the publisher to declare `supports_delta_sink=True`,
+as the Spark publisher does.
+
+The publisher owns the staging and quarantine namespaces. Spark creates
+`_skifer_staging` and `_skifer_quarantine` on demand in the target catalog.
+A successful commit or quarantine drops the run's staging table. The shared
+namespaces persist and quarantine snapshots remain under operator retention.
+The coordinator records the check manifest, results and completion marker
+before deciding. A critical failure returns `QUARANTINED` and preserves the
+last promoted target. A successful commit returns `PROMOTED`.
+
+The commit compares the target's latest promotion with the predecessor read
+before staging. A stale predecessor raises `Concurrent publication conflict`.
+Spark declares `atomic=False` (target and certificate use two writes) and
+`concurrent_writers=False` (independent writers need external serialization).
+Connector publishers establish their own guarantees with the conformance kit.
+
 ---
 
 ## Quickstart

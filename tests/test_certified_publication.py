@@ -2179,3 +2179,165 @@ class TestSparkCertifiedPublication(CertifiedPublicationConformance):
         self.publisher = DoublesPromotion(self.backend, self.store)
         with pytest.raises(AssertionError, match="Replay doubled promotion"):
             self.test_completed_replay()
+
+
+def test_publish_certified_spark_matches_historical_publication(spark, tmp_path, monkeypatch):
+    from skifer import SkiferEngine
+    from skifer.observability.certified_publisher import publish_certified
+    from skifer.observability.checks import DataQualityError
+    from skifer.observability.monitor import DataMonitor
+
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.yaml"
+    config.write_text("default_env: LOCAL\npriority_check: [LOCAL]\nenvironments:\n  LOCAL: {catalog: null}\n")
+    store = SqliteCertificationStore(":memory:")
+    engine = SkiferEngine(spark=spark, config_path=str(config), force_env="LOCAL", certification_store=store)
+    engine.monitor = DataMonitor(engine.backend)
+    engine.schema_suffix = "_p" + uuid4().hex
+    schema = engine.get_target_schema("silver")
+    spark.sql(f"CREATE DATABASE {schema} LOCATION '{tmp_path.as_uri()}/warehouse'")
+    targets = [f"{schema}.{name}" for name in ("legacy", "governed")]
+    snapshots = []
+    try:
+        spark.sql(f"CREATE TABLE {schema}.orders USING parquet AS SELECT 7 AS id")
+        raw = _legacy_schema()
+        raw.update(tables=[{"name": "silver.orders", "alias": "orders"}], keep_all_columns=True)
+        for min_rows, expected in [(1, "PROMOTED"), (2, "QUARANTINED")]:
+            if expected == "QUARANTINED":
+                spark.sql(f"INSERT OVERWRITE TABLE {schema}.orders SELECT 9 AS id")
+            raw["observability"] = {"volume": {"min_rows": min_rows, "severity": "critical"}}
+            legacy_id, governed_id = str(uuid4()), str(uuid4())
+            with pytest.raises(DataQualityError) if expected == "QUARANTINED" else nullcontext():
+                engine.run_process_to_table(raw, "silver", "legacy", run_id=legacy_id)
+            result = publish_certified(
+                parse_to_ir(raw), target_fqn=targets[1], run_id=governed_id,
+                publisher=SparkCertifiedPublisher.from_engine(engine), monitor=engine.monitor, store=store,
+            )
+            assert result.state == store.get_run(legacy_id).state == expected
+            assert result.run.state.value == expected
+            assert result.run.run_id == governed_id
+            assert [r.status.value for r in result.report.results] == [
+                "PASS" if expected == "PROMOTED" else "FAIL"
+            ]
+            events = [store.get_run(run_id) for run_id in (legacy_id, governed_id)]
+            for event in events:
+                assert not spark.catalog.tableExists(event.staging_fqn)
+                if event.quarantine_fqn:
+                    snapshots.append(event.quarantine_fqn)
+                    assert spark.table(event.quarantine_fqn).collect() == [(9,)]
+            if expected == "QUARANTINED":
+                assert all(event.quarantine_fqn for event in events)
+            legacy, governed = map(store.get_certification, targets)
+            assert governed.status == "CERTIFIED"
+            assert replace(legacy, dataset=governed.dataset, certified_at=governed.certified_at) == governed
+            assert all(spark.table(target).collect() == [(7,)] for target in targets)
+            manifest, complete = sorted(store.get_validation_records(governed_id),
+                                        key=lambda record: record.kind, reverse=True)
+            assert (manifest.kind, complete.kind) == ("manifest", "complete")
+            assert manifest.expected_check_ids == [f"{governed_id}:VolumeCheck:0"]
+    finally:
+        for snapshot in snapshots:
+            spark.sql(f"DROP TABLE IF EXISTS {snapshot}")
+        spark.sql(f"DROP DATABASE {schema} CASCADE")
+        store.close()
+
+
+@pytest.mark.parametrize(("extra", "environment", "name"), [
+    ({"observability": {"custom_checks": [{"name": "negative_id", "violations": [
+        {"column": "id", "operator": "less_than", "value": 0}
+    ]}]}}, {}, "negative_id"),
+    ({"observability": {"volume": {"variation_threshold": 0.1}}}, {}, "VolumeVariationCheck"),
+    ({"tables": [{"name": "silver.orders", "alias": "o",
+                  "quality_checks": {"drop_duplicates_on": ["id"]}}]}, {}, "UniqueCheck"),
+    ({"materialization": {"type": "materialized_view"}}, {}, "materialized_view"),
+    ({"materialization": {"type": "streaming_table"}}, {}, "streaming_table"),
+    ({"sink": {"type": "jdbc"}}, {}, "sink: jdbc"),
+    ({"sink": {"type": "delta"}}, {}, "sink: delta"),
+    ({}, {"classification_propagation": "strict"}, "classification_propagation: strict"),
+    ({}, {"uc_certification_tags": True}, "uc_certification_tags"),
+    ({}, {"alerts": {"email": True}}, "alerts"),
+])
+def test_publish_certified_preflight_has_no_effects(extra, environment, name):
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import PortablePublicationChecks, publish_certified
+
+    parsed = parse_to_ir({**_legacy_schema(), **extra})
+    store, monitor = Mock(), Mock()
+    publisher = Mock(check_profile=PortablePublicationChecks, environment=environment, supports_delta_sink=False)
+    with pytest.raises(ValueError) as error:
+        publish_certified(parsed, target_fqn="gold.orders", run_id=str(uuid4()),
+                          publisher=publisher, monitor=monitor, store=store)
+    assert str(error.value) == f"Certified publication does not support check '{name}'"
+    assert publisher.mock_calls == monitor.mock_calls == store.mock_calls == []
+
+
+def test_core_publish_still_refuses_certified_product_without_effect():
+    from unittest.mock import Mock
+    from skifer.core.pipeline import PublicationRefused, publish
+
+    connector = Mock()
+    with pytest.raises(PublicationRefused, match="data_product"):
+        publish(parse_to_ir(_legacy_schema()), connector, "gold.orders", "overwrite")
+    assert connector.mock_calls == []
+
+
+def test_publish_certified_portable_reads_predecessor_before_stage():
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import (
+        ConcurrentPublicationConflict, PortablePublicationChecks, publish_certified,
+    )
+
+    backend, store = FakeBackend(), SqliteCertificationStore(":memory:")
+    target = "gold.orders"
+    raw = _legacy_schema()
+    raw["observability"] = {"volume": {"min_rows": 1}}
+    parsed = parse_to_ir(raw)
+    definition = canonicalize_contract(parsed)
+    publisher = SparkCertifiedPublisher(backend, store)
+    frame = FakeDataFrame([{"id": 7}])
+    first = publisher.stage(frame, target, definition, str(uuid4()))
+    _complete_validation(store, first, definition)
+    publisher.commit_validated(first, definition, None)
+
+    def competing_stage(source, fqn, contract, run_id):
+        assert source is parsed
+        winner = publisher.stage(frame, fqn, contract, str(uuid4()))
+        _complete_validation(store, winner, contract)
+        publisher.commit_validated(winner, contract, first.run_id)
+        return publisher.stage(frame, fqn, contract, run_id)
+
+    portable = Mock(store=store, environment={}, check_profile=PortablePublicationChecks,
+                    stage=competing_stage, commit_validated=Mock(wraps=publisher.commit_validated))
+    monitor = Mock()
+    monitor.capabilities.dialect = "duckdb"
+    monitor.fetch_rows.return_value = [{"row_count": 1}]
+    run_id = str(uuid4())
+    with pytest.raises(ConcurrentPublicationConflict, match="^Concurrent publication conflict$"):
+        publish_certified(parsed, target_fqn=target, run_id=run_id,
+                          publisher=portable, monitor=monitor, store=store)
+    event = store.get_run(run_id)
+    assert event.state == "STAGED"
+    assert event.staging_fqn.split(".")[-1] in monitor.execute_sql_with_metadata.call_args.args[0]
+    assert portable.commit_validated.call_args.args[2] == first.run_id
+    assert [r.status for r in store.get_check_results(run_id)] == [CheckStatus.PASS]
+
+
+def test_publish_certified_incomplete_report_cannot_certify():
+    from unittest.mock import Mock
+    from skifer.observability.certified_publisher import publish_certified
+
+    store, backend = SqliteCertificationStore(":memory:"), FakeBackend()
+    publisher = SparkCertifiedPublisher(backend, store)
+    monitor = Mock()
+    monitor.check_table.side_effect = lambda fqn, *args, **kwargs: MonitorReport(fqn, [])
+    raw = _legacy_schema()
+    raw.update(keep_all_columns=True, observability={"volume": {"min_rows": 1}})
+    run_id = str(uuid4())
+    with patch.object(backend, "sql", create=True, return_value=FakeDataFrame([{"id": 7}])):
+        with pytest.raises(ValueError, match="Validation incomplete"):
+            publish_certified(parse_to_ir(raw), target_fqn="gold.orders", run_id=run_id,
+                              publisher=publisher, monitor=monitor, store=store)
+    assert store.get_run(run_id).state == "STAGED"
+    assert store.get_validation_records(run_id) == []
+    assert store.get_latest_promoted("gold.orders") is None
+    assert "gold.orders" not in backend._written

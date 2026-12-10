@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 49.10 (part B, D6) — `publish_certified` validates extracted pipeline checks before staging, records complete validation evidence and returns the promotion or quarantine outcome. Spark uses its historical monitor and connector publishers can use the portable null and volume checks.
+
 - Plan 49.10 (part A, D6/D7) — The governed wheel adds the optional `CertifiedPublisher` protocol, its reusable publication conformance suite and the explicitly non-atomic historical Spark adapter.
 
 - Plan 49.9 — Connector evaluation and pre-staging contract validation for `NullCheck` and `VolumeCheck`, with Spark and DuckDB parity coverage.
