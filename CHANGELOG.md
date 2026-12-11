@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
-- (Plan 51.5) Atlas calendar manifests now point to one hashed engine calendar file; declared-grain calendars enforce complete contiguous periods and matching dimension timezones, with timestamp period bounds rendered on the date part.
+- (Plan 51.5) Atlas calendar manifests now point to one hashed engine calendar file; declared-grain calendars enforce complete contiguous periods and the timezone of the dimension actually bounded (including joined models), with timestamp period bounds rendered on the date part, while historical calendar and semantic-model v1 acceptance remain compatible.
 - Plan 49.10 (part A, re-dev 1) — The certified publication kit probes uncommitted replacement visibility, recovery and independent writer conflicts. Spark requires external writer serialization, checks validation ownership and enforces the original predecessor on replay.
 - Plan 50.16 (re-dev 1) — Script lint checks SQL clues to avoid flagging prose and recognizes concatenations and bytes literals.
 - Plan 50.16 — Projects that previously passed `skifer lint` can now receive `script.raw_sql` errors for SQL statement strings in Python helpers or scripts and for string predicates in `.filter()` or `.where()`. These findings are warnings only when every declared environment enables the raw SQL waiver.

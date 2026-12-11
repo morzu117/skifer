@@ -237,6 +237,35 @@ class QueryResolver:
             self._assert_safe_identifier(alias, "generated table alias")
 
         self._validate_plan_query(query, plan)
+        date_ref = None
+        if plan.date_from or plan.date_to:
+            self._validate_date_bounds(plan.date_from, plan.date_to)
+            date_ref = self._planned_date_dimension(plan, models)
+            if plan.calendar_timezone is not None:
+                if date_ref is None:
+                    raise SemanticQueryError(
+                        f"Declared-grain calendar '{plan.calendar_key}' cannot bound period "
+                        f"'{plan.period_name}': none of the required semantic models declares "
+                        "a date, timestamp, or datetime dimension."
+                    )
+                date_dimension = self._definition(
+                    models[date_ref.model_key], "dimensions", date_ref.name
+                )
+                model_key = date_ref.model_key
+                dimension_timezone = date_dimension.get("timezone")
+                if not dimension_timezone:
+                    raise SemanticQueryError(
+                        f"Semantic model '{model_key}' date dimension '{date_ref.name}' "
+                        f"joins declared-grain calendar '{plan.calendar_key}' but has no timezone; "
+                        f"declare timezone: {plan.calendar_timezone}."
+                    )
+                if dimension_timezone != plan.calendar_timezone:
+                    raise SemanticQueryError(
+                        f"Semantic model '{model_key}' date dimension '{date_ref.name}' "
+                        f"uses timezone '{dimension_timezone}' but calendar "
+                        f"'{plan.calendar_key}' uses '{plan.calendar_timezone}'; timezone "
+                        "conversion is not supported in v1."
+                    )
         dimension_refs = {ref.reference: ref for ref in plan.dimensions}
         metric_refs = {ref.reference: ref for ref in plan.metrics}
 
@@ -300,8 +329,6 @@ class QueryResolver:
             where_clauses.append(self._build_filter_clause(expression, filter_def))
 
         if plan.date_from or plan.date_to:
-            self._validate_date_bounds(plan.date_from, plan.date_to)
-            date_ref = self._planned_date_dimension(plan, models)
             if date_ref is not None:
                 date_dimension = self._definition(
                     models[date_ref.model_key], "dimensions", date_ref.name

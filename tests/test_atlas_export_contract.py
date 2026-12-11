@@ -629,6 +629,10 @@ def test_mutation_sentinel_covers_every_rule():
         pytest.param(lambda m: m["models"][0].pop("kpi"), "required", ("models", 0), id="model-kpi-required"),
         pytest.param(lambda m: m["models"][0].__setitem__("calendar", ["fiscal_nordis"]), "type", ("models", 0, "calendar"), id="one-calendar-string"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("key", "fiscal-nordis"), "pattern", ("calendars", 0, "key"), id="calendar-key-identifier"),
+        pytest.param(lambda m: m["calendars"][0].__setitem__("periods", []), "additionalProperties", ("calendars", 0), id="calendar-periods-live-in-file"),
+        pytest.param(lambda m: m["calendars"][0].__setitem__("version", "2026.1"), "additionalProperties", ("calendars", 0), id="calendar-version-lives-in-file"),
+        pytest.param(lambda m: m["calendars"][0].__setitem__("timezone", "Europe/Paris"), "additionalProperties", ("calendars", 0), id="calendar-timezone-lives-in-file"),
+        pytest.param(lambda m: m["calendars"][0].__setitem__("grains", ["month"]), "additionalProperties", ("calendars", 0), id="calendar-grains-live-in-file"),
         pytest.param(lambda m: m.__setitem__("unknown", True), "additionalProperties", (), id="closed-root"),
     ],
 )

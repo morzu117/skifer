@@ -131,6 +131,18 @@ class SemanticValidator:
             parse_calendar(payload)
         except ValueError as exc:
             result.add_error(str(exc))
+        if isinstance(payload, dict) and payload.get("grains") is None:
+            periods = payload.get("periods", [])
+            ignored = payload.get("timezone") is not None or any(
+                isinstance(period, dict)
+                and (period.get("grain") is not None or period.get("value") is not None)
+                for period in periods
+            )
+            if ignored:
+                result.add_warning(
+                    "Historical calendar grain/value/timezone are ignored; declare "
+                    "grains to enable the declared-grain format."
+                )
         return result
 
     def validate_yaml(self, yaml_content: dict) -> ValidationResult:
@@ -355,7 +367,7 @@ class SemanticValidator:
             if timezone is not None and (
                 not isinstance(timezone, str) or _TIMEZONE.fullmatch(timezone) is None
             ):
-                result.add_error(
+                result.add_warning(
                     f"Dimension '{name or i}' : timezone must match the IANA-style "
                     "timezone pattern (for example Europe/Paris)."
                 )

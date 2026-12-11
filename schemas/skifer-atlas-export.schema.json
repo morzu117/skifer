@@ -88,8 +88,7 @@
         "key": {"$ref": "#/definitions/identifier"},
         "path": {"$ref": "#/definitions/safePath"},
         "requested_grain": {"enum": ["day", "week", "month", "quarter", "year"]},
-        "relation": {"type": "string"},
-        "periods": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/period"}}
+        "relation": {"type": "string"}
       }
     },
     "expectedEntity": {

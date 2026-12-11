@@ -81,12 +81,9 @@ def parse_calendar(payload: Any) -> CalendarDef:
             )
     else:
         grains = ()
-        timezone = payload.get("timezone")
-        if timezone is not None:
-            raise ValueError(
-                f"Historical calendar '{key}' cannot declare timezone without grains; "
-                "add grains to use the declared-grain calendar format."
-            )
+        # Historical calendars remain deliberately permissive: these keys were
+        # ignored before declared grains existed and must keep being ignored.
+        timezone = None
 
     raw_periods = payload.get("periods")
     if not isinstance(raw_periods, list) or not raw_periods:
@@ -131,12 +128,6 @@ def parse_calendar(payload: Any) -> CalendarDef:
                 )
             value = parse_iso_date(raw_value, f"value for period '{name}'")
         else:
-            if grain is not None or raw_value is not None:
-                raise ValueError(
-                    f"Historical calendar '{key}' period '{name}' cannot declare grain "
-                    "or value without calendar grains; add grains to use the "
-                    "declared-grain calendar format."
-                )
             grain = None
             value = None
         periods.append(
@@ -161,6 +152,11 @@ def parse_calendar(payload: Any) -> CalendarDef:
                     "each value must be unique within its grain."
                 )
             for previous, current in zip(grain_periods, grain_periods[1:]):
+                if previous.end == date.max:
+                    raise ValueError(
+                        f"Calendar '{key}' grain '{grain}' period '{previous.name}' ends "
+                        "on 9999-12-31 and cannot have a successor period."
+                    )
                 expected = previous.end + timedelta(days=1)
                 if current.start != expected:
                     problem = "overlap" if current.start <= previous.end else "gap"

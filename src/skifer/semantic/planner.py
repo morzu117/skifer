@@ -297,32 +297,6 @@ class SemanticPlanner:
             period = resolve_period(calendar, period_name)
         except ValueError as exc:
             raise SemanticQueryError(str(exc)) from exc
-        if calendar.grains:
-            date_dimension = next(
-                (
-                    dimension
-                    for dimension in root.get("dimensions", [])
-                    if str(dimension.get("type", "")).lower()
-                    in {"date", "timestamp", "datetime"}
-                ),
-                None,
-            )
-            if date_dimension is not None:
-                model_key = root.get("key") or root.get("name")
-                dimension_name = date_dimension.get("name")
-                dimension_timezone = date_dimension.get("timezone")
-                if not dimension_timezone:
-                    raise SemanticQueryError(
-                        f"Semantic model '{model_key}' date dimension '{dimension_name}' "
-                        f"joins declared-grain calendar '{calendar.key}' but has no timezone; "
-                        f"declare timezone: {calendar.timezone}."
-                    )
-                if dimension_timezone != calendar.timezone:
-                    raise SemanticQueryError(
-                        f"Semantic model '{model_key}' date dimension '{dimension_name}' "
-                        f"uses timezone '{dimension_timezone}' but calendar '{calendar.key}' "
-                        f"uses '{calendar.timezone}'; timezone conversion is not supported in v1."
-                    )
         return (
             period.start.isoformat(),
             period.end.isoformat(),

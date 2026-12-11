@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 import duckdb
+import jsonschema
 
 from skifer.core.dialect import TARGETS
 from skifer.semantic.resolver import (
@@ -17,6 +18,7 @@ from skifer.semantic.resolver import (
 )
 from skifer.semantic.calendar import parse_calendar, resolve_period
 from skifer.semantic.planner import SemanticPlanner
+from skifer.semantic.json_schema import generate_semantic_json_schema
 from skifer.semantic.semantic import SemanticEngine
 from skifer.semantic.validator import SemanticValidator
 
@@ -75,20 +77,43 @@ def test_declared_grain_calendar_refuses_invalid_sequences(mutate, message):
         parse_calendar(payload)
 
 
-@pytest.mark.parametrize("field", ["timezone", "period_grain", "period_value"])
-def test_historical_calendar_refuses_half_format(field):
+def test_historical_calendar_ignores_declared_grain_keys_and_validator_warns():
     payload = {
         "key": "legacy",
         "version": "1",
-        "periods": [{"name": "p1", "start": "2026-01-01", "end": "2026-01-31"}],
+        "timezone": "Europe/Paris",
+        "periods": [{
+            "name": "p1", "start": "2026-01-01", "end": "2026-01-31",
+            "grain": "month", "value": "2026-01-01",
+        }],
     }
-    if field == "timezone":
-        payload["timezone"] = "Europe/Paris"
-    else:
-        payload["periods"][0][field.removeprefix("period_")] = (
-            "month" if field == "period_grain" else "2026-01-01"
-        )
-    with pytest.raises(ValueError, match="add grains"):
+    calendar = parse_calendar(payload)
+    assert calendar.timezone is None
+    assert calendar.grains == ()
+    assert calendar.periods == (
+        resolve_period(parse_calendar({
+            "key": "legacy", "version": "1",
+            "periods": [{"name": "p1", "start": "2026-01-01", "end": "2026-01-31"}],
+        }), "p1"),
+    )
+    result = SemanticValidator().validate_calendar(payload)
+    assert result.ok
+    assert any("grain/value/timezone are ignored" in warning for warning in result.warnings)
+
+
+def test_calendar_date_must_be_a_quoted_iso_string():
+    payload = yaml.safe_load(yaml.safe_dump(DECLARED_CALENDAR))
+    payload["periods"][0]["value"] = yaml.safe_load("2026-01-01")
+    with pytest.raises(ValueError, match="expected YYYY-MM-DD"):
+        parse_calendar(payload)
+
+
+def test_period_ending_on_max_date_cannot_have_a_successor():
+    payload = yaml.safe_load(yaml.safe_dump(DECLARED_CALENDAR))
+    payload["periods"][0]["end"] = "9999-12-31"
+    payload["periods"][1]["start"] = "9999-12-31"
+    payload["periods"][1]["end"] = "9999-12-31"
+    with pytest.raises(ValueError, match="9999-12-31 and cannot have a successor"):
         parse_calendar(payload)
 
 
@@ -218,6 +243,39 @@ def test_resolver_consumes_only_planned_calendar_bounds():
     )
 
 
+def test_historical_period_without_a_date_dimension_keeps_legacy_sql():
+    model = {
+        "name": "orders", "key": "orders", "table": "gold.orders", "calendar": "fiscal_fr",
+        "dimensions": [{"name": "region", "sql": "region", "type": "string"}],
+        "metrics": [{"name": "revenue", "sql": "amount", "type": "sum"}],
+    }
+    calendar = parse_calendar({
+        "key": "fiscal_fr", "version": "2024.1",
+        "periods": [{"name": "FY2024_Q3", "start": "2024-10-01", "end": "2024-12-31"}],
+    })
+
+    class Semantic:
+        _catalog = {"orders": {
+            "key": "orders", "dimensions": ["region"], "metrics": ["revenue"],
+            "entities": [], "related_models": [],
+        }}
+
+        def _get_model(self, model_key):
+            return model
+
+        def get_model_summary(self, model_key):
+            return self._catalog[model_key]
+
+        def _get_calendar(self, calendar_key):
+            return calendar
+
+    resolved = QueryResolver(SemanticPlanner(Semantic())).resolve(
+        SemanticQuery("orders", metrics=["revenue"], period="FY2024_Q3"), model, "main"
+    )
+    assert resolved.where_clauses == []
+    assert resolved.full_sql == "SELECT\n    SUM(m0.`amount`) AS revenue\nFROM `main`.`gold`.`orders` AS m0"
+
+
 def _declared_resolver(*, timezone="Europe/Paris", target="databricks"):
     model = {
         "name": "orders", "key": "orders", "table": "main.orders", "calendar": "fiscal_fr",
@@ -231,6 +289,118 @@ def _declared_resolver(*, timezone="Europe/Paris", target="databricks"):
         def get_model_summary(self, model_key): return self._catalog[model_key]
         def _get_calendar(self, calendar_key): return calendar
     return QueryResolver(SemanticPlanner(Semantic()), dialect=target), model
+
+
+def _write_joined_date_models(models_dir, timezone="Europe/Paris"):
+    root = {
+        "name": "revenue", "key": "revenue", "table": "main.revenue",
+        "calendar": "fiscal_fr", "dimensions": [{"name": "entity_id", "sql": "entity_id", "type": "string"}],
+        "metrics": [{"name": "net_revenue", "sql": "amount", "type": "sum"}],
+        "grain": ["observation"],
+        "entities": [
+            {"name": "observation", "type": "primary", "key": "observation_id"},
+            {"name": "entity", "type": "foreign", "key": "entity_id"},
+        ],
+        "relationships": [{
+            "name": "revenue_entities", "from_entity": "entity", "to_model": "entities",
+            "to_entity": "entity", "cardinality": "many_to_one", "join_type": "left",
+            "verified_by_contract": True,
+        }],
+    }
+    joined_timezone = {"timezone": timezone} if timezone is not None else {}
+    entities = {
+        "name": "entities", "key": "entities", "table": "main.entities",
+        "dimensions": [
+            {"name": "entity_id", "sql": "entity_id", "type": "string"},
+            {"name": "observed_at", "sql": "observed_at", "type": "timestamp", **joined_timezone},
+        ],
+        "metrics": [{"name": "entity_count", "sql": "*", "type": "count"}],
+        "grain": ["entity"],
+        "entities": [{"name": "entity", "type": "primary", "key": "entity_id"}],
+    }
+    (models_dir / "calendars").mkdir(parents=True)
+    for name, model in (("revenue", root), ("entities", entities)):
+        (models_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump({"models": [model]}), encoding="utf-8"
+        )
+    catalog = {"models": [
+        {"key": "revenue", "file": "revenue.yaml", "dimensions": ["entity_id"],
+         "metrics": ["net_revenue"], "entities": ["observation", "entity"],
+         "related_models": ["entities"]},
+        {"key": "entities", "file": "entities.yaml", "dimensions": ["entity_id", "observed_at"],
+         "metrics": ["entity_count"], "entities": ["entity"], "related_models": []},
+    ]}
+    (models_dir / "semantic_catalog.yaml").write_text(yaml.safe_dump(catalog), encoding="utf-8")
+    (models_dir / "calendars/fiscal_fr.yaml").write_text(
+        yaml.safe_dump(DECLARED_CALENDAR), encoding="utf-8"
+    )
+    return root
+
+
+def test_joined_date_dimension_is_the_one_timezone_checked_and_bounded(tmp_path):
+    models_dir = tmp_path / "semantic_models"
+    root = _write_joined_date_models(models_dir)
+
+    class Backend:
+        dialect = "databricks"
+        executed = []
+
+        def execute_sql(self, sql):
+            self.executed.append(sql)
+            return sql
+
+    backend = Backend()
+    engine = SemanticEngine.from_backend(backend, models_dir=str(models_dir))
+    query = SemanticQuery(
+        "revenue", metrics=["net_revenue"], group_by=["entities.observed_at"], period="m1"
+    )
+    resolved = QueryResolver(SemanticPlanner(engine)).resolve(query, root, None)
+    assert "CAST(m1.`observed_at` AS DATE) >= '2026-01-01'" in resolved.full_sql
+    assert "CAST(m1.`observed_at` AS DATE) <= '2026-01-31'" in resolved.full_sql
+
+
+@pytest.mark.parametrize(
+    ("timezone", "message"),
+    [(None, "declare timezone: Europe/Paris"), ("UTC", "conversion is not supported")],
+)
+def test_joined_date_dimension_timezone_refusal_emits_no_sql(tmp_path, timezone, message):
+    models_dir = tmp_path / "semantic_models"
+    _write_joined_date_models(models_dir, timezone)
+
+    class Backend:
+        dialect = "databricks"
+
+        def __init__(self):
+            self.executed = []
+
+        def execute_sql(self, sql):
+            self.executed.append(sql)
+
+    backend = Backend()
+    engine = SemanticEngine.from_backend(backend, models_dir=str(models_dir))
+    query = SemanticQuery(
+        "revenue", metrics=["net_revenue"], group_by=["entities.observed_at"], period="m1"
+    )
+    with pytest.raises(SemanticQueryError, match=message):
+        engine.query(query)
+    assert backend.executed == []
+
+
+def test_declared_grain_period_without_any_required_date_dimension_is_refused(tmp_path):
+    models_dir = tmp_path / "semantic_models"
+    root = _write_joined_date_models(models_dir)
+    root["dimensions"] = [{"name": "entity_id", "sql": "entity_id", "type": "string"}]
+    entities = yaml.safe_load((models_dir / "entities.yaml").read_text(encoding="utf-8"))
+    entities["models"][0]["dimensions"] = [
+        {"name": "entity_id", "sql": "entity_id", "type": "string"}
+    ]
+    (models_dir / "entities.yaml").write_text(yaml.safe_dump(entities), encoding="utf-8")
+    engine = SemanticEngine.from_backend(
+        SimpleNamespace(dialect="databricks", execute_sql=lambda sql: None),
+        models_dir=str(models_dir),
+    )
+    with pytest.raises(SemanticQueryError, match="none of the required semantic models"):
+        engine.query(SemanticQuery("revenue", metrics=["net_revenue"], period="m1"))
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -248,11 +418,8 @@ def test_timestamp_period_casts_to_date_on_every_target(target):
 )
 def test_period_timezone_refusal_happens_before_execution(timezone, message):
     resolver, model = _declared_resolver(timezone=timezone)
-    compile_calls = []
-    resolver.compile_plan = lambda *args, **kwargs: compile_calls.append((args, kwargs))
     with pytest.raises(SemanticQueryError, match=message):
         resolver.resolve(SemanticQuery("orders", metrics=["orders"], period="m1"), model, None)
-    assert compile_calls == []
 
 
 @pytest.mark.parametrize("timezone", [None, "UTC"])
@@ -301,5 +468,16 @@ def test_dimension_timezone_is_validated(timezone):
         "metrics": [{"name": "orders", "sql": "*", "type": "count"}],
     }
     result = SemanticValidator().validate(model)
-    assert not result.ok
-    assert any("timezone" in error for error in result.errors)
+    assert result.ok
+    assert any("timezone" in warning for warning in result.warnings)
+
+
+def test_dimension_timezone_remains_unconstrained_in_v1_json_schema():
+    document = {
+        "models": [{
+            "name": "orders", "table": "orders",
+            "dimensions": [{"name": "ordered_at", "sql": "ordered_at", "timezone": 42}],
+            "metrics": [{"name": "orders", "sql": "*", "type": "count"}],
+        }]
+    }
+    jsonschema.Draft7Validator(generate_semantic_json_schema()).validate(document)

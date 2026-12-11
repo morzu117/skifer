@@ -51,6 +51,36 @@ With `SemanticEngine.from_backend()`, omitting `dialect` selects
 during construction. A backend without a dialect declaration defaults to
 `databricks` when the caller omits the argument.
 
+### Versioned calendars
+
+Historical calendars keep the original `key`, `version`, and
+`periods: [{name, start, end}]` format and its original behavior. A
+declared-grain calendar adds a non-empty `grains` list and a `timezone`; every
+period then has a declared `grain` and an ISO `value`. On load, every declared
+grain must have periods, values must be unique within a grain, and inclusive
+bounds sorted by `start` must be contiguous and non-overlapping. Period names
+remain unique across the calendar.
+
+For a `period` query, Skifer selects the first date, timestamp, or datetime
+dimension in the required models—the same dimension that receives the date
+bounds, including a dimension reached through a join. With a declared-grain
+calendar, that dimension must declare exactly the calendar's `timezone`.
+Missing or different timezones are refused before SQL rendering or execution;
+v1 performs no timezone conversion. Timestamp and datetime dimensions are
+compared on their date part (`CAST(column AS DATE)`), so the inclusive end date
+covers the entire last day. A declared-grain period is refused when none of the
+required models has a date dimension.
+
+Historical calendars and free `date_from`/`date_to` bounds keep their existing
+SQL. In particular, historical timestamp filtering still uses
+`column <= 'end'`, which excludes most of the last day. This pre-existing defect
+is retained for byte-for-byte compatibility; declaring `grains` and `timezone`
+uses the date cast and removes it.
+
+Plan 51.5 does not interpret a dimension such as `mois_fiscal` that directly
+stores a period `value`: filtering it would require equality with that value,
+which remains out of scope.
+
 ### Methods
 
 #### `list_models()`
@@ -99,28 +129,6 @@ For cross-model planning, `examples/14_domain_graph/` resolves a declared
 orders-to-customers join and a versioned fiscal period, prints the compiled SQL,
 and then prints separate pre-SQL refusals for unsafe fanout, many-to-many metric
 paths, and ambiguous period/date bounds.
-
-### Calendriers versionnés
-
-Un calendrier historique conserve le format `key`, `version` et
-`periods: [{name, start, end}]` et exactement son comportement antérieur. Un
-calendrier de grain déclaré ajoute une liste non vide `grains`, un `timezone`,
-et, sur chaque période, un `grain` déclaré et une `value` ISO. Au chargement,
-chaque grain doit avoir des périodes, leurs `value` doivent être uniques et les
-bornes inclusives, triées par `start`, doivent être contiguës sans chevauchement.
-Les noms restent uniques dans tout le calendrier.
-
-Pour une requête `period`, la dimension `date`, `timestamp` ou `datetime`
-choisie par le planner doit déclarer le même `timezone` que le calendrier. Une
-absence ou une différence est refusée avant génération SQL; Skifer v1 ne fait
-aucune conversion de fuseau. Une dimension horodatée est comparée sur sa partie
-date (`CAST(col AS DATE)`), afin que le dernier jour inclus le reste entièrement;
-une dimension `date` reste inchangée. Les bornes libres `date_from`/`date_to` et
-les calendriers historiques compilent comme auparavant.
-
-Limite 51.5 : une dimension telle que `mois_fiscal` qui contient directement la
-`value` d'une période n'est pas une date de ligne à borner. Le filtrage de cette
-dimension par période demanderait une égalité sur `value` et reste hors périmètre.
 
 #### `create_view(semantic_query)`
 

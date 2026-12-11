@@ -61,8 +61,7 @@ def generate_semantic_json_schema() -> dict:
             },
             "description": {}, "synonyms": {},
             "timezone": {
-                "type": "string",
-                "pattern": r"^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$(?![\s\S])",
+                "description": "IANA-style timezone; required and checked when a period query joins a declared-grain calendar",
             },
         },
     }
