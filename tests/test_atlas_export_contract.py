@@ -22,7 +22,7 @@ from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 ROOT = Path(__file__).parents[1]
 FIXTURE = Path(__file__).parent / "fixtures/atlas"
 SCHEMA_PATH = ROOT / "schemas/skifer-atlas-export.schema.json"
-RULE_IDS = {f"R{number}" for number in range(1, 13)}
+RULE_IDS = {f"R{number}" for number in range(1, 14)}
 IDENTIFIER = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -38,13 +38,35 @@ def _error(errors: list[tuple[str, str]], rule: str, message: str) -> None:
     errors.append((rule, message))
 
 
+def _unique_index(errors, rule_label, items, key):
+    """Report duplicates, then retain the first occurrence for downstream checks."""
+    result = {}
+    for item in items:
+        value = key(item)
+        if value in result:
+            _error(errors, "R13", f"duplicate {rule_label}: {value}")
+        else:
+            result[value] = item
+    return result
+
+
 def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     """Validate one export without writing anything and return cross-file violations."""
     schema = _load(SCHEMA_PATH)
     jsonschema.Draft7Validator(schema).validate(manifest)
     errors: list[tuple[str, str]] = []
 
-    artifacts = {item["path"]: item for item in manifest["artifacts"]}
+    artifacts = _unique_index(errors, "artifact path", manifest["artifacts"], lambda item: item["path"])
+    declared_definitions = _unique_index(
+        errors, "definition KPI", manifest["provenance"]["definitions"], lambda item: item["kpi"]
+    )
+    calendars = _unique_index(errors, "calendar key", manifest["calendars"], lambda item: item["key"])
+    models = _unique_index(errors, "model key", manifest["models"], lambda item: item["key"])
+    _unique_index(errors, "entity id", manifest["scope"]["expected_entities"], lambda item: item["id"])
+    for model_entry in models.values():
+        _unique_index(errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"])
+
+    # R1 deliberately checks only the first artifact for a path: R13 owns duplicates.
     for path, artifact in artifacts.items():
         candidate = root / path
         if not candidate.is_file() or _sha256(candidate) != artifact["sha256"]:
@@ -63,22 +85,23 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             _error(errors, "R1", f"{path} is not declared as {role}")
 
     definitions: dict[str, dict] = {}
-    for declared in manifest["provenance"]["definitions"]:
+    invalid_definitions: set[str] = set()
+    for kpi, declared in declared_definitions.items():
         path = root / declared["path"]
         if not path.is_file() or _sha256(path) != declared["sha256"]:
             _error(errors, "R2", f"definition hash mismatch: {declared['path']}")
+            invalid_definitions.add(kpi)
             continue
         definition = _load(path)
-        definitions[declared["kpi"]] = definition
+        definitions[kpi] = definition
         product = definition.get("data_product", {})
-        if product.get("id") != declared["kpi"] or product.get("version") != declared["version"]:
+        if product.get("id") != kpi or product.get("version") != declared["version"]:
             _error(errors, "R2", f"definition identity mismatch: {declared['path']}")
 
-    calendars = {item["key"]: item for item in manifest["calendars"]}
     entity_dimension = manifest["scope"]["entity_dimension"]
     entity_calendars = {item["calendar"] for item in manifest["scope"]["expected_entities"]}
 
-    for model_entry in manifest["models"]:
+    for model_entry in models.values():
         model_document = _load(root / model_entry["model"])
         semantic_model = next(
             (item for item in model_document["models"] if item.get("key") == model_entry["key"]), None
@@ -86,14 +109,18 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         if semantic_model is None:
             _error(errors, "R2", f"semantic model missing: {model_entry['key']}")
             continue
-        definition = next(iter(definitions.values()), {})
+        definition = definitions.get(model_entry["kpi"])
+        if model_entry["kpi"] not in declared_definitions:
+            _error(errors, "R2", f"unknown definition KPI: {model_entry['kpi']}")
+        definition_valid = definition is not None and model_entry["kpi"] not in invalid_definitions
+        definition = definition or {}
         nodes = {item["id"]: item for item in definition.get("graph", {}).get("nodes", [])}
         output = nodes.get(definition.get("graph", {}).get("output"), {})
         manifest_metrics = [item["name"] for item in model_entry["metrics"]]
         semantic_metrics = [item["name"] for item in semantic_model.get("metrics", [])]
         semantic_dimensions = [item["name"] for item in semantic_model.get("dimensions", [])]
         output_metrics = [item[1] for item in output.get("measures", [])]
-        if (
+        if definition_valid and (
             output.get("type") != "aggregate"
             or output_metrics != manifest_metrics
             or output_metrics != semantic_metrics
@@ -101,17 +128,25 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         ):
             _error(errors, "R2", f"aggregate output mismatch: {model_entry['key']}")
 
-        calendar_ref = definition.get("semantics", {}).get("calendar", {})
         calendar = calendars.get(model_entry["calendar"])
-        if (
-            not IDENTIFIER.fullmatch(str(calendar_ref.get("key", "")))
-            or calendar is None
-            or calendar_ref.get("key") != model_entry["calendar"]
-            or calendar_ref.get("version") != calendar.get("version")
+        calendar_known = calendar is not None
+        if not calendar_known or any(
+            item["calendar"] not in calendars for item in manifest["scope"]["expected_entities"]
         ):
-            _error(errors, "R3", f"named calendar mismatch: {model_entry['key']}")
+            _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
+        elif "calendar" in semantic_model and semantic_model["calendar"] != model_entry["calendar"]:
+            _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
 
-        if calendar is not None:
+        if definition_valid and calendar_known:
+            calendar_ref = definition.get("semantics", {}).get("calendar", {})
+            if (
+                not IDENTIFIER.fullmatch(str(calendar_ref.get("key", "")))
+                or calendar_ref.get("key") != model_entry["calendar"]
+                or calendar_ref.get("version") != calendar.get("version")
+            ):
+                _error(errors, "R3", f"named calendar mismatch: {model_entry['key']}")
+
+        if definition_valid and calendar_known:
             requested = calendar["requested_grain"]
             periods = calendar["periods"]
             temporal = next((node for node in nodes.values() if node.get("type") == "temporal"), {})
@@ -150,13 +185,6 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         ):
             _error(errors, "R6", f"dimension missing from model or bridge grain: {model_entry['key']}")
 
-        if (
-            model_entry["calendar"] not in calendars
-            or ("calendar" in semantic_model and semantic_model["calendar"] != model_entry["calendar"])
-            or any(item["calendar"] not in calendars for item in manifest["scope"]["expected_entities"])
-        ):
-            _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
-
         semantic_metric_map = {item["name"]: item for item in semantic_model.get("metrics", [])}
         for metric in model_entry["metrics"]:
             semantic_metric = semantic_metric_map.get(metric["name"])
@@ -170,7 +198,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 _error(errors, "R8", f"additivity mismatch: {metric['name']}")
 
             if metric["multi_entity"] == "combine_results" and (
-                metric["additivity"] != "additive"
+                metric["additivity"] == "non_additive"
                 or entity_dimension in metric.get("non_additive_dimensions", [])
                 or len(entity_calendars) != 1
             ):
@@ -185,7 +213,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R10", f"currency mismatch: {metric['name']}")
 
-        if manifest["build"]["path"] == "view":
+        if manifest["build"]["path"] == "view" and definition_valid:
             sql = (root / model_entry["view"]).read_text(encoding="utf-8")
             tree = parse_one(sql, read=manifest["build"]["input_dialect"])
             aliases: dict[str, str] = {}
@@ -201,31 +229,47 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             declared_dates = {
                 (item["relation"], item["column"]): item["timezone"] for item in model_entry["date_columns"]
             }
-            calendar_relations = {item["relation"] for item in manifest["calendars"]}
+            calendar_relations = {item["relation"] for item in calendars.values()}
             joined_dates: set[tuple[str, str]] = set()
+            calendar_aliases = {alias for alias, relation in aliases.items() if relation in calendar_relations}
+            joined_calendar_aliases: set[str] = set()
             for join in tree.find_all(exp.Join):
                 condition = join.args.get("on")
+                joined_table = join.this if isinstance(join.this, exp.Table) else None
+                joined_alias = joined_table.alias_or_name if joined_table is not None else ""
+                involves_calendar = joined_alias in calendar_aliases or bool(
+                    condition and any(column.table in calendar_aliases for column in condition.find_all(exp.Column))
+                )
+                if joined_alias in calendar_aliases and condition is not None:
+                    joined_calendar_aliases.add(joined_alias)
+                if involves_calendar and condition is None:
+                    _error(errors, "R11", "calendar relation is not joined by JOIN ... ON")
+                    continue
+                if involves_calendar and any(not column.table for column in condition.find_all(exp.Column)):
+                    _error(errors, "R11", "unqualified column in calendar join")
                 if condition is None:
                     continue
                 for comparison in condition.walk():
-                    if not isinstance(comparison, (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE)):
+                    if not isinstance(comparison, (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)):
                         continue
-                    columns = list(comparison.find_all(exp.Column))
-                    if len(columns) != 2:
-                        continue
+                    if isinstance(comparison, exp.Between):
+                        candidates = [comparison.this, comparison.args["low"], comparison.args["high"]]
+                    else:
+                        candidates = [comparison.this, comparison.expression]
+                    columns = [item for candidate in candidates for item in candidate.find_all(exp.Column)]
                     relations = [aliases.get(column.table, column.table) for column in columns]
-                    if not any(relation in calendar_relations for relation in relations):
-                        continue
-                    for column, relation in zip(columns, relations, strict=True):
-                        if relation not in calendar_relations and column.name in source_dates:
-                            joined_dates.add((relation, column.name))
-            temporal_column = next(
-                (node.get("column") for node in nodes.values() if node.get("type") == "temporal"), None
-            )
+                    if any(relation in calendar_relations for relation in relations):
+                        for column, relation in zip(columns, relations, strict=True):
+                            if relation not in calendar_relations and column.name in source_dates:
+                                joined_dates.add((relation, column.name))
+            if calendar_aliases - joined_calendar_aliases:
+                _error(errors, "R11", "calendar relation is present without JOIN ... ON")
             for joined in joined_dates:
                 if joined not in declared_dates:
                     _error(errors, "R11", f"joined date column is undeclared: {joined[0]}.{joined[1]}")
-                elif joined[1] == temporal_column and declared_dates[joined] != source_dates.get(joined[1]):
+                elif source_dates.get(joined[1]) is None:
+                    _error(errors, "R11", f"definition timezone is missing: {joined[0]}.{joined[1]}")
+                elif declared_dates[joined] != source_dates[joined[1]]:
                     _error(errors, "R11", f"date timezone mismatch: {joined[0]}.{joined[1]}")
 
     for target in manifest["targets"]:
@@ -285,6 +329,17 @@ def _r2_measure(root, manifest):
     _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", lambda d: d["graph"]["nodes"][-1]["measures"][0].__setitem__(1, "autre"))
 
 
+def _r2_definition_hash(root, manifest):
+    payload = (root / "kpi/revenu-net-d1.yaml").read_text(encoding="utf-8")
+    (root / "kpi/revenu-net-d1.yaml").write_text(payload + "\n", encoding="utf-8")
+    digest = _sha256(root / "kpi/revenu-net-d1.yaml")
+    next(item for item in manifest["artifacts"] if item["role"] == "definition")["sha256"] = digest
+
+
+def _r2_unknown_kpi(root, manifest):
+    manifest["models"][0]["kpi"] = "inconnu"
+
+
 def _r3_version(root, manifest):
     manifest["calendars"][0]["version"] = "2026.2"
 
@@ -319,6 +374,10 @@ def _r7_model(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0].__setitem__("calendar", "autre"))
 
 
+def _r7_unknown_model_calendar(root, manifest):
+    manifest["models"][0]["calendar"] = "inconnu"
+
+
 def _r8_missing(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["metrics"][0].pop("additivity"))
 
@@ -327,24 +386,28 @@ def _r8_divergent(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["metrics"][0].__setitem__("additivity", "non_additive"))
 
 
-def _r9_semantics(root, manifest, include_dimension=False):
+def _r9_semantics(root, manifest, additivity, dimensions=None):
     metric = manifest["models"][0]["metrics"][0]
     metric["multi_entity"] = "combine_results"
-    metric["additivity"] = "semi_additive"
-    metric["non_additive_dimensions"] = ["entite" if include_dimension else "mois_fiscal"]
+    metric["additivity"] = additivity
+    metric.pop("non_additive_dimensions", None)
+    if dimensions:
+        metric["non_additive_dimensions"] = dimensions
     def mutate(document):
         semantic = document["models"][0]["metrics"][0]
-        semantic["additivity"] = "semi_additive"
-        semantic["non_additive_dimensions"] = list(metric["non_additive_dimensions"])
+        semantic["additivity"] = additivity
+        semantic.pop("non_additive_dimensions", None)
+        if dimensions:
+            semantic["non_additive_dimensions"] = dimensions
     _mutate_file(root, manifest, "models/revenu_net.yaml", mutate)
 
 
-def _r9_semi(root, manifest):
-    _r9_semantics(root, manifest)
+def _r9_non_additive(root, manifest):
+    _r9_semantics(root, manifest, "non_additive")
 
 
 def _r9_entity_dimension(root, manifest):
-    _r9_semantics(root, manifest, include_dimension=True)
+    _r9_semantics(root, manifest, "semi_additive", ["entite"])
 
 
 def _r9_calendars(root, manifest):
@@ -367,6 +430,56 @@ def _r11_timezone(root, manifest):
     manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
 
 
+def _rewrite_view(root, manifest, replace):
+    path = root / "views/revenu_net.sql"
+    path.write_text(replace(path.read_text(encoding="utf-8")), encoding="utf-8")
+    _refresh_artifact(manifest, root, "views/revenu_net.sql")
+
+
+def _between_sql(sql):
+    return sql.replace(
+        "f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin",
+        "f.date_facture BETWEEN p.date_debut AND p.date_fin",
+    )
+
+
+def _r11_between_undeclared(root, manifest):
+    _rewrite_view(root, manifest, _between_sql)
+    manifest["models"][0]["date_columns"] = [
+        {"relation": "main.other", "column": "other_date", "timezone": "Europe/Paris"}
+    ]
+
+
+def _r11_unqualified(root, manifest):
+    _rewrite_view(root, manifest, lambda sql: sql.replace("f.date_facture >=", "date_facture >="))
+
+
+def _r11_implicit(root, manifest):
+    def replace(sql):
+        return sql.replace(
+            "JOIN main.periodes_fiscales AS p\n  ON f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\nWHERE f.statut = 'validée'",
+            ", main.periodes_fiscales AS p\nWHERE f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\n AND f.statut = 'validée'",
+        )
+    _rewrite_view(root, manifest, replace)
+
+
+def _r11_definition_timezone_missing(root, manifest):
+    def mutate(document):
+        source = next(node for node in document["graph"]["nodes"] if node["type"] == "source")
+        next(column for column in source["columns"] if column["name"] == "date_facture").pop("timezone")
+    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+
+
+def _r13_artifact(root, manifest):
+    duplicate = deepcopy(manifest["artifacts"][0])
+    duplicate["sha256"] = "0" * 64
+    manifest["artifacts"].append(duplicate)
+
+
+def _r13_calendar(root, manifest):
+    manifest["calendars"].append(deepcopy(manifest["calendars"][0]))
+
+
 def _r12_verdict(root, manifest):
     next(item for item in manifest["targets"] if item["target"] == "fabric")["capabilities"]["calc:division"] = "supported"
 
@@ -380,6 +493,8 @@ MUTATIONS = [
     pytest.param("R1", _r1_missing_view, id="R1-view-missing-from-artifacts"),
     pytest.param("R2", _r2_version, id="R2-kpi-version"),
     pytest.param("R2", _r2_measure, id="R2-measure-name"),
+    pytest.param("R2", _r2_definition_hash, id="R2-definition-hash"),
+    pytest.param("R2", _r2_unknown_kpi, id="R2-unknown-kpi"),
     pytest.param("R3", _r3_version, id="R3-calendar-version"),
     pytest.param("R3", _r3_frozen_key, id="R3-frozen-hyphenated-calendar"),
     pytest.param("R4", _r4_grain, id="R4-requested-quarter"),
@@ -387,16 +502,23 @@ MUTATIONS = [
     pytest.param("R5", _r5_overlap, id="R5-overlap"),
     pytest.param("R6", _r6_bridge, id="R6-entity-removed-from-bridge-grain"),
     pytest.param("R7", _r7_model, id="R7-semantic-calendar-divergent"),
+    pytest.param("R7", _r7_unknown_model_calendar, id="R7-unknown-model-calendar"),
     pytest.param("R8", _r8_missing, id="R8-semantic-additivity-missing"),
     pytest.param("R8", _r8_divergent, id="R8-semantic-additivity-divergent"),
-    pytest.param("R9", _r9_semi, id="R9-combine-semi-additive"),
+    pytest.param("R9", _r9_non_additive, id="R9-combine-non-additive"),
     pytest.param("R9", _r9_entity_dimension, id="R9-combine-entity-non-additive"),
     pytest.param("R9", _r9_calendars, id="R9-combine-different-calendars"),
     pytest.param("R10", _r10_currency, id="R10-mixed-currencies-without-conversion"),
     pytest.param("R11", _r11_missing, id="R11-date-column-missing"),
     pytest.param("R11", _r11_timezone, id="R11-timezone-divergent"),
+    pytest.param("R11", _r11_between_undeclared, id="R11-between-undeclared"),
+    pytest.param("R11", _r11_unqualified, id="R11-unqualified-column"),
+    pytest.param("R11", _r11_implicit, id="R11-implicit-calendar-join"),
+    pytest.param("R11", _r11_definition_timezone_missing, id="R11-definition-timezone-missing"),
     pytest.param("R12", _r12_verdict, id="R12-fabric-division-verdict"),
     pytest.param("R12", _r12_unknown, id="R12-unknown-capability"),
+    pytest.param("R13", _r13_artifact, id="R13-duplicate-artifact"),
+    pytest.param("R13", _r13_calendar, id="R13-duplicate-calendar"),
 ]
 
 
@@ -418,23 +540,69 @@ def test_mutation_sentinel_covers_every_rule():
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("mutate", "validator_name", "path"),
     [
-        pytest.param(lambda m: m["provenance"]["components"].__setitem__("other", {"name": "x", "version": "1"}), id="closed-components"),
-        pytest.param(lambda m: m["provenance"]["components"].pop("sql_parser"), id="sql-parser-required"),
-        pytest.param(lambda m: m["models"][0]["metrics"][0].pop("additivity"), id="manifest-additivity-required"),
-        pytest.param(lambda m: (m["models"][0]["metrics"][0].__setitem__("additivity", "semi_additive"), m["models"][0]["metrics"][0].pop("non_additive_dimensions", None)), id="semi-additive-dimensions-required"),
-        pytest.param(lambda m: m["build"].pop("input_dialect"), id="view-input-dialect-required"),
-        pytest.param(lambda m: m["models"][0].pop("completeness"), id="completeness-required"),
-        pytest.param(lambda m: m["models"][0].__setitem__("calendar", ["fiscal_nordis"]), id="one-calendar-string"),
-        pytest.param(lambda m: m["calendars"][0].__setitem__("key", "fiscal-nordis"), id="calendar-key-identifier"),
+        pytest.param(lambda m: m["provenance"]["components"].__setitem__("other", {}), "additionalProperties", ("provenance", "components"), id="closed-components"),
+        pytest.param(lambda m: m["provenance"]["components"].pop("sql_parser"), "required", ("provenance", "components"), id="sql-parser-required"),
+        pytest.param(lambda m: m["models"][0]["metrics"][0].pop("additivity"), "required", ("models", 0, "metrics", 0), id="manifest-additivity-required"),
+        pytest.param(lambda m: (m["models"][0]["metrics"][0].__setitem__("additivity", "semi_additive"), m["models"][0]["metrics"][0].pop("non_additive_dimensions", None)), "required", ("models", 0, "metrics", 0), id="semi-additive-dimensions-required"),
+        pytest.param(lambda m: (m["models"][0]["metrics"][0].__setitem__("non_additive_dimensions", ["entite"])), "not", ("models", 0, "metrics", 0), id="dimensions-forbidden-when-additive"),
+        pytest.param(lambda m: m["build"].pop("input_dialect"), "required", ("build",), id="view-input-dialect-required"),
+        pytest.param(lambda m: (m["build"].__setitem__("path", "pipeline"), m["build"].__setitem__("input_dialect", "duckdb")), "not", ("build",), id="pipeline-input-dialect-forbidden"),
+        pytest.param(lambda m: m["models"][0].pop("completeness"), "required", ("models", 0), id="completeness-required"),
+        pytest.param(lambda m: m["models"][0].pop("kpi"), "required", ("models", 0), id="model-kpi-required"),
+        pytest.param(lambda m: m["models"][0].__setitem__("calendar", ["fiscal_nordis"]), "type", ("models", 0, "calendar"), id="one-calendar-string"),
+        pytest.param(lambda m: m["calendars"][0].__setitem__("key", "fiscal-nordis"), "pattern", ("calendars", 0, "key"), id="calendar-key-identifier"),
+        pytest.param(lambda m: m["calendars"][0]["periods"][0].__setitem__("value", date(2026, 1, 1)), "type", ("calendars", 0, "periods", 0, "value"), id="date-must-be-quoted"),
+        pytest.param(lambda m: m.__setitem__("unknown", True), "additionalProperties", (), id="closed-root"),
     ],
 )
-def test_schema_refusals(mutate):
+def test_schema_refusals(mutate, validator_name, path):
     manifest = _manifest()
     mutate(manifest)
-    with pytest.raises(jsonschema.ValidationError):
-        check_export(FIXTURE, manifest)
+    validator = jsonschema.Draft7Validator(_load(SCHEMA_PATH))
+    errors = list(validator.iter_errors(manifest))
+    assert any(error.validator == validator_name and tuple(error.absolute_path) == path for error in errors), errors
+
+
+@pytest.mark.parametrize("unsafe", ["/etc/x", "../x", "a/../b", "a\\b", "C:/x"])
+def test_schema_refuses_unsafe_relative_paths(unsafe):
+    manifest = _manifest()
+    manifest["artifacts"][0]["path"] = unsafe
+    errors = list(jsonschema.Draft7Validator(_load(SCHEMA_PATH)).iter_errors(manifest))
+    assert any(error.validator == "pattern" and tuple(error.absolute_path) == ("artifacts", 0, "path") for error in errors)
+
+
+def test_schema_accepts_safe_relative_path():
+    manifest = _manifest()
+    manifest["artifacts"][0]["path"] = "views/revenu_net.sql"
+    jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
+
+
+def test_schema_accepts_numbered_timezone_and_capability_key():
+    manifest = _manifest()
+    manifest["calendars"][0]["timezone"] = "Etc/GMT+5"
+    manifest["models"][0]["date_columns"][0]["timezone"] = "Etc/GMT+5"
+    manifest["targets"][0]["capabilities"]["calc:op2"] = "conditional"
+    jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
+
+
+def test_schema_itself_is_valid_draft_07():
+    jsonschema.Draft7Validator.check_schema(_load(SCHEMA_PATH))
+
+
+def test_combine_results_allows_time_only_semi_additivity(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _r9_semantics(root, manifest, "semi_additive", ["mois_fiscal"])
+    assert check_export(root, manifest) == []
+
+
+def test_between_with_declared_date_column_passes(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _rewrite_view(root, manifest, _between_sql)
+    assert check_export(root, manifest) == []
 
 
 def test_checker_is_pure_even_on_refusal():
@@ -453,6 +621,7 @@ def test_exported_calendar_exactly_matches_joined_calendar(atlas_runtime):  # no
     actual = backend.connection.execute(
         "SELECT entite, mois_fiscal, date_debut, date_fin FROM main.periodes_fiscales ORDER BY entite, mois_fiscal"
     ).fetchall()
+    assert {row[0] for row in actual} == {item["id"] for item in manifest["scope"]["expected_entities"]}
     for entity in manifest["scope"]["expected_entities"]:
         calendar = calendars[entity["calendar"]]
         expected = [

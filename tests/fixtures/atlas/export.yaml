@@ -47,6 +47,7 @@ scope:
   - {id: B, currency: EUR, calendar: fiscal_nordis}
 models:
 - key: revenu_net
+  kpi: revenu-net
   model: models/revenu_net.yaml
   view: views/revenu_net.sql
   pipeline: bridge.yaml
