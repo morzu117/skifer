@@ -1,0 +1,67 @@
+format: atlas-export/v1
+provenance:
+  atlas_commit: b6af79908409ff998499925779249b0ac5d321d1
+  definitions:
+  - kpi: revenu-net
+    version: 4
+    path: kpi/revenu-net-d1.yaml
+    sha256: 694f9904a315bca864a517d844aa8a199fa080bc38a94b785f3dcabfaa08db96
+  exporter: {name: fixture-reconstruite, version: "0"}
+  components:
+    sql_engine: {name: duckdb, version: "1.5.6"}
+    sql_parser: {name: sqlglot, version: "30.24.0"}
+artifacts:
+- {path: kpi/revenu-net-d1.yaml, role: definition, sha256: 694f9904a315bca864a517d844aa8a199fa080bc38a94b785f3dcabfaa08db96}
+- {path: views/revenu_net.sql, role: view, sha256: 1be81f05f5bd297be3ea9c2b60ee3f7d223908d9cc2b3f3c8bcf5cbb77210d8d}
+- {path: models/revenu_net.yaml, role: semantic_model, sha256: 3b0f6fe4d665292f6b0691de4b9a950ebfa13e8ab9fa5107c2224f5497df83e9}
+- {path: bridge.yaml, role: pipeline, sha256: 72421d9b5c4fb4764f9191cb0f5120095991c87915af8daf10674820ac9c7b1c}
+build: {path: view, input_dialect: duckdb}
+targets:
+- target: duckdb
+  capabilities:
+    agg:sum: supported
+    filter:equals: supported
+    join:inner: supported
+    calc:division: conditional
+- target: fabric
+  capabilities:
+    agg:sum: conditional
+    filter:equals: conditional
+    join:inner: conditional
+    calc:division: refused
+calendars:
+- key: fiscal_nordis
+  version: "2026.1"
+  timezone: Europe/Paris
+  grains: [month]
+  requested_grain: month
+  relation: main.periodes_fiscales
+  periods:
+  - {grain: month, name: m2026_01, value: "2026-01-01", start: "2025-12-26", end: "2026-01-25"}
+  - {grain: month, name: m2026_02, value: "2026-02-01", start: "2026-01-26", end: "2026-02-25"}
+scope:
+  entity_dimension: entite
+  application: view_before_aggregation
+  expected_entities:
+  - {id: A, currency: EUR, calendar: fiscal_nordis}
+  - {id: B, currency: EUR, calendar: fiscal_nordis}
+models:
+- key: revenu_net
+  model: models/revenu_net.yaml
+  view: views/revenu_net.sql
+  pipeline: bridge.yaml
+  relation: main.atlas_revenu_net
+  time_dimension: mois_fiscal
+  calendar: fiscal_nordis
+  date_columns:
+  - {relation: main.fact_facturation, column: date_facture, timezone: Europe/Paris}
+  completeness:
+    denominator: {basis: expected_entities_x_periods, rows_per_entity_period: 1}
+    threshold: 1.0
+    delay: P3D
+  metrics:
+  - name: revenu_net
+    unit: currency
+    currency: EUR
+    additivity: additive
+    multi_entity: union_rows

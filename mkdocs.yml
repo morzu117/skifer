@@ -69,7 +69,9 @@ nav:
       - DuckDB: integrations/duckdb.md
       - Snowflake: integrations/snowflake.md
       - Microsoft Fabric: integrations/fabric.md
-      - Atlas: integrations/atlas/README.md
+      - Atlas:
+          - Integration: integrations/atlas/README.md
+          - Contrat d'export v1: integrations/atlas/contrat-v1.md
   - Reference:
       - YAML Model Reference: yaml_spec.md
       - API Reference: api_reference.md

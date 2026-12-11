@@ -16,6 +16,9 @@ dont les octets copiés sont gelés par hash (sans comparaison à un checkout ex
 Remplacer ces reconstructions par des sorties réelles lorsque
 le pont existera, en conservant les assertions de valeurs.
 
+Le [contrat d'export Atlas v1](contrat-v1.md) décrit le manifeste strict qui lie
+la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
+
 ## 1. Nommer et vérifier la relation de sortie
 
 Le document `revenu-net` décrit les factures validées, le calcul

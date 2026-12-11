@@ -1,0 +1,171 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://skifer.io/schemas/atlas-export/v1",
+  "title": "Skifer Atlas export manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "provenance", "artifacts", "build", "targets", "calendars", "scope", "models"],
+  "properties": {
+    "format": {"const": "atlas-export/v1"},
+    "provenance": {"$ref": "#/definitions/provenance"},
+    "artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/artifact"}},
+    "build": {"$ref": "#/definitions/build"},
+    "targets": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/target"}},
+    "calendars": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/calendar"}},
+    "scope": {"$ref": "#/definitions/scope"},
+    "models": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/model"}}
+  },
+  "definitions": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+    "timezone": {"type": "string", "pattern": "^[A-Za-z_]+(/[A-Za-z_+-]+)*$"},
+    "component": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {"name": {"type": "string"}, "version": {"type": "string"}}
+    },
+    "definition": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kpi", "version", "path", "sha256"],
+      "properties": {
+        "kpi": {"type": "string"}, "version": {"type": ["integer", "string"]},
+        "path": {"type": "string"}, "sha256": {"$ref": "#/definitions/sha256"}
+      }
+    },
+    "provenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["atlas_commit", "definitions", "exporter", "components"],
+      "properties": {
+        "atlas_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "definitions": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/definition"}},
+        "exporter": {"$ref": "#/definitions/component"},
+        "components": {
+          "type": "object", "additionalProperties": false,
+          "required": ["sql_engine", "sql_parser"],
+          "properties": {
+            "sql_engine": {"$ref": "#/definitions/component"},
+            "sql_parser": {"$ref": "#/definitions/component"}
+          }
+        }
+      }
+    },
+    "artifact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "role", "sha256"],
+      "properties": {
+        "path": {"type": "string"},
+        "role": {"enum": ["view", "semantic_model", "pipeline", "definition"]},
+        "sha256": {"$ref": "#/definitions/sha256"}
+      }
+    },
+    "build": {
+      "type": "object", "additionalProperties": false, "required": ["path"],
+      "properties": {
+        "path": {"enum": ["view", "pipeline"]},
+        "input_dialect": {"enum": ["databricks", "duckdb", "snowflake", "fabric"]}
+      },
+      "if": {"properties": {"path": {"const": "view"}}},
+      "then": {"required": ["input_dialect"]},
+      "else": {"not": {"required": ["input_dialect"]}}
+    },
+    "target": {
+      "type": "object", "additionalProperties": false, "required": ["target", "capabilities"],
+      "properties": {
+        "target": {"enum": ["databricks", "duckdb", "snowflake", "fabric"]},
+        "capabilities": {
+          "type": "object", "additionalProperties": false,
+          "patternProperties": {"^[a-z_]+:[a-z_]+$": {"enum": ["supported", "conditional", "refused"]}}
+        }
+      }
+    },
+    "period": {
+      "type": "object", "additionalProperties": false,
+      "required": ["grain", "name", "value", "start", "end"],
+      "properties": {
+        "grain": {"enum": ["day", "week", "month", "quarter", "year"]},
+        "name": {"$ref": "#/definitions/identifier"}, "value": {"$ref": "#/definitions/date"},
+        "start": {"$ref": "#/definitions/date"}, "end": {"$ref": "#/definitions/date"}
+      }
+    },
+    "calendar": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key", "version", "timezone", "grains", "requested_grain", "relation", "periods"],
+      "properties": {
+        "key": {"$ref": "#/definitions/identifier"}, "version": {"type": "string"},
+        "timezone": {"$ref": "#/definitions/timezone"},
+        "grains": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["day", "week", "month", "quarter", "year"]}},
+        "requested_grain": {"enum": ["day", "week", "month", "quarter", "year"]},
+        "relation": {"type": "string"},
+        "periods": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/period"}}
+      }
+    },
+    "expectedEntity": {
+      "type": "object", "additionalProperties": false, "required": ["id", "currency", "calendar"],
+      "properties": {"id": {"type": "string"}, "currency": {"$ref": "#/definitions/currency"}, "calendar": {"$ref": "#/definitions/identifier"}}
+    },
+    "scope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["entity_dimension", "application", "expected_entities"],
+      "properties": {
+        "entity_dimension": {"$ref": "#/definitions/identifier"},
+        "application": {"enum": ["view_before_aggregation"]},
+        "expected_entities": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/expectedEntity"}}
+      }
+    },
+    "dateColumn": {
+      "type": "object", "additionalProperties": false, "required": ["relation", "column", "timezone"],
+      "properties": {"relation": {"type": "string"}, "column": {"$ref": "#/definitions/identifier"}, "timezone": {"$ref": "#/definitions/timezone"}}
+    },
+    "denominator": {
+      "type": "object", "additionalProperties": false, "required": ["basis", "rows_per_entity_period"],
+      "properties": {"basis": {"const": "expected_entities_x_periods"}, "rows_per_entity_period": {"type": "integer", "minimum": 1}}
+    },
+    "completeness": {
+      "type": "object", "additionalProperties": false, "required": ["denominator", "threshold", "delay"],
+      "properties": {
+        "denominator": {"$ref": "#/definitions/denominator"},
+        "threshold": {"type": "number", "minimum": 0, "maximum": 1},
+        "delay": {"type": "string", "pattern": "^P(\\d+D|T\\d+H)$"}
+      }
+    },
+    "currencyConversion": {
+      "type": "object", "additionalProperties": false, "required": ["to", "rate_relation", "rate_date"],
+      "properties": {"to": {"$ref": "#/definitions/currency"}, "rate_relation": {"type": "string"}, "rate_date": {"enum": ["period_end", "transaction_date"]}}
+    },
+    "lastValue": {
+      "type": "object", "additionalProperties": false, "required": ["relation", "order_by", "as_of"],
+      "properties": {"relation": {"type": "string"}, "order_by": {"$ref": "#/definitions/identifier"}, "as_of": {"const": "period_end"}}
+    },
+    "metric": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "unit", "additivity", "multi_entity"],
+      "properties": {
+        "name": {"$ref": "#/definitions/identifier"}, "unit": {"enum": ["currency", "count", "ratio", "quantity"]},
+        "currency": {"$ref": "#/definitions/currency"},
+        "additivity": {"enum": ["additive", "semi_additive", "non_additive"]},
+        "non_additive_dimensions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/identifier"}},
+        "multi_entity": {"enum": ["combine_results", "union_rows"]},
+        "currency_conversion": {"$ref": "#/definitions/currencyConversion"},
+        "last_value": {"$ref": "#/definitions/lastValue"}
+      },
+      "allOf": [
+        {"if": {"properties": {"unit": {"const": "currency"}}}, "then": {"required": ["currency"]}},
+        {"if": {"properties": {"additivity": {"const": "semi_additive"}}}, "then": {"required": ["non_additive_dimensions"]}}
+      ]
+    },
+    "model": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key", "model", "pipeline", "relation", "time_dimension", "calendar", "date_columns", "completeness", "metrics"],
+      "properties": {
+        "key": {"$ref": "#/definitions/identifier"}, "model": {"type": "string"}, "view": {"type": "string"},
+        "pipeline": {"type": "string"}, "relation": {"type": "string"},
+        "time_dimension": {"$ref": "#/definitions/identifier"}, "calendar": {"$ref": "#/definitions/identifier"},
+        "date_columns": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/dateColumn"}},
+        "completeness": {"$ref": "#/definitions/completeness"},
+        "metrics": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/metric"}}
+      }
+    }
+  }
+}
