@@ -38,15 +38,16 @@ def _error(errors: list[tuple[str, str]], rule: str, message: str) -> None:
     errors.append((rule, message))
 
 
-def _unique_index(errors, rule_label, items, key):
+def _unique_index(errors, rule_label, items, key, *, normalize=lambda value: value):
     """Report duplicates, then retain the first occurrence for downstream checks."""
     result = {}
     for item in items:
         value = key(item)
-        if value in result:
+        normalized = normalize(value)
+        if normalized in result:
             _error(errors, "R13", f"duplicate {rule_label}: {value}")
         else:
-            result[value] = item
+            result[normalized] = item
     return result
 
 
@@ -56,18 +57,43 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     jsonschema.Draft7Validator(schema).validate(manifest)
     errors: list[tuple[str, str]] = []
 
-    artifacts = _unique_index(errors, "artifact path", manifest["artifacts"], lambda item: item["path"])
+    artifacts = _unique_index(
+        errors, "artifact path", manifest["artifacts"], lambda item: item["path"], normalize=str.casefold
+    )
     declared_definitions = _unique_index(
         errors, "definition KPI", manifest["provenance"]["definitions"], lambda item: item["kpi"]
     )
     calendars = _unique_index(errors, "calendar key", manifest["calendars"], lambda item: item["key"])
     models = _unique_index(errors, "model key", manifest["models"], lambda item: item["key"])
     _unique_index(errors, "entity id", manifest["scope"]["expected_entities"], lambda item: item["id"])
+    model_metrics = {}
     for model_entry in models.values():
-        _unique_index(errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"])
+        model_metrics[model_entry["key"]] = _unique_index(
+            errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"]
+        )
+
+    # R5 depends only on the manifest and is evaluated once per declared calendar.
+    for calendar in calendars.values():
+        by_grain: dict[str, list[dict]] = defaultdict(list)
+        for period in calendar["periods"]:
+            by_grain[period["grain"]].append(period)
+        for grain, grain_periods in by_grain.items():
+            ordered = sorted(grain_periods, key=lambda item: item["start"])
+            names = [item["name"] for item in ordered]
+            values = [item["value"] for item in ordered]
+            invalid = len(names) != len(set(names)) or len(values) != len(set(values))
+            previous_end = None
+            for period in ordered:
+                start = date.fromisoformat(period["start"])
+                end = date.fromisoformat(period["end"])
+                invalid |= start > end or (previous_end is not None and start != previous_end + timedelta(days=1))
+                previous_end = end
+            if invalid:
+                _error(errors, "R5", f"invalid {grain} period sequence: {calendar['key']}")
 
     # R1 deliberately checks only the first artifact for a path: R13 owns duplicates.
-    for path, artifact in artifacts.items():
+    for artifact in artifacts.values():
+        path = artifact["path"]
         candidate = root / path
         if not candidate.is_file() or _sha256(candidate) != artifact["sha256"]:
             _error(errors, "R1", f"artifact hash mismatch: {path}")
@@ -81,7 +107,8 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         if ("view" in model) != (manifest["build"]["path"] == "view"):
             _error(errors, "R1", f"view presence does not match build path for {model['key']}")
     for path, role in references:
-        if path not in artifacts or artifacts[path]["role"] != role:
+        artifact = artifacts.get(path.casefold())
+        if artifact is None or artifact["role"] != role:
             _error(errors, "R1", f"{path} is not declared as {role}")
 
     definitions: dict[str, dict] = {}
@@ -116,7 +143,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         definition = definition or {}
         nodes = {item["id"]: item for item in definition.get("graph", {}).get("nodes", [])}
         output = nodes.get(definition.get("graph", {}).get("output"), {})
-        manifest_metrics = [item["name"] for item in model_entry["metrics"]]
+        manifest_metrics = list(model_metrics[model_entry["key"]])
         semantic_metrics = [item["name"] for item in semantic_model.get("metrics", [])]
         semantic_dimensions = [item["name"] for item in semantic_model.get("dimensions", [])]
         output_metrics = [item[1] for item in output.get("measures", [])]
@@ -158,23 +185,6 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R4", f"requested grain mismatch: {calendar['key']}")
 
-            by_grain: dict[str, list[dict]] = defaultdict(list)
-            for period in periods:
-                by_grain[period["grain"]].append(period)
-            for grain, grain_periods in by_grain.items():
-                ordered = sorted(grain_periods, key=lambda item: item["start"])
-                names = [item["name"] for item in ordered]
-                values = [item["value"] for item in ordered]
-                invalid = len(names) != len(set(names)) or len(values) != len(set(values))
-                previous_end = None
-                for period in ordered:
-                    start = date.fromisoformat(period["start"])
-                    end = date.fromisoformat(period["end"])
-                    invalid |= start > end or (previous_end is not None and start != previous_end + timedelta(days=1))
-                    previous_end = end
-                if invalid:
-                    _error(errors, "R5", f"invalid {grain} period sequence: {calendar['key']}")
-
         bridge = _load(root / model_entry["pipeline"])
         bridge_grain = bridge.get("contract", {}).get("grain", [])
         if (
@@ -186,7 +196,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             _error(errors, "R6", f"dimension missing from model or bridge grain: {model_entry['key']}")
 
         semantic_metric_map = {item["name"]: item for item in semantic_model.get("metrics", [])}
-        for metric in model_entry["metrics"]:
+        for metric in model_metrics[model_entry["key"]].values():
             semantic_metric = semantic_metric_map.get(metric["name"])
             if (
                 semantic_metric is None
@@ -245,25 +255,23 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 if involves_calendar and condition is None:
                     _error(errors, "R11", "calendar relation is not joined by JOIN ... ON")
                     continue
-                if involves_calendar and any(not column.table for column in condition.find_all(exp.Column)):
-                    _error(errors, "R11", "unqualified column in calendar join")
-                if condition is None:
-                    continue
-                for comparison in condition.walk():
-                    if not isinstance(comparison, (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)):
-                        continue
-                    if isinstance(comparison, exp.Between):
-                        candidates = [comparison.this, comparison.args["low"], comparison.args["high"]]
-                    else:
-                        candidates = [comparison.this, comparison.expression]
-                    columns = [item for candidate in candidates for item in candidate.find_all(exp.Column)]
-                    relations = [aliases.get(column.table, column.table) for column in columns]
-                    if any(relation in calendar_relations for relation in relations):
-                        for column, relation in zip(columns, relations, strict=True):
-                            if relation not in calendar_relations and column.name in source_dates:
-                                joined_dates.add((relation, column.name))
             if calendar_aliases - joined_calendar_aliases:
                 _error(errors, "R11", "calendar relation is present without JOIN ... ON")
+            for comparison in tree.walk():
+                if not isinstance(comparison, (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)):
+                    continue
+                if isinstance(comparison, exp.Between):
+                    candidates = [comparison.this, comparison.args["low"], comparison.args["high"]]
+                else:
+                    candidates = [comparison.this, comparison.expression]
+                columns = [item for candidate in candidates for item in candidate.find_all(exp.Column)]
+                relations = [aliases.get(column.table, column.table) for column in columns]
+                if any(relation in calendar_relations for relation in relations):
+                    if any(not column.table for column in columns):
+                        _error(errors, "R11", "unqualified column in calendar comparison")
+                    for column, relation in zip(columns, relations, strict=True):
+                        if relation not in calendar_relations and column.name in source_dates:
+                            joined_dates.add((relation, column.name))
             for joined in joined_dates:
                 if joined not in declared_dates:
                     _error(errors, "R11", f"joined date column is undeclared: {joined[0]}.{joined[1]}")
@@ -432,7 +440,10 @@ def _r11_timezone(root, manifest):
 
 def _rewrite_view(root, manifest, replace):
     path = root / "views/revenu_net.sql"
-    path.write_text(replace(path.read_text(encoding="utf-8")), encoding="utf-8")
+    old = path.read_text(encoding="utf-8")
+    new = replace(old)
+    assert new != old
+    path.write_text(new, encoding="utf-8")
     _refresh_artifact(manifest, root, "views/revenu_net.sql")
 
 
@@ -445,6 +456,18 @@ def _between_sql(sql):
 
 def _r11_between_undeclared(root, manifest):
     _rewrite_view(root, manifest, _between_sql)
+    manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
+
+
+def _where_sql(sql):
+    return sql.replace(
+        "ON f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\nWHERE f.statut = 'validée'",
+        "ON f.entite = p.entite\nWHERE f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\n AND f.statut = 'validée'",
+    )
+
+
+def _r11_date_comparison_in_where(root, manifest):
+    _rewrite_view(root, manifest, _where_sql)
     manifest["models"][0]["date_columns"] = [
         {"relation": "main.other", "column": "other_date", "timezone": "Europe/Paris"}
     ]
@@ -480,6 +503,28 @@ def _r13_calendar(root, manifest):
     manifest["calendars"].append(deepcopy(manifest["calendars"][0]))
 
 
+def _r13_artifact_casefold(root, manifest):
+    duplicate = deepcopy(manifest["artifacts"][1])
+    duplicate["path"] = duplicate["path"].upper()
+    manifest["artifacts"].append(duplicate)
+
+
+def _r13_definition(root, manifest):
+    manifest["provenance"]["definitions"].append(deepcopy(manifest["provenance"]["definitions"][0]))
+
+
+def _r13_model(root, manifest):
+    manifest["models"].append(deepcopy(manifest["models"][0]))
+
+
+def _r13_entity(root, manifest):
+    manifest["scope"]["expected_entities"].append(deepcopy(manifest["scope"]["expected_entities"][0]))
+
+
+def _r13_metric(root, manifest):
+    manifest["models"][0]["metrics"].append(deepcopy(manifest["models"][0]["metrics"][0]))
+
+
 def _r12_verdict(root, manifest):
     next(item for item in manifest["targets"] if item["target"] == "fabric")["capabilities"]["calc:division"] = "supported"
 
@@ -512,6 +557,7 @@ MUTATIONS = [
     pytest.param("R11", _r11_missing, id="R11-date-column-missing"),
     pytest.param("R11", _r11_timezone, id="R11-timezone-divergent"),
     pytest.param("R11", _r11_between_undeclared, id="R11-between-undeclared"),
+    pytest.param("R11", _r11_date_comparison_in_where, id="R11-date-comparison-in-where"),
     pytest.param("R11", _r11_unqualified, id="R11-unqualified-column"),
     pytest.param("R11", _r11_implicit, id="R11-implicit-calendar-join"),
     pytest.param("R11", _r11_definition_timezone_missing, id="R11-definition-timezone-missing"),
@@ -519,6 +565,11 @@ MUTATIONS = [
     pytest.param("R12", _r12_unknown, id="R12-unknown-capability"),
     pytest.param("R13", _r13_artifact, id="R13-duplicate-artifact"),
     pytest.param("R13", _r13_calendar, id="R13-duplicate-calendar"),
+    pytest.param("R13", _r13_artifact_casefold, id="R13-duplicate-artifact-casefold"),
+    pytest.param("R13", _r13_definition, id="R13-duplicate-definition-kpi"),
+    pytest.param("R13", _r13_model, id="R13-duplicate-model-key"),
+    pytest.param("R13", _r13_entity, id="R13-duplicate-entity-id"),
+    pytest.param("R13", _r13_metric, id="R13-duplicate-metric-name"),
 ]
 
 
@@ -565,7 +616,19 @@ def test_schema_refusals(mutate, validator_name, path):
     assert any(error.validator == validator_name and tuple(error.absolute_path) == path for error in errors), errors
 
 
-@pytest.mark.parametrize("unsafe", ["/etc/x", "../x", "a/../b", "a\\b", "C:/x"])
+def test_missing_manifest_additivity_has_no_vacuous_conditional_error():
+    manifest = _manifest()
+    manifest["models"][0]["metrics"][0].pop("additivity")
+    errors = list(jsonschema.Draft7Validator(_load(SCHEMA_PATH)).iter_errors(manifest))
+    metric_errors = [error for error in errors if tuple(error.absolute_path) == ("models", 0, "metrics", 0)]
+    assert any(error.validator == "required" and "additivity" in error.message for error in metric_errors)
+    assert not any(error.validator == "required" and "non_additive_dimensions" in error.message for error in metric_errors)
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ["", "./a", "a/.", "a/", "a//b", "a\n/../b", "/etc/x", "../x", "a/../b", "a\\b", "C:/x"],
+)
 def test_schema_refuses_unsafe_relative_paths(unsafe):
     manifest = _manifest()
     manifest["artifacts"][0]["path"] = unsafe
@@ -573,16 +636,18 @@ def test_schema_refuses_unsafe_relative_paths(unsafe):
     assert any(error.validator == "pattern" and tuple(error.absolute_path) == ("artifacts", 0, "path") for error in errors)
 
 
-def test_schema_accepts_safe_relative_path():
+@pytest.mark.parametrize("safe", ["..x", "views/revenu_net.sql"])
+def test_schema_accepts_safe_relative_path(safe):
     manifest = _manifest()
-    manifest["artifacts"][0]["path"] = "views/revenu_net.sql"
+    manifest["artifacts"][0]["path"] = safe
     jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
 
 
-def test_schema_accepts_numbered_timezone_and_capability_key():
+@pytest.mark.parametrize("timezone", ["GMT0", "EST5EDT", "Etc/GMT+5", "Europe/Paris"])
+def test_schema_accepts_numbered_timezone_and_capability_key(timezone):
     manifest = _manifest()
-    manifest["calendars"][0]["timezone"] = "Etc/GMT+5"
-    manifest["models"][0]["date_columns"][0]["timezone"] = "Etc/GMT+5"
+    manifest["calendars"][0]["timezone"] = timezone
+    manifest["models"][0]["date_columns"][0]["timezone"] = timezone
     manifest["targets"][0]["capabilities"]["calc:op2"] = "conditional"
     jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
 
@@ -603,6 +668,21 @@ def test_between_with_declared_date_column_passes(tmp_path):
     manifest = _manifest()
     _rewrite_view(root, manifest, _between_sql)
     assert check_export(root, manifest) == []
+
+
+def test_date_comparison_in_where_with_declared_column_passes(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _rewrite_view(root, manifest, _where_sql)
+    assert check_export(root, manifest) == []
+
+
+def test_periods_are_checked_when_definition_is_invalid(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _r2_definition_hash(root, manifest)
+    _r5_gap(root, manifest)
+    assert {rule for rule, _ in check_export(root, manifest)} == {"R2", "R5"}
 
 
 def test_checker_is_pure_even_on_refusal():

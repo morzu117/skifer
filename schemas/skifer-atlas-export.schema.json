@@ -20,8 +20,8 @@
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "date": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
     "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
-    "timezone": {"type": "string", "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$"},
-    "safePath": {"type": "string", "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\\\:]+$"},
+    "timezone": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$"},
+    "safePath": {"type": "string", "pattern": "^(?!/)(?!.*//)(?!.*\\/$)(?!.*(^|/)\\.\\.?(/|$))[^\\\\:\\u0000-\\u001f]+$"},
     "component": {
       "type": "object", "additionalProperties": false,
       "required": ["name", "version"],
@@ -67,7 +67,7 @@
         "path": {"enum": ["view", "pipeline"]},
         "input_dialect": {"enum": ["databricks", "duckdb", "snowflake", "fabric"]}
       },
-      "if": {"properties": {"path": {"const": "view"}}},
+      "if": {"required": ["path"], "properties": {"path": {"const": "view"}}},
       "then": {"required": ["input_dialect"]},
       "else": {"not": {"required": ["input_dialect"]}}
     },
@@ -152,9 +152,9 @@
         "last_value": {"$ref": "#/definitions/lastValue"}
       },
       "allOf": [
-        {"if": {"properties": {"unit": {"const": "currency"}}}, "then": {"required": ["currency"]}},
+        {"if": {"required": ["unit"], "properties": {"unit": {"const": "currency"}}}, "then": {"required": ["currency"]}},
         {
-          "if": {"properties": {"additivity": {"const": "semi_additive"}}},
+          "if": {"required": ["additivity"], "properties": {"additivity": {"const": "semi_additive"}}},
           "then": {"required": ["non_additive_dimensions"]},
           "else": {"not": {"required": ["non_additive_dimensions"]}}
         }
