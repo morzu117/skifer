@@ -12,6 +12,8 @@ src/skifer/
     capability_matrix.py # Explicit supported / conditional / refused operations per target (Plan 46.2)
     pipeline.py        # Stateless connector compile/report/execute/publish orchestration (Plan 47)
     spark_connector.py # Connector-contract adapter over SparkBackend (Plan 47; engine wheel)
+  databricks/
+    warehouse.py       # Databricks SQL warehouse connector over a borrowed DB-API connection
   semantic/     # SemanticEngine (catalog-first, lazy), SemanticBuilder (LLM), SemanticValidator
                 # json_schema.py — generated semantic document JSON Schema, necessary not sufficient (Plan 46.5)
                 # metric_views.py — pure translation to Unity Catalog metric views, for Genie (Plan 42)
@@ -32,11 +34,14 @@ src/skifer/
   observability/ # checks, monitor, contracts, alerts, history, reporter
                 # certification{,_store}.py, publication.py, quarantine.py, odcs.py, uc_mirror.py — Plan 29
                 # metadata_store.py, metadata_index.py, incidents.py, audit.py — Plan 31
+    certified_publisher.py   # CertifiedPublisher, publish_certified and the Spark adapter
+    certified_conformance.py # Shared publisher conformance kit and profile tests
                 # store_backend.py — narrow governed-store persistence protocols (Plan 47)
   lineage/      # tracker, dictionary, renderer, classification.py — Plan 31 propagation
   services/     # transport-neutral application layer (Plan 31):
                 # context.py, serialization.py, project.py, rules.py, governance.py, quality.py,
                 # semantic.py, agents.py, identity.py, execution.py, container.py
+    binding.py         # Operator-selected connector, certification store and optional runtime
   api/          # optional local FastAPI: app.py, security.py, errors.py, routes/ — Plan 31
   mcp/          # Read-only MCP server: server/resources/tools/auth/config/runtime — Plan 29 feature 7
   adaptive/     # Usage events -> patterns -> explainable proposals -> human review — Plan 29 feature 8
@@ -653,7 +658,7 @@ import the engine. CLI surfaces: `skifer api serve|openapi`, incident management
 | [Skifer multi-platform: SQL-first core, connectors, split (Plan 46)](docs/roadmap/46_multi_platform_plan.md) | `feat/plan46-multi-platform` (plan), `feat/plan46-46.0-foundations` | **Implemented (46.0–46.7).** Deviations: 46.6 was delivered without a real Snowflake integration run; the remainder of the wheel split continues in Plan 47. |
 | [Wheel boundaries, shared connector contract, compiler hardening (Plan 47)](docs/roadmap/47_wheel_boundaries_plan.md) | PRs [#60](https://github.com/morzu117/skifer/pull/60), [#61](https://github.com/morzu117/skifer/pull/61), [#62](https://github.com/morzu117/skifer/pull/62), then `feat/plan47-d-docs` | **Implemented (47.0–47.21).** Compiler hardening, shared connector contract/orchestration/conformance kit v1, role/platform wheel boundaries, then synchronized documentation. Connectors: `skifer-duckdb` PR #1 and `skifer-snowflake` PR #1. |
 | [Skifer on Microsoft Fabric: T-SQL target, `skifer-fabric` connector, engine on Lakehouse (Plan 48)](docs/roadmap/48_fabric_plan.md) | `feat/plan48-a-core-tsql` (lot A), `feat/plan48-b-connector` (local lot B) | **Lot A implemented; lot B implemented offline in the local `skifer-fabric` repository, not pushed and not published.** Lots C and D remain blocked on Fabric access; no real Warehouse has been executed and D4 blocks publication until 48.9. |
-| [Platform-agnostic Skifer: same contract for Databricks, neutral composition, portable governance (Plan 49)](docs/roadmap/49_platform_agnostic_plan.md) | `docs/plan49-platform-agnostic` (plan) | **Proposed on 4 December 2026; decisions D1 – D7 arbitrated the same day (recommendations retained) — no code written, launch still to be triggered.** 13 points in four milestones: M0 fail-open fixes in the current product (certification recheck on view creation, complete validation on resume, physical guarantee for `sink.type: delta`); M1 same YAML and same semantic model on DuckDB, Spark and a real Databricks SQL warehouse (thin v1 connector in `skifer-databricks`); M2 local API and CLI without the engine (injected active binding); M3 certified publication off Spark (optional `CertifiedPublisher` protocol, kit, DuckDB pilot). Drafted as a Claude + Codex `gpt-6.2-astra` pair. |
+| [Platform-agnostic Skifer: same contract for Databricks, neutral composition, portable governance (Plan 49)](docs/roadmap/49_platform_agnostic_plan.md) | `feat/plan49-m3` | Implemented 49.0–49.12. M0 fixes implemented, M1 warehouse qualification (open PR #75), M2 operator binding and CLI (open PR #76), M3 certified publication and documentation on `feat/plan49-m3`. DuckDB pilot 49.11 is in `skifer-duckdb` on the pushed branch `feat/plan49-49.11-certified`, pending PR. |
 | [Authoring a Skifer project: strict no-SQL, single entry point, kit for AI and humans (Plan 50)](docs/roadmap/50_authoring_kit_plan.md) | `docs/plan50-usage-kit` (plan, stacked on Plan 49) | **Proposed on 4 December 2026; decisions D1 – D7 arbitrated on 4 and 5 December — plan closed, no code written; first point: 50.1.** Framing settled: strict no-SQL by default in the library, semantic `sql:` untouched, no new target. 12 points in four milestones: J1 corrected first public example and agent baseline; J2 centralised language policy, declarative `custom_checks[].violations` check, static rule check, `skifer lint`, then the default flip; J3 `open_project()` / `run_from_yaml()` / `preview()` on the 49.7 binding, the platform being named by an uncommitted `SKIFER_PROVIDER` variable and a `providers:` block in `config.yaml`; J4 `skifer guide`, `skifer init` and a Claude Code + Codex campaign. J1 and J2 depend on no Plan 49 point. Drafted as a Claude + Codex `gpt-6.2-astra` pair. |
 
 ## Key files

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
+
 ### Breaking
 
 - Plan 49.7 (part B, D5) — API sessions use the operator’s startup configuration. Alternate `config_path` and request-supplied `force_env` now return HTTP 400. Semantic queries and Spark jobs share the active binding and certification store. `DELETE /session` closes the binding.

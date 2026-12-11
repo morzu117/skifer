@@ -20,6 +20,10 @@ remains `skifer` in every case.
 | Databricks workspace helpers | `pip install 'skifer-databricks[services]'` | Workspace SDK, UC mirroring, metric views and query-history access; no MLflow or engine |
 | Databricks Model Serving or Connect serverless | `pip install 'skifer-databricks[serving]'` | Workspace services, MLflow, OpenAI, Databricks Connect and bare `skifer-engine` |
 | DuckDB | `pip install skifer-duckdb` | The external DuckDB connector and the language core |
+| Governed reads on DuckDB | `pip install 'skifer-duckdb[semantic]'` | Connector plus the governed semantic layer |
+| Certified publication on DuckDB (49.11 pilot) | `skifer-duckdb[certified]` from the connector branch | Install the Plan 49 core and governed distributions alongside the connector. The branch is pending PR. |
+| Governed reads on a Databricks SQL warehouse | `pip install skifer skifer-databricks` | Semantic engine and warehouse connector |
+| Certified publication on local Spark | `pip install skifer 'skifer-engine[spark]'` | Governed publisher and local Spark/Delta runtime |
 | Snowflake | `pip install skifer-snowflake` | The external Snowflake connector and the language core |
 | Microsoft Fabric Warehouse | `pip install skifer-fabric` | The external Fabric connector and the language core; **not yet published (Plan 48 D4: real Warehouse run 48.9 first)** |
 
@@ -33,6 +37,24 @@ The governed `skifer` distribution retains convenience extras (`[spark]`, `[engi
 `[databricks]`, and `[serving]`) that delegate to the distributions above. Direct
 distribution names make deployment boundaries explicit and are used throughout this
 guide.
+
+For the DuckDB pilot, run the following in the connector checkout on
+`feat/plan49-49.11-certified`. Set `SKIFER_CHECKOUT` to the Plan 49 Skifer checkout.
+The second command keeps the local Skifer distributions installed by the first.
+[Connector installation and certified example](https://github.com/morzu117/skifer-duckdb/blob/0fd9b7a/README.md#certified-publication)
+
+```sh
+python -m pip install "${SKIFER_CHECKOUT}/packaging/skifer-core[dialects]" "${SKIFER_CHECKOUT}/packaging/skifer" 'duckdb>=1.5.6,<3'
+python -m pip install --no-deps -e '.[certified]'
+```
+
+## Qualified operations by surface
+
+| Surface | Governed read evidence | Certified table publication |
+|---|---|---|
+| Local Spark/Delta | Semantic queries enforce certification on the datasets in the compiled plan. | `SparkCertifiedPublisher` passes the common kit. Target replacement and certification are separate writes (`atomic=False`). Serialize independent writers externally (`concurrent_writers=False`). |
+| Databricks SQL warehouse | Board queries exercised row policy for two tenants. Ordinary views were created, replaced and read back outside caller transactions. | No qualified certified publisher. The connector also refuses ordinary table append and overwrite. [Warehouse integration](integrations/databricks_warehouse.md) |
+| DuckDB | The installed-wheel test reopens the database read-only and checks the aggregate and the executed SQL hash. | The 49.11 pilot passed the full kit on DuckDB 1.5.6 and 2.0.1. `DuckDBCertifiedPublisher` commits replacement and certification together (`atomic=True`). Independent connections in one process arbitrate concurrent promotions (`concurrent_writers=True`). |
 
 ## SQL warehouse qualification
 
@@ -85,6 +107,28 @@ connector's dialect, `execute()` returns the connector's `ExecutionResult`, and
 pipelines, non-Delta sinks, `sink.schema`/`sink.table` target overrides, and
 materializations other than `table`; those require `SkiferEngine`. The FQN passed
 to `publish()` is the authoritative publication target.
+
+For a versioned `data_product` table, the governed distribution also provides
+`skifer.observability.certified_publisher.publish_certified(parsed, *, target_fqn, run_id, publisher, monitor, store)`.
+Its optional `CertifiedPublisher` protocol sits outside connector contract v1.
+Before staging, the entry checks policy and supported checks, calls
+`publisher.require_store(store)` and reads the last promoted run for the target.
+It validates the run’s immutable staging table, persists the complete report and
+calls `commit_validated` with the expected predecessor, or quarantines a failed
+critical check. An exception after staging triggers `discard_staging`.
+
+The DuckDB pilot requires a file-backed database, an existing destination schema
+and a `DuckDBCertificationStore` in the same file (pass `store=publisher.store`).
+Its portable check profile supports `NullCheck` and `VolumeCheck`. Spark uses
+its configured monitor and requires the publisher’s own store instance.
+
+Publisher authors subclass `CertifiedPublicationConformance` in
+`skifer.observability.certified_conformance`. The common cases exercise store
+compatibility, staging cleanup, validation ownership and completeness, quarantine,
+idempotent replay and predecessor conflicts. The atomic profile also probes visibility
+from another connection and recovery after interruption. The concurrent profile
+requires two independent writers racing on the same predecessor. See the
+[governed publication example](observability.md) for the Spark call.
 
 An explicit `sink: {type: delta}` is a physical format requirement during connector
 publication: the connector must guarantee that the requested mode and destination write

@@ -65,6 +65,7 @@ nav:
       - Governed Capabilities: capabilities.md
   - Integrations:
       - Packaging and Connectors: packaging.md
+      - Databricks SQL Warehouse: integrations/databricks_warehouse.md
       - DuckDB: integrations/duckdb.md
       - Snowflake: integrations/snowflake.md
       - Microsoft Fabric: integrations/fabric.md

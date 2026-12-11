@@ -648,5 +648,10 @@ appliquées au §6 : `lesson/plan/un-exemple-abrege-devient-la-reference-sil-nes
 | Point | État |
 |---|---|
 | Décisions D1 – D7 | Arbitrées le 4 décembre 2026 : recommandations retenues, dont D1 option (b) |
-| 49.0 – 49.12 | Non commencés — lancement à déclencher par Julien ; M0 (49.0 – 49.2) en premier |
+| M0 · 49.0–49.2 | Livré. Recontrôle des dépendances avant création de vue, validation complète à la reprise et garantie physique exigée pour un sink Delta. |
+| M1 · 49.3–49.6 · PR #75 ouverte | Livré. Recette sur wheels, dialecte et identité physique du connecteur, vues par contrat, précontrôle et qualification réelle du warehouse. Le rejeu compte 76 succès et 7 sauts. La vue ordinaire est qualifiée hors transaction. Append et overwrite restent refusés, les tables `catalogManaged` restent hors mesure. [Rapport de qualification](49_warehouse_qualification.md) |
+| M2 · 49.7–49.8 · PR #76 ouverte | Livré. Liaison choisie par l’opérateur, partagée par les sessions API et utilisée par les commandes knowledge et candidates. Les opérations UC exigent les services correspondants. |
+| M3 · 49.9–49.10 | Livré sur `feat/plan49-m3`. Contrôles de nullité et de volume par connecteur, protocole, kit et adaptateur Spark. Le re-dev 1 de 49.10b ajoute l’abandon du staging sur exception. À la suite de l’escalade de 49.11, le re-dev 2 ajoute `require_store` avant la lecture du prédécesseur et le staging (3c7b6ad). |
+| M3 · 49.11 | Pilote implémenté dans `skifer-duckdb`, branche `feat/plan49-49.11-certified` poussée à `0fd9b7a`, en attente de PR. Kit complet sur DuckDB 1.5.6 et 2.0.1, commit atomique dans le même fichier et concurrence entre connexions indépendantes d’un processus. |
+| Clôture · 49.12 | Documentation synchronisée avec les qualifications par surface. L’exemple portable conserve les mêmes résultats et le même refus sur DuckDB. |
 | Amendement de 49.7 et renvoi de 49.5 | Ajoutés le 5 décembre 2026 depuis le [Plan 50](50_authoring_kit_plan.md), arbitré |

@@ -31,6 +31,14 @@ verte qu'après le merge du Plan 46 sur `main`. DuckDB 2.x est admis, avec `op:r
 la parité exécutée observe `round(2.675, 2) = 2.67` avec 2.0.1, contre `2.68` dans la référence
 Spark / DuckDB 1.5.6. Aucune tolérance supplémentaire ne masque cette différence.
 
+### Pilote de publication certifiée (49.11)
+
+La branche `feat/plan49-49.11-certified` de `skifer-duckdb`, en attente
+de PR, ajoute l’extra `[certified]`. Le kit complet est passé sur DuckDB 1.5.6
+et 2.0.1 avec le registre et la cible dans le même fichier. La recette
+d’installation et les garanties par publisher figurent dans la
+[matrice de qualification](../packaging.md#qualified-operations-by-surface).
+
 ## Pipeline et publication
 
 ```python
