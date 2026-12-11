@@ -469,4 +469,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | Actions 1 à 5 de la note de découpe de Skifer du 7 novembre | Largement livrées par le Plan 46 (ADR 0001, CODEOWNERS, frontières d'import, JSON Schema sémantique, recette Atlas). Correspondance : action 2 → 51.4 et 51.7 ; action 3 → JSON Schema du Plan 46 et 51.3 ; action 5 → 46.5 et 51.6 ; l'entrée attendue pour l'action 2 est livrée par skifer-atlas#270. Restes connus : protection de branche, règle des deux décisions en cas de divergence de KPI et seuils de passage de l'option A à l'option B, à vérifier dans l'ADR 0001 ; tests d'import en processus neuf ; déplacement de `agentic/resolver.py` sous `semantic/` avec ré-export de compatibilité |
 | skifer-atlas#270 | Question 1 → D4 et 51.9 ; question 2 → 51.6 et 51.9 ; question 3 → 51.4, et dès maintenant par la lecture du run de l'issue sur skifer 4.2.0 |
 | 51.3 | Livré : schéma atlas-export/v1, fixture, R1–R13 vérifiées par mutation, non appliquées par le moteur |
-| 51.0 – 51.2, 51.4 – 51.17 | Non commencés |
+| 51.5 | Livré : format calendrier unique à grains déclarés, fuseau exigé et manifeste pointant le fichier moteur |
+| 51.0 – 51.2, 51.4, 51.6 – 51.17 | Non commencés |

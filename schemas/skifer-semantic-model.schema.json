@@ -156,7 +156,11 @@
           "description": "Non-standard values only warn. Standard types: boolean, date, datetime, float, integer, string, timestamp"
         },
         "description": {},
-        "synonyms": {}
+        "synonyms": {},
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$(?![\\s\\S])"
+        }
       }
     },
     "Metric": {

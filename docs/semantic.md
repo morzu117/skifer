@@ -100,6 +100,28 @@ orders-to-customers join and a versioned fiscal period, prints the compiled SQL,
 and then prints separate pre-SQL refusals for unsafe fanout, many-to-many metric
 paths, and ambiguous period/date bounds.
 
+### Calendriers versionnés
+
+Un calendrier historique conserve le format `key`, `version` et
+`periods: [{name, start, end}]` et exactement son comportement antérieur. Un
+calendrier de grain déclaré ajoute une liste non vide `grains`, un `timezone`,
+et, sur chaque période, un `grain` déclaré et une `value` ISO. Au chargement,
+chaque grain doit avoir des périodes, leurs `value` doivent être uniques et les
+bornes inclusives, triées par `start`, doivent être contiguës sans chevauchement.
+Les noms restent uniques dans tout le calendrier.
+
+Pour une requête `period`, la dimension `date`, `timestamp` ou `datetime`
+choisie par le planner doit déclarer le même `timezone` que le calendrier. Une
+absence ou une différence est refusée avant génération SQL; Skifer v1 ne fait
+aucune conversion de fuseau. Une dimension horodatée est comparée sur sa partie
+date (`CAST(col AS DATE)`), afin que le dernier jour inclus le reste entièrement;
+une dimension `date` reste inchangée. Les bornes libres `date_from`/`date_to` et
+les calendriers historiques compilent comme auparavant.
+
+Limite 51.5 : une dimension telle que `mois_fiscal` qui contient directement la
+`value` d'une période n'est pas une date de ligne à borner. Le filtrage de cette
+dimension par période demanderait une égalité sur `value` et reste hors périmètre.
+
 #### `create_view(semantic_query)`
 
 Publishes a persistent SQL view after certification. The connector receives the unquoted name

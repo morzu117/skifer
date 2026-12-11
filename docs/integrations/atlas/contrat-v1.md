@@ -18,7 +18,7 @@ inconnue est une erreur de schéma.
   `path`, `sha256`), l'exporteur et ses composants. La liste des composants est
   fermée : `sql_engine` et `sql_parser`, chacun avec un nom et une version.
 - `artifacts` inventorie chaque chemin relatif au manifeste, son rôle
-  (`view`, `semantic_model`, `pipeline` ou `definition`) et son SHA-256.
+  (`view`, `semantic_model`, `pipeline`, `definition` ou `calendar`) et son SHA-256.
   Les chemins sont relatifs sûrs et non vides : ni chemin absolu, ni `\\`, ni
   `:`, ni caractère de contrôle, ni segment `.` ou `..`, ni `//`, ni `/` final.
 - `build` choisit `view` ou `pipeline`. Le chemin `view` exige
@@ -26,10 +26,10 @@ inconnue est une erreur de schéma.
 - `targets` donne, par cible Skifer, les verdicts de capacités
   `supported`, `conditional` ou `refused`. Ils recopient la matrice du moteur,
   ils ne constituent pas une dérogation.
-- `calendars` déclare une clé identifiant SQL, une version, un fuseau, les grains
-  disponibles, le grain demandé, la relation jointe et des périodes explicites.
-  Les bornes `start` et `end` sont incluses; `value` est la valeur écrite dans la
-  dimension temporelle.
+- `calendars` déclare une clé identifiant SQL, le `path` sûr d'un fichier au
+  format calendrier du moteur, le grain demandé et la relation jointe. Version,
+  fuseau, grains et périodes vivent uniquement dans ce fichier, qui est un
+  artefact `calendar` haché.
 - `scope` nomme la dimension entité, fixe l'application à
   `view_before_aggregation` et énumère les entités attendues avec leur devise et
   leur calendrier.
@@ -60,13 +60,13 @@ règles applicables aux exécutions du moteur.
 | R2 | Le `kpi` de chaque modèle désigne une définition; identité et hash de la définition; sortie `aggregate`, mesures et dimensions identiques au manifeste et au modèle. | `[R2-kpi-version]`, `[R2-measure-name]`, `[R2-definition-hash]`, `[R2-unknown-kpi]` | non — vérifiée sur la fixture (51.3) |
 | R3 | Calendrier `{key, version}` de la définition déclaré et identique à celui du modèle; clé identifiant SQL. | `[R3-calendar-version]`, `[R3-frozen-hyphenated-calendar]` | non — vérifiée sur la fixture (51.3); calendrier appliqué en 51.5 |
 | R4 | Grain demandé déclaré, peuplé et identique au nœud temporel. | `[R4-requested-quarter]` | non — vérifiée sur la fixture (51.3); calendrier appliqué en 51.5 |
-| R5 | Bornes incluses ordonnées et contiguës, noms et valeurs uniques par grain, indépendamment de la validité de la définition. | `[R5-gap]`, `[R5-overlap]` et `test_periods_are_checked_when_definition_is_invalid` | non — vérifiée sur la fixture (51.3); calendrier appliqué en 51.5 |
+| R5 | Bornes incluses ordonnées et contiguës, noms et valeurs uniques par grain, indépendamment de la validité de la définition. | `[R5-gap]`, `[R5-overlap]` et `test_periods_are_checked_when_definition_is_invalid` | oui — par `parse_calendar` pour un calendrier de grain déclaré (51.5) |
 | R6 | Dimensions entité et temps présentes dans le modèle et dans le grain du pont. | `[R6-entity-removed-from-bridge-grain]` | non — vérifiée sur la fixture (51.3) |
 | R7 | Un calendrier déclaré par modèle, cohérent avec le YAML sémantique et les entités attendues. | `[R7-semantic-calendar-divergent]`, `[R7-unknown-model-calendar]` | non — vérifiée sur la fixture (51.3); calendrier appliqué en 51.5 |
 | R8 | Métrique présente, `additivity` explicite et identique, mêmes dimensions non additives. | `[R8-semantic-additivity-missing]`, `[R8-semantic-additivity-divergent]` | non — vérifiée sur la fixture (51.3); D2 appliquée en 51.7 |
 | R9 | `combine_results` refuse une métrique `non_additive`, une non-additivité sur la dimension entité, ou des calendriers d'entités différents. Une métrique `semi_additive` uniquement sur le temps reste permise. | `[R9-combine-non-additive]`, `[R9-combine-entity-non-additive]`, `[R9-combine-different-calendars]` | non — vérifiée sur la fixture (51.3); appliquée en 51.8 |
 | R10 | Dès que les devises des entités diffèrent, une conversion est exigée, quel que soit le mode multi-entités; la devise cible doit rester cohérente. | `[R10-mixed-currencies-without-conversion]` | non — vérifiée sur la fixture (51.3); appliquée en 51.8 |
-| R11 | Dans une vue, toute colonne de date comparée à une relation calendrier, où que soit la comparaison (`ON`, `WHERE`, `HAVING` ou sous-requête; comparaison simple ou `BETWEEN`), est qualifiée, déclarée et porte le même fuseau que cette colonne dans le nœud `source`. Une relation calendrier sans `JOIN … ON` est refusée. | `[R11-date-column-missing]`, `[R11-timezone-divergent]`, `[R11-between-undeclared]`, `[R11-date-comparison-in-where]`, `[R11-unqualified-column]`, `[R11-implicit-calendar-join]`, `[R11-definition-timezone-missing]` | non — vérifiée sur la fixture (51.3); fuseaux appliqués en 51.5 |
+| R11 | Dans une vue, toute colonne de date comparée à une relation calendrier, où que soit la comparaison (`ON`, `WHERE`, `HAVING` ou sous-requête; comparaison simple ou `BETWEEN`), est qualifiée, déclarée et porte le même fuseau que cette colonne dans le nœud `source` et que le calendrier. Une relation calendrier sans `JOIN … ON` est refusée. | `[R11-date-column-missing]`, `[R11-timezone-divergent]`, `[R11-calendar-timezone-divergent]`, `[R11-between-undeclared]`, `[R11-date-comparison-in-where]`, `[R11-unqualified-column]`, `[R11-implicit-calendar-join]`, `[R11-definition-timezone-missing]` | en partie — le moteur refuse une requête de période sur une dimension sans fuseau ou d'un autre fuseau (51.5); l'analyse de la vue reste vérifiée sur la fixture |
 | R12 | Chaque verdict de cible est exactement celui de `capability(target, key)`; cible ou clé inconnue refusée. | `[R12-fabric-division-verdict]`, `[R12-unknown-capability]` | non — vérifiée sur la fixture (51.3) |
 | R13 | Unicité des chemins d'artefacts après `casefold()`, KPI de définitions, clés de calendriers et de modèles, identifiants d'entités, et noms de métriques par modèle. L'unicité `(grain, name)` et `(grain, value)` reste contrôlée par R5. | `[R13-duplicate-artifact]`, `[R13-duplicate-artifact-casefold]`, `[R13-duplicate-definition-kpi]`, `[R13-duplicate-calendar]`, `[R13-duplicate-model-key]`, `[R13-duplicate-entity-id]`, `[R13-duplicate-metric-name]` | non — vérifiée sur la fixture (51.3) |
 
@@ -100,3 +100,5 @@ test ne tente pas d'en déduire la version des modules chargés.
 R12 ne contrôle que les clés de capacité déclarées; il ne les relie pas aux
 opérations de la vue, dont le chemin reste opaque. R10 exige une conversion dès
 que les devises diffèrent, y compris en `union_rows`.
+Le filtrage par période d'une dimension qui porte directement la `value` d'une
+période demanderait une égalité sur cette valeur; il reste hors périmètre de 51.5.

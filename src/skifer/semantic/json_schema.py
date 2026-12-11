@@ -60,6 +60,10 @@ def generate_semantic_json_schema() -> dict:
                 "description": "Non-standard values only warn. Standard types: " + ", ".join(sorted(_VALID_DIM_TYPES)),
             },
             "description": {}, "synonyms": {},
+            "timezone": {
+                "type": "string",
+                "pattern": r"^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$(?![\s\S])",
+            },
         },
     }
     metric = {

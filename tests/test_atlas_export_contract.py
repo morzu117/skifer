@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import timedelta
 import hashlib
 from pathlib import Path
 import shutil
@@ -15,6 +14,7 @@ from sqlglot import exp, parse_one
 import yaml
 
 from skifer.core.capability_matrix import capability
+from skifer.semantic.calendar import parse_calendar
 
 from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 
@@ -63,7 +63,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     declared_definitions = _unique_index(
         errors, "definition KPI", manifest["provenance"]["definitions"], lambda item: item["kpi"]
     )
-    calendars = _unique_index(errors, "calendar key", manifest["calendars"], lambda item: item["key"])
+    calendar_entries = _unique_index(errors, "calendar key", manifest["calendars"], lambda item: item["key"])
     models = _unique_index(errors, "model key", manifest["models"], lambda item: item["key"])
     _unique_index(errors, "entity id", manifest["scope"]["expected_entities"], lambda item: item["id"])
     model_metrics = {}
@@ -72,24 +72,16 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"]
         )
 
-    # R5 depends only on the manifest and is evaluated once per declared calendar.
-    for calendar in calendars.values():
-        by_grain: dict[str, list[dict]] = defaultdict(list)
-        for period in calendar["periods"]:
-            by_grain[period["grain"]].append(period)
-        for grain, grain_periods in by_grain.items():
-            ordered = sorted(grain_periods, key=lambda item: item["start"])
-            names = [item["name"] for item in ordered]
-            values = [item["value"] for item in ordered]
-            invalid = len(names) != len(set(names)) or len(values) != len(set(values))
-            previous_end = None
-            for period in ordered:
-                start = date.fromisoformat(period["start"])
-                end = date.fromisoformat(period["end"])
-                invalid |= start > end or (previous_end is not None and start != previous_end + timedelta(days=1))
-                previous_end = end
-            if invalid:
-                _error(errors, "R5", f"invalid {grain} period sequence: {calendar['key']}")
+    calendars = {}
+    for key, entry in calendar_entries.items():
+        try:
+            calendar = parse_calendar(_load(root / entry["path"]))
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            _error(errors, "R5", str(exc))
+            continue
+        calendars[key] = calendar
+        if calendar.key != key:
+            _error(errors, "R3", f"calendar file key mismatch: {key} != {calendar.key}")
 
     # R1 deliberately checks only the first artifact for a path: R13 owns duplicates.
     for artifact in artifacts.values():
@@ -100,6 +92,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
     references: list[tuple[str, str]] = []
     references.extend((item["path"], "definition") for item in manifest["provenance"]["definitions"])
+    references.extend((item["path"], "calendar") for item in manifest["calendars"])
     for model in manifest["models"]:
         references.extend(((model["model"], "semantic_model"), (model["pipeline"], "pipeline")))
         if "view" in model:
@@ -155,35 +148,34 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         ):
             _error(errors, "R2", f"aggregate output mismatch: {model_entry['key']}")
 
+        calendar_entry = calendar_entries.get(model_entry["calendar"])
         calendar = calendars.get(model_entry["calendar"])
-        calendar_known = calendar is not None
+        calendar_known = calendar_entry is not None
         if not calendar_known or any(
-            item["calendar"] not in calendars for item in manifest["scope"]["expected_entities"]
+            item["calendar"] not in calendar_entries for item in manifest["scope"]["expected_entities"]
         ):
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
         elif "calendar" in semantic_model and semantic_model["calendar"] != model_entry["calendar"]:
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
 
-        if definition_valid and calendar_known:
+        if definition_valid and calendar is not None:
             calendar_ref = definition.get("semantics", {}).get("calendar", {})
             if (
                 not IDENTIFIER.fullmatch(str(calendar_ref.get("key", "")))
                 or calendar_ref.get("key") != model_entry["calendar"]
-                or calendar_ref.get("version") != calendar.get("version")
+                or calendar_ref.get("version") != calendar.version
             ):
                 _error(errors, "R3", f"named calendar mismatch: {model_entry['key']}")
 
-        if definition_valid and calendar_known:
-            requested = calendar["requested_grain"]
-            periods = calendar["periods"]
+        if definition_valid and calendar is not None:
+            requested = calendar_entry["requested_grain"]
             temporal = next((node for node in nodes.values() if node.get("type") == "temporal"), {})
             if (
-                requested not in calendar["grains"]
-                or not any(period["grain"] == requested for period in periods)
-                or any(period["grain"] not in calendar["grains"] for period in periods)
+                requested not in calendar.grains
+                or not any(period.grain == requested for period in calendar.periods)
                 or temporal.get("grain") != requested
             ):
-                _error(errors, "R4", f"requested grain mismatch: {calendar['key']}")
+                _error(errors, "R4", f"requested grain mismatch: {calendar.key}")
 
         bridge = _load(root / model_entry["pipeline"])
         bridge_grain = bridge.get("contract", {}).get("grain", [])
@@ -239,7 +231,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             declared_dates = {
                 (item["relation"], item["column"]): item["timezone"] for item in model_entry["date_columns"]
             }
-            calendar_relations = {item["relation"] for item in calendars.values()}
+            calendar_relations = {item["relation"] for item in calendar_entries.values()}
             joined_dates: set[tuple[str, str]] = set()
             calendar_aliases = {alias for alias, relation in aliases.items() if relation in calendar_relations}
             joined_calendar_aliases: set[str] = set()
@@ -279,6 +271,8 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                     _error(errors, "R11", f"definition timezone is missing: {joined[0]}.{joined[1]}")
                 elif declared_dates[joined] != source_dates[joined[1]]:
                     _error(errors, "R11", f"date timezone mismatch: {joined[0]}.{joined[1]}")
+                elif calendar is not None and declared_dates[joined] != calendar.timezone:
+                    _error(errors, "R11", f"calendar timezone mismatch: {joined[0]}.{joined[1]}")
 
     for target in manifest["targets"]:
         for key, verdict in target["capabilities"].items():
@@ -349,7 +343,12 @@ def _r2_unknown_kpi(root, manifest):
 
 
 def _r3_version(root, manifest):
-    manifest["calendars"][0]["version"] = "2026.2"
+    _mutate_file(
+        root,
+        manifest,
+        manifest["calendars"][0]["path"],
+        lambda calendar: calendar.__setitem__("version", "2026.2"),
+    )
 
 
 def _r3_frozen_key(root, manifest):
@@ -367,11 +366,21 @@ def _r4_grain(root, manifest):
 
 
 def _r5_gap(root, manifest):
-    manifest["calendars"][0]["periods"][1]["start"] = "2026-01-27"
+    _mutate_file(
+        root,
+        manifest,
+        manifest["calendars"][0]["path"],
+        lambda calendar: calendar["periods"][1].__setitem__("start", "2026-01-27"),
+    )
 
 
 def _r5_overlap(root, manifest):
-    manifest["calendars"][0]["periods"][1]["start"] = "2026-01-25"
+    _mutate_file(
+        root,
+        manifest,
+        manifest["calendars"][0]["path"],
+        lambda calendar: calendar["periods"][1].__setitem__("start", "2026-01-25"),
+    )
 
 
 def _r6_bridge(root, manifest):
@@ -422,6 +431,13 @@ def _r9_calendars(root, manifest):
     manifest["models"][0]["metrics"][0]["multi_entity"] = "combine_results"
     second = deepcopy(manifest["calendars"][0])
     second["key"] = "fiscal_sud"
+    second["path"] = "calendars/fiscal_sud.yaml"
+    source = _load(root / manifest["calendars"][0]["path"])
+    source["key"] = "fiscal_sud"
+    _write_yaml(root / second["path"], source)
+    manifest["artifacts"].append(
+        {"path": second["path"], "role": "calendar", "sha256": _sha256(root / second["path"])}
+    )
     manifest["calendars"].append(second)
     manifest["scope"]["expected_entities"][1]["calendar"] = "fiscal_sud"
 
@@ -436,6 +452,14 @@ def _r11_missing(root, manifest):
 
 def _r11_timezone(root, manifest):
     manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
+
+
+def _r11_calendar_timezone(root, manifest):
+    manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
+    def mutate(document):
+        source = next(node for node in document["graph"]["nodes"] if node["type"] == "source")
+        next(column for column in source["columns"] if column["name"] == "date_facture")["timezone"] = "UTC"
+    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
 
 
 def _rewrite_view(root, manifest, replace):
@@ -556,6 +580,7 @@ MUTATIONS = [
     pytest.param("R10", _r10_currency, id="R10-mixed-currencies-without-conversion"),
     pytest.param("R11", _r11_missing, id="R11-date-column-missing"),
     pytest.param("R11", _r11_timezone, id="R11-timezone-divergent"),
+    pytest.param("R11", _r11_calendar_timezone, id="R11-calendar-timezone-divergent"),
     pytest.param("R11", _r11_between_undeclared, id="R11-between-undeclared"),
     pytest.param("R11", _r11_date_comparison_in_where, id="R11-date-comparison-in-where"),
     pytest.param("R11", _r11_unqualified, id="R11-unqualified-column"),
@@ -604,7 +629,6 @@ def test_mutation_sentinel_covers_every_rule():
         pytest.param(lambda m: m["models"][0].pop("kpi"), "required", ("models", 0), id="model-kpi-required"),
         pytest.param(lambda m: m["models"][0].__setitem__("calendar", ["fiscal_nordis"]), "type", ("models", 0, "calendar"), id="one-calendar-string"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("key", "fiscal-nordis"), "pattern", ("calendars", 0, "key"), id="calendar-key-identifier"),
-        pytest.param(lambda m: m["calendars"][0]["periods"][0].__setitem__("value", date(2026, 1, 1)), "type", ("calendars", 0, "periods", 0, "value"), id="date-must-be-quoted"),
         pytest.param(lambda m: m.__setitem__("unknown", True), "additionalProperties", (), id="closed-root"),
     ],
 )
@@ -627,7 +651,7 @@ def test_missing_manifest_additivity_has_no_vacuous_conditional_error():
 
 @pytest.mark.parametrize(
     "unsafe",
-    ["", "./a", "a/.", "a/", "a//b", "a\n/../b", "/etc/x", "../x", "a/../b", "a\\b", "C:/x"],
+    ["", "./a", "a/.", "a/", "a//b", "a\n/../b", "/etc/x", "../x", "a/../b", "a\\b", "C:/x", "views/a.sql\n"],
 )
 def test_schema_refuses_unsafe_relative_paths(unsafe):
     manifest = _manifest()
@@ -646,7 +670,6 @@ def test_schema_accepts_safe_relative_path(safe):
 @pytest.mark.parametrize("timezone", ["GMT0", "EST5EDT", "Etc/GMT+5", "Europe/Paris"])
 def test_schema_accepts_numbered_timezone_and_capability_key(timezone):
     manifest = _manifest()
-    manifest["calendars"][0]["timezone"] = timezone
     manifest["models"][0]["date_columns"][0]["timezone"] = timezone
     manifest["targets"][0]["capabilities"]["calc:op2"] = "conditional"
     jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
@@ -697,17 +720,20 @@ def test_checker_is_pure_even_on_refusal():
 def test_exported_calendar_exactly_matches_joined_calendar(atlas_runtime):  # noqa: F811
     _, backend = atlas_runtime
     manifest = _manifest()
-    calendars = {item["key"]: item for item in manifest["calendars"]}
+    calendars = {
+        item["key"]: (parse_calendar(_load(FIXTURE / item["path"])), item["requested_grain"])
+        for item in manifest["calendars"]
+    }
     actual = backend.connection.execute(
         "SELECT entite, mois_fiscal, date_debut, date_fin FROM main.periodes_fiscales ORDER BY entite, mois_fiscal"
     ).fetchall()
     assert {row[0] for row in actual} == {item["id"] for item in manifest["scope"]["expected_entities"]}
     for entity in manifest["scope"]["expected_entities"]:
-        calendar = calendars[entity["calendar"]]
+        calendar, requested_grain = calendars[entity["calendar"]]
         expected = [
-            (date.fromisoformat(period["value"]), date.fromisoformat(period["start"]), date.fromisoformat(period["end"]))
-            for period in calendar["periods"]
-            if period["grain"] == calendar["requested_grain"]
+            (period.value, period.start, period.end)
+            for period in calendar.periods
+            if period.grain == requested_grain
         ]
         observed = [(value, start, end - timedelta(days=1)) for key, value, start, end in actual if key == entity["id"]]
         assert observed == expected

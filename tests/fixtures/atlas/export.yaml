@@ -15,6 +15,7 @@ artifacts:
 - {path: views/revenu_net.sql, role: view, sha256: 1be81f05f5bd297be3ea9c2b60ee3f7d223908d9cc2b3f3c8bcf5cbb77210d8d}
 - {path: models/revenu_net.yaml, role: semantic_model, sha256: 3b0f6fe4d665292f6b0691de4b9a950ebfa13e8ab9fa5107c2224f5497df83e9}
 - {path: bridge.yaml, role: pipeline, sha256: 72421d9b5c4fb4764f9191cb0f5120095991c87915af8daf10674820ac9c7b1c}
+- {path: calendars/fiscal_nordis.yaml, role: calendar, sha256: 0e83a4ec040ca1a3f56c7549e22457304579ea299e062852aba73aca7477e8bb}
 build: {path: view, input_dialect: duckdb}
 targets:
 - target: duckdb
@@ -31,14 +32,9 @@ targets:
     calc:division: refused
 calendars:
 - key: fiscal_nordis
-  version: "2026.1"
-  timezone: Europe/Paris
-  grains: [month]
+  path: calendars/fiscal_nordis.yaml
   requested_grain: month
   relation: main.periodes_fiscales
-  periods:
-  - {grain: month, name: m2026_01, value: "2026-01-01", start: "2025-12-26", end: "2026-01-25"}
-  - {grain: month, name: m2026_02, value: "2026-02-01", start: "2026-01-26", end: "2026-02-25"}
 scope:
   entity_dimension: entite
   application: view_before_aggregation

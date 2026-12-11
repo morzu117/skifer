@@ -309,6 +309,12 @@ class QueryResolver:
                 date_sql = self._qualified_column(
                     aliases[date_ref.model_key], date_dimension["sql"], "date dimension"
                 )
+                if (
+                    plan.calendar_timezone is not None
+                    and str(date_dimension.get("type", "")).lower()
+                    in {"timestamp", "datetime"}
+                ):
+                    date_sql = f"CAST({date_sql} AS DATE)"
                 if plan.date_from:
                     where_clauses.append(f"{date_sql} >= '{plan.date_from}'")
                 if plan.date_to:

@@ -84,6 +84,7 @@ class SemanticPlan:
     period_name: str | None = None
     calendar_key: str | None = None
     calendar_version: str | None = None
+    calendar_timezone: str | None = None
     row_filters: tuple[PlannedRowFilter, ...] = ()
 
 
@@ -144,7 +145,7 @@ class SemanticPlanner:
         root_model = str(query.model_name)
         self._assert_safe_model_key(root_model)
         root = self.semantic._get_model(root_model)
-        date_from, date_to, calendar_key, calendar_version = self._resolve_dates(
+        date_from, date_to, calendar_key, calendar_version, calendar_timezone = self._resolve_dates(
             query, root
         )
 
@@ -218,6 +219,7 @@ class SemanticPlanner:
             period_name=getattr(query, "period", None),
             calendar_key=calendar_key,
             calendar_version=calendar_version,
+            calendar_timezone=calendar_timezone,
             row_filters=row_filters,
         )
 
@@ -257,7 +259,7 @@ class SemanticPlanner:
         self,
         query: Any,
         root: dict[str, Any],
-    ) -> tuple[str | None, str | None, str | None, str | None]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         period_name = getattr(query, "period", None)
         date_from = getattr(query, "date_from", None)
         date_to = getattr(query, "date_to", None)
@@ -275,7 +277,7 @@ class SemanticPlanner:
                     raise SemanticQueryError(str(exc)) from exc
 
         if period_name is None:
-            return date_from, date_to, None, None
+            return date_from, date_to, None, None, None
         if not isinstance(period_name, str) or not period_name:
             raise SemanticQueryError("Period must be a non-empty declared name.")
 
@@ -295,11 +297,38 @@ class SemanticPlanner:
             period = resolve_period(calendar, period_name)
         except ValueError as exc:
             raise SemanticQueryError(str(exc)) from exc
+        if calendar.grains:
+            date_dimension = next(
+                (
+                    dimension
+                    for dimension in root.get("dimensions", [])
+                    if str(dimension.get("type", "")).lower()
+                    in {"date", "timestamp", "datetime"}
+                ),
+                None,
+            )
+            if date_dimension is not None:
+                model_key = root.get("key") or root.get("name")
+                dimension_name = date_dimension.get("name")
+                dimension_timezone = date_dimension.get("timezone")
+                if not dimension_timezone:
+                    raise SemanticQueryError(
+                        f"Semantic model '{model_key}' date dimension '{dimension_name}' "
+                        f"joins declared-grain calendar '{calendar.key}' but has no timezone; "
+                        f"declare timezone: {calendar.timezone}."
+                    )
+                if dimension_timezone != calendar.timezone:
+                    raise SemanticQueryError(
+                        f"Semantic model '{model_key}' date dimension '{dimension_name}' "
+                        f"uses timezone '{dimension_timezone}' but calendar '{calendar.key}' "
+                        f"uses '{calendar.timezone}'; timezone conversion is not supported in v1."
+                    )
         return (
             period.start.isoformat(),
             period.end.isoformat(),
             calendar.key,
             calendar.version,
+            calendar.timezone if calendar.grains else None,
         )
 
     def _check_fanout(

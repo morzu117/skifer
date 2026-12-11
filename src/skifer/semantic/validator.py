@@ -66,6 +66,7 @@ _VALID_DIM_TYPES = {"string", "date", "timestamp", "datetime", "integer", "float
 # SQL ("<expr> AS <name>"). Un nom doit donc être un identifiant sûr : sans quoi
 # un nom proposé par un LLM peut injecter du SQL arbitraire dans la requête émise.
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TIMEZONE = re.compile(r"^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$")
 
 # Le "sql" d'une métrique est l'expression intérieure ; "type" applique l'agrégat
 # (QueryResolver._build_metric_expr). Un "sql" qui commence déjà par un agrégat
@@ -348,6 +349,15 @@ class SemanticValidator:
                 result.add_warning(
                     f"Dimension '{name or i}' : type '{dim_type}' non standard "
                     f"(attendu : {sorted(_VALID_DIM_TYPES)})"
+                )
+
+            timezone = dim.get("timezone")
+            if timezone is not None and (
+                not isinstance(timezone, str) or _TIMEZONE.fullmatch(timezone) is None
+            ):
+                result.add_error(
+                    f"Dimension '{name or i}' : timezone must match the IANA-style "
+                    "timezone pattern (for example Europe/Paris)."
                 )
 
     def _check_metrics(
