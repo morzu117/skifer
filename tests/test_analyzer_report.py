@@ -59,14 +59,20 @@ class TestBuildReport:
         assert not report.statements[0].is_clean
         assert report.exit_code == EXIT_NEEDS_REVIEW
 
-    def test_mapped_and_verified_but_with_a_residue_is_not_clean(self, tmp_path):
-        statements = _parse("SELECT amount * 1.2 AS amount_vat FROM t;", tmp_path)
+    def test_unmapped_projection_report_keeps_expected_column(self, tmp_path):
+        # The CAST puts this expression outside the calc: grammar.
+        statements = _parse("SELECT amount * 1.2 + CAST(fee AS DOUBLE) AS amount_with_vat FROM t;", tmp_path)
 
         report = build_report(statements)
 
-        assert report.statements[0].mapped is True
-        assert report.statements[0].roundtrip_status == VERIFIED
-        assert report.statements[0].residues  # expr_fallback residue
+        assert report.statements[0].mapped is False
+        assert report.statements[0].roundtrip_status is None
+        payload = json.loads(report.to_json())
+        residue = payload["statements"][0]["residues"][0]
+        assert residue["code"] == "expression_needs_curation"
+        assert residue["blocking"] is True
+        assert "amount_with_vat" in residue["message"]
+        assert "select_final[0]" in residue["message"]
         assert not report.statements[0].is_clean
 
     def test_exit_code_is_clean_only_when_every_statement_is_clean(self, tmp_path):
@@ -205,6 +211,28 @@ class TestBuildSplitReport:
         assert intermediate.mapped is True
         assert intermediate.roundtrip_status is None
         assert len(intermediate.readers) >= 2
+
+    def test_needs_curation_main_remains_listed_as_an_intermediate_reader(self, tmp_path):
+        statements = []
+        for index in (1, 2):
+            statements.extend(_parse_split(
+                f"CREATE TABLE silver.out{index} AS "
+                "WITH shared AS (SELECT id FROM bronze.source) "
+                "SELECT id * 2 AS doubled FROM shared;",
+                tmp_path,
+                name=f"reader_{index}.sql",
+            ))
+
+        report = build_split_report(statements)
+
+        intermediate = next(
+            unit for unit in report.units
+            if unit.kind == "intermediate_table" and unit.name == "silver.shared"
+        )
+        assert intermediate.readers == (
+            str(tmp_path / "reader_1.sql"),
+            str(tmp_path / "reader_2.sql"),
+        )
 
     def test_corpus_dag_mermaid_contains_gold_and_silver_edges(self):
         report = build_split_report(_corpus_statements())

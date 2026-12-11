@@ -8,7 +8,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
+
+### Breaking
+
+- Plan 49.7 (part B, D5) — API sessions use the operator’s startup configuration. Alternate `config_path` and request-supplied `force_env` now return HTTP 400. Semantic queries and Spark jobs share the active binding and certification store. `DELETE /session` closes the binding.
+
+- Plan 49.4 (part A, R2) — when a catalog qualifies the table, the direct semantic engine constructor accepts a short-key certificate only if promotion history confirms the exact physical target. Third-party stores without promotion history must key certificates by the fully qualified table name.
+- Plan 49.6 (part A) — Direct users of `pip install skifer-databricks` who use workspace helpers, Unity Catalog mirroring, query history or metric views must install `pip install 'skifer-databricks[services]'`. The bare distribution now installs the SQL DB-API driver and language core. Existing `skifer[databricks]` and serving installations retain their helpers.
+  Governed calls that need a missing platform module now name `skifer-databricks` and give the install command for metric views or serving. Packaging tests check that serving includes every services requirement verbatim.
+- Plan 50.7 (part B) — every engine entry (process-to-table, materialized view, split, union, streaming, preloaded DataFrames) checks the authoring policy before any effect (no namespace, clone, read, staging or DDL on refusal); a waiver never grants a capability to a target; migration guide in `docs/strict_authoring.md`.
+- Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
+
+### Changed
+- Plan 49.10 (part A, re-dev 1) — The certified publication kit probes uncommitted replacement visibility, recovery and independent writer conflicts. Spark requires external writer serialization, checks validation ownership and enforces the original predecessor on replay.
+- Plan 50.16 (re-dev 1) — Script lint checks SQL clues to avoid flagging prose and recognizes concatenations and bytes literals.
+- Plan 50.16 — Projects that previously passed `skifer lint` can now receive `script.raw_sql` errors for SQL statement strings in Python helpers or scripts and for string predicates in `.filter()` or `.where()`. These findings are warnings only when every declared environment enables the raw SQL waiver.
+- Plan 50.14 — The generated orders notebook runs from a clean project copy. Opening a DuckDB or Spark binding prepares its missing source table from the packaged CSV and reuses an existing table.
+- Plan 50.9 (part B, re-dev 5) — The generated Spark factory uses the public `skifer.services.binding.open_spark_binding(config_path)` API. Run `skifer init --update` to refresh an unmodified starter.
+- Plan 50.9 (part B, re-dev 4) — Generated projects declare Spark and DuckDB. The orders notebook reads a source prepared from the packaged CSV through a bronze YAML pipeline on Spark or the Python relation API on DuckDB.
+- Plan 50.10 — The public quick start uses the installed authoring kit to prepare, edit and publish orders locally on DuckDB. Example 28 runs the generated pipeline on the same input with local Spark and DuckDB.
+- Plan 50.9 (part B, re-dev 2) — `open_project()` opens the nearest ancestor project (including the current directory). Explicit roots retain their meaning. Provider factories in the trusted project take precedence over installed modules without changing `sys.path`. The generated orders notebook again uses the §5.2 example directly.
+- Plan 49.8 (part B) — Candidate validation, arbitration, reference sets, evaluation and drift use the project binding and resolved stage.
+- Plan 49.8 (part A) — `knowledge sync` opens the operator-selected project binding and indexes semantic models on SQLite without Spark. Requests for unavailable Unity Catalog access or Delta storage fail before the knowledge store is opened.
+- Plan 50.8 (part B) — SQL project runs select overwrite or append through the keyword-only `mode` argument. Spark checks every declared rule module belongs to the project before importing any of them.
+- Plan 49.7 (part A, D5) — Factory failures discard the original exception. Closed bindings reject fresh connector method lookups. Document operator control of the startup root, serialized operations and the lifetime of nested resources.
+- Plan 49.6 (part C, D4) — Qualified warehouse reads, ordinary views and 39 three-way parity cases on a real SQL warehouse. Append and overwrite remain refused because the caller-transaction conformance check failed on its default Delta marker table.
+- Plan 49.6 (part B) — Document caller ownership of warehouse result cursors and reject semicolons in view names before execution.
+- Plan 49.4 (part B) — connectors publish ordinary semantic views using their own DDL. Metric view publication requires the Databricks dialect, including dry runs.
+  Ordinary view publication validates the view name, target schema and catalog before model resolution or certification lookup. Hyphenated Unity Catalog names remain supported.
+- Plan 49.4 (part A) — the semantic engine infers the connector SQL dialect and rejects conflicting overrides.
+- Plan 49.3 (part A) — CI exercises candidate wheels with the pinned DuckDB connector, checks semantic evidence and publishes a fingerprint manifest.
+- Plan 50.13 (part B, analyzer) — simple arithmetic projections translate to verified `calc:` operations. The emission report identifies divergent formulas for the same output.
+  Divisions marked typed by the source dialect require curation.
+- Plan 50.12 (D8) — the three filter forms (compact string, entry, mapping) now give the same result: filter values are rendered as text literals and compared in the column's type, on compiled SQL and the Spark DataFrame path; materialized views whose entry-form filter carries a YAML number are recreated once.
+- Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
+
+### Fixed
+
+- Plan 49.9 — Null, volume and violation counts accept integral driver types and whole-valued decimals, returning a Python `int`.
+
+- Plan 49.9 — An empty aggregate response previously counted as zero for `NullCheck` and `VolumeCheck`. Both now report `ERROR` for malformed scalar results. An empty table still yields a valid zero count.
+
+- Plan 50.9 (part B) — Notebook project discovery recognizes Skifer configuration keys and respects repository and home-directory boundaries. Local factory lookup validates each module segment before constructing a path.
+
+- Plan 50.9 part B — the generated orders notebook opens its project databases from subdirectories and the DuckDB factory names the install command when the connector is missing.
+
+- Plan 50.9 (part A) — `skifer.authoring.pipeline_schema_json()` generates the pipeline schema on demand on all platforms. The installed guide links to the public documentation on GitHub.
+
+- Plan 49.8 (part B) — Level 1 promotion requires the Databricks dialect for Unity Catalog tags even when metric view publication is disabled.
+
+- Plan 49.8 (part B) — Level 1 checks ordinary view and requested Unity Catalog services before measuring stability or publishing. A missing capability leaves the candidate, catalog and index intact. Historical `knowledge sync --config` resolves local artifacts against the specified project.
+
+- Plan 49.7 (part B, re-dev 1) — Pipeline writes reserve startup filenames across case variants and file aliases. Closing or expiring a session immediately revokes the binding while an active job drains. Session-backed quarantine and incident reads materialize before releasing the binding.
+- Plan 49.4 (part A) — semantic queries, certification checks and agent evidence use the same connector-resolved table identities. Historical short-key registry entries require a matching recorded target when a catalog qualifies the table.
+- Plan 49.4 (part A, re-dev 1) — the connector resolves explicit dependencies, including candidate sources, before certification lookup and rejects malformed `resolve_fqn` results.
+- **Plan 49.2** — `sink.type: delta` now requires a connector-guaranteed Delta
+  write for the requested mode and destination; remove `sink` to publish a native table.
+- **Plan 49.1 re-dev 1** — legacy revalidation records nothing unless the
+  supplied definition and staging identity match the append-only run identity.
+- **Plan 49.1** — certified publication refuses to promote a run whose validation
+  is incomplete; legacy runs are revalidated from staging only when the exact
+  check specification is supplied.
+- **Plan 49.0** — `SemanticEngine.create_view()` rechecks certification on every
+  dataset of the compiled plan and refuses a persistent view that would capture
+  a consumer row policy.
+- Plan 50.7 (part A re-dev 1) — legacy author SQL emits one correctly counted warning per public run; dialect-capability refusals, materialized-view legacy coverage, and private loader-argument validation are restored.
+- Plan 50.6 (re-dev 1) — `skifer lint` converts every pipeline, policy, Python-analysis, and unreadable-notebook failure into a diagnostic and localizes partial violations from structured policy metadata.
+- Plan 50.3 (part B re-dev 1) — legacy observability custom checks require only `sql` in the published JSON Schema, matching `parse_schema`.
+- **Plan 50.3 (part A re-dev 1) — legacy `custom_checks[].sql` entries remain
+  valid without a `name`, and strict raw-SQL refusal is propagated by monitors.**
+- **Plan 50.2 (part B re-dev 1) — structured `cron` schedules now reject every
+  foreign key, with regression coverage for literal safety and canonical rendering.**
+- **Plan 50.2 (part A re-dev 1) — strict authoring now preserves author-visible
+  YAML operation paths when checking parsed IR, with full gate-equivalence coverage.**
+- **Plan 50.0 — post-campaign grader fixes.** Regrading uses clean project copies and value-based comparisons without rerunning agents.
+- **Plan 50.0 — campaign pilot harness fixes.** Claude Code keeps its `aid` authentication while
+  both trial agents start without MCP servers, and Python prose/docstrings no longer trigger the
+  authored-SQL detector.
+- **Plan 50.1 — the public quick start now runs as shown.** The README, getting started guide,
+  and example 01 document `setup_notebook` and that `run_from_yaml` returns the `run_id`; projection
+  rule examples now return `dict[str, Column]`.
+
 ### Added
+
+- Plan 49.10 (part B, D6) — `publish_certified` validates extracted pipeline checks before staging, records complete validation evidence and returns the promotion or quarantine outcome. Spark uses its historical monitor and connector publishers can use the portable null and volume checks. After staging, publication failures trigger idempotent cleanup and propagate the original exception. The publisher now validates the caller's certification store before reading the predecessor or staging the run.
+
+- Plan 49.10 (part A, D6/D7) — The governed wheel adds the optional `CertifiedPublisher` protocol, its reusable publication conformance suite and the explicitly non-atomic historical Spark adapter.
+
+- Plan 49.9 — Connector evaluation and pre-staging contract validation for `NullCheck` and `VolumeCheck`, with Spark and DuckDB parity coverage.
+- Plan 50.15 — `skifer lint` warns when a provider recorded by `skifer init` is missing from `config.yaml`. Selecting an unknown provider lists the declared provider keys in sorted order.
+
+- Plan 50.9 — Run the CLI with `python -m skifer` when the `skifer` console script is outside your `PATH`.
+
+- Plan 50.11 part A (D7) — The authoring harness freezes the Plan 50 wheels and pinned DuckDB connector, initializes fresh B projects, and pairs tasks 1 and 3 with instruction-free controls. Both conditions use A’s client invocation and record guide invocations in a per-trial journal at the evaluated Python entry points.
+
+- Plan 50.9 part B (D6) — `skifer init [DIR]` creates an offline starter project. `--update` preserves project instructions and editor associations and reports managed-file conflicts before writing.
+
+- Plan 50.9 (part A) — `skifer guide` prints the installed version and offline authoring guide. The wheel also ships the pipeline JSON Schema and shared agent instructions.
+
+- Plan 50.8 (part B, D1) — Publish and preview from the same notebook on local Spark and DuckDB. Project runs return their run ID and physical destination. Spark projects can declare their rule modules in configuration.
+
+- Plan 50.8 (part A, D1) — notebooks can open an operator-selected project with `open_project()` and preview up to 1,000 rows from its resolved destination.
+
+- Plan 49.7 (part A, D5) — Python callers can open an operator-selected binding outside HTTP, resolve destinations and use bounded connector reads. Closing a binding invalidates its operations and releases owned resources.
+- Plan 49.6 (part B) — Added `DatabricksWarehouseConnector` for borrowed SQL warehouse DB-API connections. Bounded reads, catalog inspection and ordinary view DDL are tested offline. Table publication is refused pending live qualification.
+- Plan 49.5 (D3) — `preflight` and the offline `skifer capabilities` command report portable action refusals, per-call conditional capability acceptances, rendered SQL and pending destination checks.
+- Plan 49.3 (part B) — byte-exact Databricks SQL baselines, three-route column order and type checks, duplicate and NULL multiplicity, and a pytest guard for live surface qualification.
+- Plan 50.13 (part A, D9/D10) — `calc:`, a closed arithmetic grammar (numbers, columns, + - * /, parentheses, unary minus) parsed and re-rendered by Skifer, and `bool:true|false`; neither is author SQL.
+- Plan 50.6 — `skifer lint [ROOT] [--json]`: a strict inventory of author SQL (pipelines, partials, rules, scripts, notebook cells) and portability warnings, without importing or running the project; exit 0/1/2.
+- Plan 50.4 (part B) — with `allow_raw_sql: false`, a selected rule or loader whose static verdict is `rule.raw_sql` or `rule.unverifiable` is refused before any read, partials included (default unchanged).
+- Plan 50.4 (part A) — static rule policy (`skifer.core.rule_policy`): three verdicts
+  (compliant, `rule.raw_sql`, `rule.unverifiable`) without importing project code;
+  measurement published before any refusal.
+- **Plan 50.3 (part B) — the published JSON Schema covers `observability`;
+  connector publication refuses observability checks it cannot evaluate; the engine
+  warns, before writing, about declared checks that will not run without a monitor.**
+- **Plan 50.3 (part A) — declarative `observability.custom_checks[].violations`
+  (filter grammar, AND) with inclusive `max_violations`, counted and
+  quarantine-marked with one predicate; malformed scalars are `ERROR`; explicit
+  `allow_raw_sql=` switch for the legacy custom SQL check (default unchanged).**
+- **Plan 50.2 (part B) — structured MV `schedule` ({every, unit} / {cron, timezone})
+  with a canonical definition hash, and a declarative `filter` for
+  `load_generic_explode_union` applied before the explode.**
+- **Plan 50.2 (part A) — shared authoring policy (`skifer.core.authoring_policy`) with
+  localized `authoring.raw_sql` issues; opt-in through `allow_raw_sql=` on the loader,
+  compiler, and runtime, with the default unchanged.**
+- **Plan 50.0 (part B) — authoring campaign runner, frozen condition template, and evaluation
+  protocol.** Installed-wheel preparation, no-effect dry runs, isolated agent trials, archives,
+  and threshold reports make condition A reproducible (aucune campagne jouée).
+- **Plan 50.0 (part A) — authoring evaluation cases and grader.** Six deterministic
+  public/holdout authoring cases, pure frozen oracles, static no-SQL checks, isolated local
+  execution, and reference/adversarial fixtures provide measurement tooling without changing
+  the library.
 - **Plan 48.17 (partial) — document the offline Microsoft Fabric target.** The new
   integration page distinguishes the three Fabric surfaces, the closed T-SQL render guard,
   its matrix with no `Supported` capability, and the unpublished local `skifer-fabric`
@@ -36,7 +170,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before execution on a Fabric Warehouse; HAVING over a measure alias remains an
   explicitly tested guard-only refusal pending a rewrite-or-refuse decision.
 
+### Tests
+
+- Plan 50.11 part A (D7) — Deterministic authoring checks cover hidden-data errors, Spark fallback on a SQL binding, provider-dependent notebook or YAML selection, and human instruction preservation. B and its control support a fake-client selfcheck. Historical A verdicts can be regraded into a separate directory.
+
 ### Changed
+- Plan 50.5 (part A) — `skifer analyze` no longer emits author SQL: an untranslatable expression is a blocking `needs_curation` residue naming the expected column, generated rule stubs are Column rules or inert, every written draft passes the strict authoring policy, and the round-trip oracle takes its policy as an argument.
 - **DuckDB 2 connector compatibility.** The reference connector now consumes every
   command result before reusing its connection, as required by DuckDB 2, while the
   development dependency supports the tested `>=1.5.6,<3` range.

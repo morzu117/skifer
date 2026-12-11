@@ -1,0 +1,13 @@
+tables:
+  - name: inherited_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+business_rules: [enrich_orders]
+select_final:
+  - [order_id, order_id]
+  - [amount, amount]
+  - [total_with_tax, total_with_tax]
+  - [priority_band, priority_band]

@@ -7,10 +7,41 @@ in SchemaInterpreter produce the same results as the delegating methods on Skife
 from unittest.mock import MagicMock
 
 import pytest
+from pyspark.sql import functions as F
 
 from skifer.core.context import ExecutionContext
 from skifer.core.interpreter import SchemaInterpreter
+from skifer.core.registry import RuleRegistry, RuleSpec
 from skifer.core.spark_backend import SparkBackend
+
+
+@RuleRegistry.register_rule(kind="transform")
+def _strict_raw_expr_rule(df):
+    return df.withColumn("raw_value", F.expr("amount * 2"))
+
+
+@RuleRegistry.register_rule(kind="transform")
+def _strict_compliant_rule(df):
+    return df
+
+
+@RuleRegistry.register_loader()
+def _strict_raw_loader(config, backend=None, **kwargs):
+    return F.expr("SELECT * FROM source")
+
+
+def _restore_strict_policy_probes():
+    RuleRegistry._rules["_strict_raw_expr_rule"] = RuleSpec(
+        name="_strict_raw_expr_rule",
+        func=_strict_raw_expr_rule,
+        kind="transform",
+    )
+    RuleRegistry._rules["_strict_compliant_rule"] = RuleSpec(
+        name="_strict_compliant_rule",
+        func=_strict_compliant_rule,
+        kind="transform",
+    )
+    RuleRegistry._loaders["_strict_raw_loader"] = _strict_raw_loader
 
 
 @pytest.fixture
@@ -133,6 +164,314 @@ class TestApplyBusinessRules:
 # ---------------------------------------------------------------------------
 
 class TestProcessSchema:
+    def test_runtime_strict_refuses_before_partial_expansion(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        expand_partials = MagicMock()
+        monkeypatch.setattr(interpreter, "_expand_partials", expand_partials)
+        schema = {
+            "partials": [
+                {
+                    "alias": "prepared",
+                    "resolved_path": "/tmp/child.yaml",
+                    "schema": {
+                        "tables": [{"name": "source.orders"}],
+                        "select_final": [
+                            {
+                                "source": "status",
+                                "target": "label",
+                                "ops": [
+                                    {
+                                        "when": "equals:DONE",
+                                        "then": "expr:upper(status)",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                }
+            ],
+            "tables": [{"name": "prepared"}],
+            "keep_all_columns": True,
+        }
+
+        with pytest.raises(AuthoringPolicyError):
+            interpreter.process_schema(schema)
+
+        expand_partials.assert_not_called()
+        assert mock_backend.mock_calls == []
+
+    def test_selected_uninspectable_rule_refused_before_read(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        RuleRegistry.register_rule(name="_strict_opaque")(len)
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        expand_partials = MagicMock()
+        monkeypatch.setattr(interpreter, "_expand_partials", expand_partials)
+        root = {
+            "tables": [{"name": "orders"}],
+            "business_rules": ["_strict_opaque"],
+            "keep_all_columns": True,
+        }
+        partial = {
+            "partials": [
+                {
+                    "alias": "prepared",
+                    "schema": root,
+                }
+            ],
+            "tables": [{"name": "prepared"}],
+            "keep_all_columns": True,
+        }
+
+        for schema, expected_path in (
+            (root, "business_rules[0]"),
+            (partial, "partials[0]:business_rules[0]"),
+        ):
+            with pytest.raises(AuthoringPolicyError) as exc_info:
+                interpreter.process_schema(schema)
+            assert [(issue.code, issue.path) for issue in exc_info.value.issues] == [
+                ("rule.unverifiable", expected_path)
+            ]
+            assert "_strict_opaque" in str(exc_info.value)
+            assert "Rewrite the rule with Column operations" in str(exc_info.value)
+            expand_partials.assert_not_called()
+            assert mock_backend.mock_calls == []
+
+    def test_selected_raw_rule_refused_before_read(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+    ):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        _restore_strict_policy_probes()
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        schema = {
+            "tables": [{"name": "orders"}],
+            "business_rules": ["_strict_raw_expr_rule"],
+            "keep_all_columns": True,
+        }
+
+        with pytest.raises(AuthoringPolicyError) as exc_info:
+            interpreter.process_schema(schema)
+
+        assert [(issue.code, issue.path) for issue in exc_info.value.issues] == [
+            ("rule.raw_sql", "business_rules[0]")
+        ]
+        assert mock_backend.mock_calls == []
+
+    def test_selected_compliant_rule_executes_and_unselected_raw_rule_is_ignored(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        import skifer.core.rule_policy as rule_policy
+
+        _restore_strict_policy_probes()
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        df = MagicMock()
+        compliant_calls = []
+        verdict_calls = []
+        compliant_rule = RuleRegistry.get_rule("_strict_compliant_rule")
+        original_verdict = rule_policy.verdict_for_callable
+
+        def compliant_spy(frame):
+            compliant_calls.append(frame)
+            return compliant_rule.func(frame)
+
+        def verdict_spy(func, *, rule_name, project_root=None):
+            verdict_calls.append(rule_name)
+            if rule_name == "_strict_compliant_rule":
+                func = compliant_rule.func
+            return original_verdict(
+                func,
+                rule_name=rule_name,
+                project_root=project_root,
+            )
+
+        monkeypatch.setitem(
+            RuleRegistry._rules,
+            "_strict_compliant_rule",
+            RuleSpec(
+                name="_strict_compliant_rule",
+                func=compliant_spy,
+                kind="transform",
+            ),
+        )
+        monkeypatch.setattr(rule_policy, "verdict_for_callable", verdict_spy)
+        schema = {
+            "tables": [{"name": "orders"}],
+            "business_rules": ["_strict_compliant_rule"],
+            "keep_all_columns": True,
+        }
+
+        result = interpreter.process_schema(schema, dataframes_in={"orders": df})
+
+        assert result is df
+        assert compliant_calls == [df]
+        assert verdict_calls == ["_strict_compliant_rule"]
+        assert "_strict_raw_expr_rule" in RuleRegistry.list_rules()
+        assert mock_backend.mock_calls == []
+
+    def test_selected_raw_loader_refused_at_function_name_before_read(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+    ):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        _restore_strict_policy_probes()
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        schema = {
+            "tables": [
+                {
+                    "name": "loaded_orders",
+                    "source_type": "loader",
+                    "function_name": "_strict_raw_loader",
+                }
+            ],
+            "keep_all_columns": True,
+        }
+
+        with pytest.raises(AuthoringPolicyError) as exc_info:
+            interpreter.process_schema(schema)
+
+        assert [(issue.code, issue.path) for issue in exc_info.value.issues] == [
+            ("rule.raw_sql", "tables[0].function_name")
+        ]
+        assert mock_backend.mock_calls == []
+
+    def test_raw_rule_refusal_is_identical_for_fused_and_sequential_execution(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        import skifer.core.rule_policy as rule_policy
+
+        from skifer.core.authoring_policy import AuthoringPolicyError
+        from skifer.core.rule_executor import RuleExecutor
+
+        _restore_strict_policy_probes()
+        ctx.config = {"environments": {"test": {"allow_raw_sql": False}}}
+        df = MagicMock()
+        rule_calls = []
+        executor_calls = []
+        raw_rule = RuleRegistry.get_rule("_strict_raw_expr_rule")
+        original_execute = RuleExecutor.execute
+        original_verdict = rule_policy.verdict_for_callable
+
+        def rule_spy(frame):
+            rule_calls.append(frame)
+            return raw_rule.func(frame)
+
+        def execute_spy(executor, frame, stages):
+            executor_calls.append((frame, stages))
+            return original_execute(executor, frame, stages)
+
+        def verdict_spy(func, *, rule_name, project_root=None):
+            if rule_name == "_strict_raw_expr_rule":
+                func = raw_rule.func
+            return original_verdict(
+                func,
+                rule_name=rule_name,
+                project_root=project_root,
+            )
+
+        monkeypatch.setitem(
+            RuleRegistry._rules,
+            "_strict_raw_expr_rule",
+            RuleSpec(
+                name="_strict_raw_expr_rule",
+                func=rule_spy,
+                kind="transform",
+            ),
+        )
+        monkeypatch.setattr(RuleExecutor, "execute", execute_spy)
+        monkeypatch.setattr(rule_policy, "verdict_for_callable", verdict_spy)
+        schema = {
+            "tables": [{"name": "orders"}],
+            "business_rules": ["_strict_raw_expr_rule"],
+            "keep_all_columns": True,
+        }
+        refusals = []
+
+        for fuse_rules in (True, False):
+            with pytest.raises(AuthoringPolicyError) as exc_info:
+                interpreter.process_schema(schema, dataframes_in={"orders": df})
+            refusals.append(
+                [(issue.code, issue.path) for issue in exc_info.value.issues]
+            )
+            assert rule_calls == []
+            assert executor_calls == []
+
+        assert refusals[0] == refusals[1]
+        assert refusals[0] == [("rule.raw_sql", "business_rules[0]")]
+
+        ctx.config = {"environments": {"test": {}}}
+        monkeypatch.setattr(F, "expr", lambda expression: expression)
+        for expected_calls, fuse_rules in enumerate((True, False), start=1):
+            result = interpreter._apply_business_rules(
+                df,
+                ["_strict_raw_expr_rule"],
+                fuse_rules=fuse_rules,
+            )
+            assert result is df.withColumn.return_value
+            assert len(rule_calls) == expected_calls
+
+        assert len(executor_calls) == 1
+        assert mock_backend.mock_calls == []
+
+    def test_default_strict_analyzes_selected_rules(
+        self,
+        interpreter,
+        mock_backend,
+        ctx,
+        monkeypatch,
+    ):
+        import skifer.core.rule_policy as rule_policy
+
+        _restore_strict_policy_probes()
+        calls = []
+        original = rule_policy.verdict_for_callable
+
+        def spy(*args, **kwargs):
+            calls.append((args, kwargs))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(rule_policy, "verdict_for_callable", spy)
+        ctx.config = {"environments": {"test": {}}}
+        df = MagicMock()
+        schema = {
+            "tables": [{"name": "orders"}],
+            "business_rules": ["_strict_compliant_rule"],
+            "keep_all_columns": True,
+        }
+
+        assert interpreter.process_schema(schema, dataframes_in={"orders": df}) is df
+        assert len(calls) == 1
+        assert calls[0][1]["rule_name"] == "_strict_compliant_rule"
+        assert mock_backend.mock_calls == []
+
     def test_no_tables_raises(self, interpreter):
         with pytest.raises(ValueError, match="No tables loaded"):
             interpreter.process_schema({"tables": []})

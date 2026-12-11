@@ -5,7 +5,9 @@ from skifer.semantic.output_projection import OutputProjector
 
 
 def _project(yaml_text: str):
-    return OutputProjector().project(parse_to_ir(parse_schema(yaml_text)))
+    return OutputProjector().project(
+        parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))
+    )
 
 
 def test_projects_select_final_with_static_types_and_contract():

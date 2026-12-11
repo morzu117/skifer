@@ -13,6 +13,7 @@ from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification import diff_contracts, schema_from_definition
 from skifer.observability.certification_store import RunEvent, StoredCheckResult, next_run_event_time
+from skifer.observability.certification_store import ValidationRecord
 from skifer.observability.checks import CheckStatus
 from skifer.observability.openlineage import emit_run_event_best_effort
 from skifer.observability.quarantine import quarantine_staging
@@ -51,6 +52,7 @@ class RunState(str, Enum):
     STAGED = "STAGED"
     PROMOTING = "PROMOTING"
     PROMOTED = "PROMOTED"
+    QUARANTINED = "QUARANTINED"
 
 
 @dataclass(frozen=True)
@@ -156,26 +158,21 @@ class PublicationCoordinator:
         ):
             run = stage_dataframe(self.backend, run, definition, self.store, df)
 
-        # No span here: DataMonitor already emits skifer.contract.evaluate,
-        # and wrapping the call would report the same boundary twice.
-        report = self.monitor.check_from_schema(
-            run.staging_fqn, schema_dict, raise_on_critical=False
+        report = validate_staging(
+            self.monitor, self.store, run, schema_dict, definition
         )
-        self.store.append_check_results([
-            StoredCheckResult(
-                event_id=f"{run.run_id}:{type(result.contract).__name__}:{index}",
-                run_id=run.run_id,
-                check_type=type(result.contract).__name__,
-                scope=result.contract.scope,
-                severity=result.severity,
-                status=result.status,
-                actual_value=str(result.actual_value) if result.actual_value is not None else None,
-                expected_value=str(result.expected_value) if result.expected_value is not None else None,
-                message=result.message,
-            )
-            for index, result in enumerate(report.results)
-        ])
 
+        return self.finish_validation(run, definition, report)
+
+    def finish_validation(
+        self, run, definition, report, *, publisher=None, expected_previous=None
+    ) -> PublicationResult:
+        """Decide once, after the report and its completeness manifest are durable."""
+        attributes = {
+            "run_id": run.run_id,
+            "contract_id": definition.contract_id,
+            "contract_version": definition.contract_version,
+        }
         with configured_span_scope(
             self.tracer,
             "skifer.publication.promote",
@@ -183,27 +180,11 @@ class PublicationCoordinator:
             required=self.tracing_required,
         ) as span:
             if report.has_critical_failures():
-                outcome = quarantine_staging(
-                    self.backend, run, definition, self.store, results=report.results
-                )
-                if outcome.state == "QUARANTINED":
-                    incidents = self._record_incidents(run, definition, report)
-                    if self.alert_router is not None and incidents:
-                        try:
-                            self.alert_router.alert_incident(
-                                None,
-                                target_fqn=run.target_fqn,
-                                incidents=incidents,
-                                config=self.alert_config,
-                            )
-                        except Exception as exc:
-                            warn_best_effort(
-                                f"[Alerts] failed to alert incident: {type(exc).__name__}"
-                            )
+                result = self._quarantine_failed_validation(run, definition, report, publisher=publisher)
                 set_span_attribute(
                     span, "decision", "QUARANTINED", required=self.tracing_required
                 )
-                return PublicationResult(run=run, report=report, state=outcome.state)
+                return result
             previous = None
             if self.alert_router is not None:
                 try:
@@ -212,7 +193,10 @@ class PublicationCoordinator:
                     warn_best_effort(
                         f"[Alerts] failed to read previous publication: {type(exc).__name__}"
                     )
-            promoted = promote_staging(self.backend, run, definition, self.store)
+            if publisher is None:
+                promoted = promote_staging(self.backend, run, definition, self.store)
+            else:
+                promoted = publisher.commit_validated(run, definition, expected_previous)
             self._resolve_recovered(promoted)
             if self.alert_router is not None:
                 try:
@@ -252,32 +236,129 @@ class PublicationCoordinator:
             )
         return PublicationResult(run=promoted, report=report, state="PROMOTED")
 
-    def resume(self, run: PublicationRun, definition: ContractDefinition) -> PublicationResult:
+    def resume(
+        self,
+        run: PublicationRun,
+        definition: ContractDefinition,
+        *,
+        schema_dict: dict | None = None,
+    ) -> PublicationResult:
         """Resume a previously staged/promoting run idempotently."""
-        if isinstance(self.tracer, NoOpTracer):
-            promoted = promote_staging(self.backend, run, definition, self.store)
-            self._resolve_recovered(promoted)
-            self._index_resumed_metadata(promoted, definition)
-            self._emit_resumed_lineage(promoted, definition)
-            self._mirror_certification(promoted.target_fqn, definition)
-            return PublicationResult(run=promoted, report=None, state="PROMOTED")
+        report = None
         attributes = {
             "run_id": run.run_id,
             "contract_id": definition.contract_id,
             "contract_version": definition.contract_version,
         }
-        with configured_span_scope(
-            self.tracer,
-            "skifer.publication.promote",
-            attributes=attributes,
-            required=self.tracing_required,
-        ):
-            promoted = promote_staging(self.backend, run, definition, self.store)
+        try:
+            if isinstance(self.tracer, NoOpTracer):
+                promoted = promote_staging(self.backend, run, definition, self.store)
+            else:
+                with configured_span_scope(
+                    self.tracer,
+                    "skifer.publication.promote",
+                    attributes=attributes,
+                    required=self.tracing_required,
+                ):
+                    promoted = promote_staging(self.backend, run, definition, self.store)
+        except ValueError as exc:
+            prefix = f"Validation incomplete for run '{run.run_id}'"
+            if not str(exc).startswith(prefix) or schema_dict is None:
+                raise
+            report = self._revalidate_legacy_run(run, definition, schema_dict)
+            if report.has_critical_failures():
+                return self._quarantine_failed_validation(run, definition, report)
+            if isinstance(self.tracer, NoOpTracer):
+                promoted = promote_staging(self.backend, run, definition, self.store)
+            else:
+                with configured_span_scope(
+                    self.tracer,
+                    "skifer.publication.promote",
+                    attributes=attributes,
+                    required=self.tracing_required,
+                ):
+                    promoted = promote_staging(self.backend, run, definition, self.store)
         self._resolve_recovered(promoted)
         self._index_resumed_metadata(promoted, definition)
         self._emit_resumed_lineage(promoted, definition)
         self._mirror_certification(promoted.target_fqn, definition)
-        return PublicationResult(run=promoted, report=None, state="PROMOTED")
+        return PublicationResult(run=promoted, report=report, state="PROMOTED")
+
+    def _revalidate_legacy_run(self, run, definition, schema_dict):
+        prefix = f"Validation incomplete for run '{run.run_id}'"
+        recorded_run = self.store.get_run(run.run_id)
+        if (
+            recorded_run is None
+            or definition.definition_hash != recorded_run.definition_hash
+        ):
+            raise ValueError(
+                f"{prefix}: definition hash does not match the recorded run."
+            )
+        if run.staging_fqn != recorded_run.staging_fqn:
+            raise ValueError(
+                f"{prefix}: staging identity does not match the recorded run."
+            )
+        if any(
+            record.kind == "manifest"
+            and (
+                record.staging_fqn != recorded_run.staging_fqn
+                or record.definition_hash != recorded_run.definition_hash
+            )
+            for record in self.store.get_validation_records(run.run_id)
+        ):
+            raise ValueError(
+                f"{prefix}: the validation manifest has an unauthorised identity; "
+                "intervention is required."
+            )
+        try:
+            from skifer.core.ir import parse_to_ir
+            from skifer.observability.certification import canonicalize_contract
+
+            supplied_hash = canonicalize_contract(
+                parse_to_ir(schema_dict)
+            ).definition_hash
+        except Exception as exc:
+            raise ValueError(
+                f"{prefix}: supplied check specification could not be verified."
+            ) from exc
+        if supplied_hash != definition.definition_hash:
+            raise ValueError(
+                f"{prefix}: supplied check specification does not match the definition hash."
+            )
+        try:
+            self.backend.read_staging(run.staging_fqn)
+        except Exception as exc:
+            raise ValueError(f"{prefix}: staging is not readable.") from exc
+        return validate_staging(
+            self.monitor, self.store, run, schema_dict, definition
+        )
+
+    def _quarantine_failed_validation(self, run, definition, report, *, publisher=None):
+        if publisher is None:
+            outcome = quarantine_staging(
+                self.backend, run, definition, self.store, results=report.results
+            )
+        else:
+            outcome = publisher.quarantine(run, definition, report.results)
+            if outcome.state != "QUARANTINED":
+                raise RuntimeError(f"Quarantine failed for run '{run.run_id}': {outcome.state}")
+        if outcome.state == "QUARANTINED":
+            incidents = self._record_incidents(run, definition, report)
+            if self.alert_router is not None and incidents:
+                try:
+                    self.alert_router.alert_incident(
+                        None,
+                        target_fqn=run.target_fqn,
+                        incidents=incidents,
+                        config=self.alert_config,
+                    )
+                except Exception as exc:
+                    warn_best_effort(
+                        f"[Alerts] failed to alert incident: {type(exc).__name__}"
+                    )
+        if publisher is not None:
+            run = PublicationRun(run.run_id, run.target_fqn, run.staging_fqn, RunState.QUARANTINED)
+        return PublicationResult(run=run, report=report, state=outcome.state)
 
     def _mirror_certification(self, target_fqn, definition) -> None:
         """Tag the promoted table with its certification; never fails the publication.
@@ -411,6 +492,12 @@ def _schema_record_factory(schema_dict, target_fqn):
     return factory
 
 
+def staging_table_for_run(target_fqn: str, run_id: str) -> str:
+    parts = target_fqn.split(".")
+    prefix = parts[:1] if len(parts) == 3 else []
+    return ".".join(prefix + ["_skifer_staging", f"{parts[-1]}_{run_id.replace('-', '')}"])
+
+
 def start_publication_run(target_fqn: str, definition: ContractDefinition, store, run_id: str | None = None) -> PublicationRun:
     """Create and persist a safely named staging run before any write occurs."""
     target_fqn = target_fqn.replace("`", "")
@@ -421,9 +508,7 @@ def start_publication_run(target_fqn: str, definition: ContractDefinition, store
         run_id = str(UUID(run_id))
     except ValueError as exc:
         raise ValueError("run_id must be a UUID.") from exc
-    parts = target_fqn.split(".")
-    prefix = parts[:1] if len(parts) == 3 else []
-    staging = ".".join(prefix + ["_skifer_staging", f"{parts[-1]}_{run_id.replace('-', '')}"])
+    staging = staging_table_for_run(target_fqn, run_id)
     run = PublicationRun(run_id, target_fqn, staging, RunState.STARTED)
     store.register_contract(definition)
     store.append_run_event(RunEvent(f"{run_id}:STARTED", run_id, target_fqn, run.state.value,
@@ -443,6 +528,54 @@ def stage_dataframe(backend, run: PublicationRun, definition: ContractDefinition
     return PublicationRun(run.run_id, run.target_fqn, run.staging_fqn, RunState.STAGED)
 
 
+def validate_staging(monitor, store, run, schema_dict, definition):
+    """Persist the expected checks, their results, and a completion marker."""
+    # No span here: DataMonitor already emits skifer.contract.evaluate, and
+    # wrapping the call would report the same boundary twice.
+    report = monitor.check_from_schema(
+        run.staging_fqn, schema_dict, raise_on_critical=False
+    )
+    return persist_validation_report(report, store, run, definition)
+
+
+def persist_validation_report(report, store, run, definition):
+    """Record all results with the run's manifest and completion marker."""
+    results = [
+        StoredCheckResult(
+            event_id=f"{run.run_id}:{type(result.contract).__name__}:{index}",
+            run_id=run.run_id,
+            check_type=type(result.contract).__name__,
+            scope=result.contract.scope,
+            severity=result.severity,
+            status=result.status,
+            actual_value=str(result.actual_value) if result.actual_value is not None else None,
+            expected_value=str(result.expected_value) if result.expected_value is not None else None,
+            message=result.message,
+        )
+        for index, result in enumerate(report.results)
+    ]
+    store.append_validation_record(ValidationRecord(
+        event_id=f"{run.run_id}:validation:manifest",
+        run_id=run.run_id,
+        kind="manifest",
+        staging_fqn=run.staging_fqn,
+        definition_hash=definition.definition_hash,
+        expected_check_ids=[result.event_id for result in results],
+        occurred_at=datetime.now(timezone.utc),
+    ))
+    store.append_check_results(results)
+    store.append_validation_record(ValidationRecord(
+        event_id=f"{run.run_id}:validation:complete",
+        run_id=run.run_id,
+        kind="complete",
+        staging_fqn=run.staging_fqn,
+        definition_hash=definition.definition_hash,
+        expected_check_ids=[],
+        occurred_at=datetime.now(timezone.utc),
+    ))
+    return report
+
+
 def promote_staging(backend, run: PublicationRun, definition: ContractDefinition, store) -> PublicationRun:
     """Promote a staged/promoting run; a completed promotion is idempotent."""
     current = store.get_run(run.run_id)
@@ -451,7 +584,26 @@ def promote_staging(backend, run: PublicationRun, definition: ContractDefinition
         return PublicationRun(run.run_id, run.target_fqn, run.staging_fqn, RunState.PROMOTED)
     if not current or current.state not in (RunState.STAGED.value, RunState.PROMOTING.value):
         raise ValueError(f"Illegal publication transition from {current.state if current else 'missing'} to PROMOTING.")
+    validation_records = store.get_validation_records(run.run_id)
+    manifest = next(
+        (record for record in validation_records if record.kind == "manifest"), None
+    )
+    prefix = f"Validation incomplete for run '{run.run_id}'"
+    if manifest is None:
+        raise ValueError(f"{prefix}: validation manifest is missing.")
+    if not any(record.kind == "complete" for record in validation_records):
+        raise ValueError(f"{prefix}: completion marker is missing.")
+    if manifest.staging_fqn != run.staging_fqn:
+        raise ValueError(f"{prefix}: staging identity does not match.")
+    if (
+        manifest.definition_hash != definition.definition_hash
+        or current.definition_hash != definition.definition_hash
+    ):
+        raise ValueError(f"{prefix}: definition hash does not match.")
     check_results = store.get_check_results(run.run_id)
+    recorded_check_ids = {result.event_id for result in check_results}
+    if not set(manifest.expected_check_ids).issubset(recorded_check_ids):
+        raise ValueError(f"{prefix}: expected check results are missing.")
     if any(
         r.status in (CheckStatus.FAIL, CheckStatus.ERROR) and r.severity == "critical"
         for r in check_results

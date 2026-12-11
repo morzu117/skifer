@@ -31,6 +31,7 @@ import csv
 import fnmatch
 import io
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -68,6 +69,7 @@ IMPORT_NAMES = {
     "python-dotenv": "dotenv",
     "google-generativeai": "google",
     "fpdf2": "fpdf",
+    "databricks-sql-connector": "databricks",
     "databricks-sdk": "databricks",
     "databricks-connect": "databricks",
     "opentelemetry-sdk": "opentelemetry",
@@ -125,16 +127,16 @@ def predicted_files(wheel: str) -> set[str]:
     return shipped
 
 
-def source_files(suffix: str = ".py") -> set[str]:
-    """Every ``src/skifer/**`` file with ``suffix``, as a ``skifer/...`` destination path."""
+def source_files(suffix: str | None = ".py") -> set[str]:
+    """Every ``src/skifer/**`` file with ``suffix`` (None selects all resources), as a ``skifer/...`` destination path."""
     return {
         path.relative_to(SRC).as_posix()
-        for path in (SRC / "skifer").rglob(f"*{suffix}")
+        for path in (SRC / "skifer").rglob(f"*{suffix or ''}")
         if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
     }
 
 
-def ownership(suffix: str = ".py") -> tuple[dict[str, list[str]], list[str]]:
+def ownership(suffix: str | None = ".py") -> tuple[dict[str, list[str]], list[str]]:
     """Map each source file to the wheels predicted to ship it; also list orphans."""
     owners: dict[str, list[str]] = {path: [] for path in source_files(suffix)}
     for wheel in WHEELS:
@@ -474,19 +476,113 @@ def check_databricks_boundary(python: pathlib.Path) -> list[str]:
     return problems
 
 
+DATABRICKS_INSTALL_PROBE = r'''
+import importlib, json, runpy, sys
+from importlib import metadata
+
+stage, expected, modules = sys.argv[1:]
+runpy.run_path("installed_duckdb.py")["check_install"](json.loads(expected))
+from skifer.databricks.warehouse import DatabricksWarehouseConnector
+assert "databricks.sql" not in sys.modules
+assert DatabricksWarehouseConnector.capabilities.writes == frozenset()
+from databricks import sql
+assert callable(sql.connect)
+excluded = {"pyspark", "delta-spark"}
+if stage != "serving":
+    excluded.update(("databricks-connect", "mlflow"))
+if stage == "base":
+    excluded.update(("skifer", "databricks-sdk"))
+installed = {d.metadata["Name"].lower().replace("_", "-") for d in metadata.distributions()}
+assert not installed & excluded, sorted(installed & excluded)
+
+for module in json.loads(modules):
+    if stage == "base":
+        try:
+            importlib.import_module(module)
+        except ModuleNotFoundError as exc:
+            assert "`skifer` distribution" in str(exc) and "skifer-databricks[services]" in str(exc), exc
+        else:
+            raise AssertionError(f"{module} imported without governed services")
+    else:
+        importlib.import_module(module)
+if stage != "base":
+    import skifer.services
+forbidden = {"pyspark", "mlflow"} if stage != "serving" else set()
+if stage == "base":
+    forbidden.add("skifer.services")
+assert not forbidden.intersection(sys.modules), sorted(forbidden.intersection(sys.modules))
+print(json.dumps({"driver": metadata.version("databricks-sql-connector")}))
+'''
+
+
+def check_databricks_installs(built, work):
+    """Resolve each extra independently, constraining sibling wheels to local candidates."""
+    from hashlib import sha256
+
+    (work / "installed_duckdb.py").write_bytes((ROOT / "scripts/installed_duckdb.py").read_bytes())
+    constraints = work / "candidates.txt"
+    constraints.write_text("".join(
+        f"{name} @ {path.resolve().as_uri()}\n" for name, path in built.items()
+    ))
+    hashes = {name: sha256(path.read_bytes()).hexdigest() for name, path in built.items()}
+    sections = {}
+    for stage, siblings in (("base", ()), ("services", ("skifer",)),
+                            ("serving", ("skifer", "skifer-engine"))):
+        python = _make_venv(work / stage)
+        pip = [python, "-I", "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+        # The ensurepip resolver in Python 3.12 (pip 25.0.1) crashes on a direct
+        # wheel constraint when a transitive requirement requests its extras.
+        subprocess.run([*pip, "pip>=26.3"], check=True, cwd=work)
+        requirement = "skifer-databricks" if stage == "base" else f"skifer-databricks[{stage}]"
+        subprocess.run([*pip, "-c", constraints, requirement], check=True, cwd=work)
+        expected = {name: hashes[name] for name in ("skifer-core", "skifer-databricks", *siblings)}
+        result = subprocess.run(
+            [python, "-I", "-c", DATABRICKS_INSTALL_PROBE, stage, json.dumps(expected),
+             json.dumps([*DATABRICKS_MODULES, "skifer.serving"])],
+            cwd=work, text=True, capture_output=True,
+        )
+        label = f"installed skifer-databricks ({stage})"
+        if result.returncode:
+            sections[label] = [result.stderr.strip()]
+        else:
+            driver = json.loads(result.stdout)["driver"]
+            sections[f"{label}, DB-API {driver}"] = []
+    return sections
+
+
 # ---------------------------------------------------------------------------
+
+def check_readme_quickstart(work: pathlib.Path) -> None:
+    """Run the clone installation and publication exactly as documented in the README."""
+    from readme_quickstart import quickstart_script, readme_blocks
+
+    parts = readme_blocks()
+    python = _make_venv(work / "venv")
+    env = dict(os.environ, VIRTUAL_ENV=str(python.parent.parent),
+               PATH=str(python.parent) + os.pathsep + os.environ["PATH"])
+    env.pop("PYTHONPATH", None)
+    subprocess.run(["bash", "-ec", parts["install"]], cwd=ROOT, env=env, check=True)
+    project = work / "project"
+    project.mkdir()
+    output = subprocess.check_output(
+        ["bash", "-ec", quickstart_script(parts)], cwd=project, env=env, text=True,
+    )
+    if output.splitlines()[-1:] != [parts["preview"].strip()]:
+        raise RuntimeError(f"Unexpected README publication output: {output}")
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--keep", type=pathlib.Path, default=None,
                         help="work in DIR and keep the wheels and venvs (default: a temp dir)")
+    parser.add_argument("--manifest", type=pathlib.Path, help="installed recipe JSON manifest")
     args = parser.parse_args(argv)
     if tomllib is None:
         print("check_wheels.py needs Python 3.11+ (tomllib)", file=sys.stderr)
         return 1
 
     report: dict[str, list[str]] = {}
-    owners, orphans = ownership(suffix="")
+    owners, orphans = ownership(suffix=None)
     report["ownership"] = [f"{path} | - | shipped by no wheel" for path in orphans] + [
         f"{path} | {', '.join(wheels)} | shipped by several wheels"
         for path, wheels in sorted(owners.items()) if len(wheels) > 1
@@ -495,6 +591,9 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="skifer-wheels-") as tmp:
         work = args.keep or pathlib.Path(tmp)
         work.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="skifer-readme-") as readme_dir:
+            check_readme_quickstart(pathlib.Path(readme_dir))
+        report["README clone install and published preview"] = []
         built = build_wheels(work / "dist")
         report["records"] = check_records(built)
         report["runtime dependency metadata"] = check_runtime_metadata(built)
@@ -506,8 +605,20 @@ def main(argv: list[str] | None = None) -> int:
         report["governed without engine: Databricks boundary"] = check_databricks_boundary(
             governed_venv
         )
+        with tempfile.TemporaryDirectory(prefix="skifer-databricks-") as db_dir:
+            report.update(check_databricks_installs(built, pathlib.Path(db_dir)))
+        from installed_duckdb import run_recipe
+
+        manifest = args.manifest
+        if manifest is None:
+            output_dir = args.keep or pathlib.Path(tempfile.mkdtemp(prefix="skifer-manifest-"))
+            manifest = output_dir / "manifest.json"
+        with tempfile.TemporaryDirectory(prefix="skifer-duckdb-") as recipe_dir:
+            run_recipe(built, pathlib.Path(recipe_dir), manifest, _make_venv)
+        report["installed DuckDB pipeline and semantic evidence"] = []
         sizes = {wheel: (path.name, len(record_files(path))) for wheel, path in built.items()}
 
+    print(f"DuckDB manifest: {manifest}")
     failed = False
     for section, problems in report.items():
         status = "FAIL" if problems else "ok"

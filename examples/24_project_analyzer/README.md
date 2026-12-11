@@ -19,13 +19,24 @@ is captured rather than printed verbatim; the equivalent real commands are below
 
 ```text
 === --dry-run (map + round-trip-verify, nothing written) ===
-statements: 8, verified clean: 2
+statements: 8, verified clean: 4
+  01_stg_orders: verified
+  02_stg_customers: verified
+  03_stg_refunds: verified (not_in_nullable_pitfall)
+  04_silver_orders_enriched: verified
+  05_silver_customers_geo: needs_curation (union_requires_multi_schema)
+  06_gold_margin_v1: verified
+  07_gold_margin_v2: needs_curation (subquery_in_select)
+  08_kpi_monthly: needs_curation (union_requires_multi_schema)
 
 === --dry-run --split (adds the CTE/subquery dependency graph) ===
 split units: 4, kinds present: ['intermediate_table', 'partial']
 
 === --emit (writes validated drafts + rule stubs) ===
 exit code: 2 (2 = emitted, with residue reported — expected on this corpus)
+divergence: net_margin
+  06_gold_margin_v1: amount - cost
+  07_gold_margin_v2: amount * (1 - margin_rate)
 artifacts written:
   rules/_generated/country.py
   schemas/.drafts/gold/margin_v1.yaml
@@ -35,7 +46,7 @@ artifacts written:
   schemas/.drafts/silver/stg_customers.yaml
   schemas/.drafts/silver/stg_orders.yaml
   schemas/.drafts/silver/stg_refunds.yaml
-skipped (partials + non-materialized SELECTs, by design — see emitter.py):
+skipped (partials + non-materialized SELECTs + needs_curation, by design — see emitter.py):
   examples/24_project_analyzer/legacy_sql/05_silver_customers_geo.sql
   examples/24_project_analyzer/legacy_sql/08_kpi_monthly.sql
   cleaned_customers_branch1
@@ -54,18 +65,21 @@ skifer analyze "examples/24_project_analyzer/legacy_sql/*.sql" --emit --out /som
 ```
 
 `--dry-run` maps every statement to a draft schema and round-trip-verifies it against the source
-SQL (`skifer/analyzer/report.py`); 6 of the 8 statements in this corpus verify cleanly, the other
-2 are reported `needs_curation` (a `UNION` and a `ROW_NUMBER() OVER (...)` — both named, neither
-silently dropped). `--split` additionally classifies every script-level CTE/subquery into a
+SQL (`skifer/analyzer/report.py`); 5 of the 8 statements in this corpus round-trip verify, one
+with an informational nullable-`NOT IN` residue, and the other 3 are reported `needs_curation`.
+That report names every unsupported construct and, for untranslatable projections, the expected
+column, its `select_final[i]` position and the remaining Column-rule/catalogue work. `--split`
+additionally classifies every script-level CTE/subquery into a
 partial, a proposed intermediate table, or an inlined fragment, and appends a Mermaid dependency
 graph.
 
 `--emit` finds expressions recurring across the corpus (`UPPER(TRIM(country))`, found 3 times
-across 2+ scripts) and promotes them to a shared rule — `rules/_generated/country.py` — wired
-into every draft that used to inline it via `business_rules:`, never left duplicated in
-`select_final:`. It never arbitrates a genuine conflict: `06_gold_margin_v1.sql` and
-`07_gold_margin_v2.sql` compute `net_margin` with two different formulas, so neither is promoted —
-both stay a `DivergenceFinding` in the report, named side by side, for a human to resolve. Every
+across 2+ scripts) and promotes them to a strict-policy-compliant shared Column rule —
+`rules/_generated/country.py` — wired into every emitted draft that used to inline it via
+`business_rules:`, never left duplicated in `select_final:`. It never arbitrates a genuine
+conflict: `06_gold_margin_v1.sql` and `07_gold_margin_v2.sql` compute `net_margin` with two
+different formulas. Each gold draft keeps its own `calc:`, and the report lists both formulas
+under `net_margin` for a human to review. Every
 draft and stub carries a `_generated_by: project_analyzer` marker and a source hash: re-running
 `--emit` against an unchanged corpus is a byte-for-byte no-op (`unchanged`), a hand-edited file
 without the marker is never overwritten (`refused_exists`, exit 4), and `--strict` refuses to

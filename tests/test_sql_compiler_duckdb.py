@@ -42,6 +42,7 @@ OP_CASES = {
     "abs": ("amount", "abs"), "ceil": ("amount", "ceil"),
     "to_date": ("date_text", "to_date:yyyy-MM-dd"),
     "nvl": ("amount", "nvl:0"), "coalesce": ("amount", "coalesce:0"),
+    "calc": ("id", "calc:id + 1"), "bool": ("id", "bool:true"),
     "lit": ("amount", "lit:7"), "col": ("id", "col:id"),
 }
 

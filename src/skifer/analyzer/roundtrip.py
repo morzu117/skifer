@@ -42,16 +42,21 @@ class RoundTripResult:
     compiled_sql: str | None = None
 
 
-def verify(mapped: MappedStatement, source: Statement) -> RoundTripResult:
+def verify(
+    mapped: MappedStatement,
+    source: Statement,
+    *,
+    allow_raw_sql: bool = False,
+) -> RoundTripResult:
     """Compile *mapped*'s schema draft and compare it to *source*'s own SQL."""
     if mapped.needs_curation:
         return RoundTripResult(status=SKIPPED, detail="needs_curation — not emitted")
 
     try:
         yaml_str = yaml.safe_dump(mapped.schema_dict, sort_keys=False)
-        normalized = parse_schema(yaml_str, params={"allow_raw_sql": True})
+        normalized = parse_schema(yaml_str, allow_raw_sql=allow_raw_sql)
         parsed = parse_to_ir(normalized)
-        compiled_sql = compile_select(parsed)
+        compiled_sql = compile_select(parsed, allow_raw_sql=allow_raw_sql)
     except SqlCompilationError as exc:
         return RoundTripResult(status=UNVERIFIED, detail=f"SqlCompilationError: {exc}")
     except Exception as exc:  # defensive: the oracle must never crash the analyzer
@@ -261,14 +266,34 @@ def _where_conjuncts(select_expr, extra_wheres: list) -> frozenset:
     return _combined_dnf(sources)
 
 
+def _projection_key(expr):
+    """Ignore arithmetic parentheses while retaining the ordered operator tree."""
+    from sqlglot import exp
+
+    def arithmetic_key(node):
+        node = node.unnest()
+        if type(node) in (exp.Add, exp.Sub, exp.Mul, exp.Div):
+            return node.key, arithmetic_key(node.this), arithmetic_key(node.expression)
+        if isinstance(node, exp.Neg):
+            return node.key, arithmetic_key(node.this)
+        if isinstance(node, exp.Column):
+            return node.key, node.name
+        return node.sql(dialect="databricks", comments=False)
+
+    stripped = _strip_qualifiers(expr)
+    if type(stripped) in (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Neg):
+        return arithmetic_key(stripped)
+    return stripped.sql(dialect="databricks")
+
+
 def _structurally_equivalent(source_body, compiled_body, cte_bodies: list) -> bool:
     source_names, source_exprs = _output_columns(source_body)
     compiled_names, compiled_exprs = _output_columns(compiled_body)
     if source_names != compiled_names:
         return False
 
-    source_texts = [_strip_qualifiers(e).sql(dialect="databricks") for e in source_exprs]
-    compiled_texts = [_strip_qualifiers(e).sql(dialect="databricks") for e in compiled_exprs]
+    source_texts = [_projection_key(e) for e in source_exprs]
+    compiled_texts = [_projection_key(e) for e in compiled_exprs]
     if source_texts != compiled_texts:
         return False
 

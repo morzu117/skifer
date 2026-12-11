@@ -144,6 +144,7 @@ class CandidateService:
         *,
         engine: Any = None,
         backend: Any = None,
+        binding=None,
         index_store: Any = None,
         decider_identity: str = "hmac",
         policy: Any = None,
@@ -156,6 +157,7 @@ class CandidateService:
             )
         self.store = store
         self.engine = engine
+        self.binding = binding
         self.backend = backend
         self.index_store = index_store
         self.decider_identity = decider_identity
@@ -222,7 +224,8 @@ class CandidateService:
                 "and run 'skifer candidates validate' again."
             )
         catalog, schema, backend = self._level1_target()
-        promote_level1(candidate, backend=backend, catalog=catalog, schema=schema)
+        promote_level1(candidate, backend=backend, catalog=catalog, schema=schema, binding=self.binding,
+                       store=self.store, clock=self._now)
         view, metric_view = self._published_names(candidate, catalog, schema)
         updated = self._transition(
             candidate, "promoted", identity, reason, version=version,
@@ -310,7 +313,10 @@ class CandidateService:
         for fqn in (candidate.published_metric_view, candidate.published_view):
             if fqn:
                 quoted = ".".join(f"`{part}`" for part in fqn.split("."))
-                self._backend().execute_sql(f"DROP VIEW IF EXISTS {quoted}")
+                from skifer.core.dialect import render
+
+                dialect = self.engine.dialect if self.binding is not None else "databricks"
+                self._backend().execute_sql(render(f"DROP VIEW IF EXISTS {quoted}", dialect))
         updated = self._transition(
             candidate, "demoted", identity, reason, version=version,
             replaced_by_metric=replaced_by, published_view=None, published_metric_view=None,
@@ -523,7 +529,7 @@ class CandidateService:
 
 
 def build_candidate_service(
-    semantic: Any, *, store: Any = None, index_store: Any = None,
+    semantic: Any, *, store: Any = None, index_store: Any = None, binding=None, env_config=None,
     clock: Callable[[], datetime] | None = None,
 ) -> CandidateService:
     """The service the CLI and the arbitration notebook share, built from a ``SemanticEngine``.
@@ -536,10 +542,12 @@ def build_candidate_service(
     from .store import default_candidate_store
 
     core = semantic.core
-    env_config = core._context.env_config()
+    if env_config is None:
+        env_config = semantic._env_config()
     return CandidateService(
         store if store is not None else default_candidate_store(core),
         engine=semantic,
+        binding=binding,
         index_store=index_store if index_store is not None else default_knowledge_store(core),
         decider_identity=env_config.get("candidates_decider_identity", "hmac"),
         clock=clock,

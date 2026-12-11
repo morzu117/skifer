@@ -9,7 +9,14 @@ Public exports:
     hub_response_to_text — convert any HubResponse to a plain text string
 """
 
+from importlib.util import find_spec
+
+from skifer import _raise_if_distribution_missing
+
 from ._response_serializer import hub_response_to_text
+
+if find_spec("skifer.services") is None:
+    _raise_if_distribution_missing(__name__, ModuleNotFoundError(name="skifer.services"))
 
 __all__ = ["SkiferResponsesAgent", "hub_response_to_text", "log_agent"]
 

@@ -36,10 +36,9 @@ def _by_kind(result, kind: str) -> list[SplitUnit]:
 
 class TestCorpusSplitting:
     """05's reused CTE becomes two filtered partials, 07/08's shared scalar
-    subquery becomes one proposed intermediate table, and every unit the
-    splitter produces independently maps and round-trip verifies (except the
-    one residue — GROUP BY + JOIN — this corpus always expected to remain
-    blocked for 'monthly')."""
+    subquery becomes one proposed intermediate table. Units with catalogue
+    translations verify independently; untranslatable projections and the
+    monthly GROUP BY + JOIN remain explicitly blocked."""
 
     def test_cte_read_by_two_branches_of_one_script_becomes_two_partials(self):
         result = split_corpus(_corpus_statements())
@@ -72,23 +71,20 @@ class TestCorpusSplitting:
         result = split_corpus(_corpus_statements())
         unit = next(u for u in _by_kind(result, "intermediate_table") if u.name == "silver.orders_enriched_agg_sum_amount")
 
-        normalized = parse_schema(yaml.safe_dump(unit.schema_dict, sort_keys=False), params={"allow_raw_sql": True})
-        sql = compile_select(parse_to_ir(normalized))
+        normalized = parse_schema(yaml.safe_dump(unit.schema_dict, sort_keys=False))
+        sql = compile_select(parse_to_ir(normalized), allow_raw_sql=False)
 
         assert "SUM(" in sql.upper()
         assert "orders_enriched" in sql
 
-    def test_statement_07_resolves_to_verified_after_splitting(self):
-        """07 is needs_curation standalone (a shared scalar subquery) — once
-        the subquery is swapped for the intermediate table, its 'main' unit
-        maps and verifies cleanly."""
+    def test_statement_07_margin_verifies_after_splitting(self):
         result = split_corpus(_corpus_statements())
 
         main_units = _by_kind(result, "main")
         unit = next(u for u in main_units if "07_gold_margin_v2.sql" in u.statement.source_path)
         mapped = map_statement(unit.statement)
 
-        assert not mapped.needs_curation
+        assert mapped.schema_dict["select_final"][2] == [None, "net_margin", ["calc:amount * (1 - margin_rate)"]]
         assert verify(mapped, unit.statement).status == VERIFIED
 
     def test_statement_05_both_branches_resolve_to_verified_after_splitting(self):

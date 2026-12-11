@@ -1,0 +1,45 @@
+{
+  "columns": [
+    "order_id",
+    "customer_id",
+    "amount"
+  ],
+  "rows": [
+    {
+      "order_id": 1001,
+      "customer_id": "C01",
+      "amount": 120.5
+    },
+    {
+      "order_id": 1004,
+      "customer_id": "C01",
+      "amount": 310.0
+    },
+    {
+      "order_id": 1006,
+      "customer_id": "C05",
+      "amount": 100.0
+    },
+    {
+      "order_id": 1008,
+      "customer_id": "C07",
+      "amount": 145.25
+    },
+    {
+      "order_id": 1010,
+      "customer_id": "C09",
+      "amount": 500.0
+    },
+    {
+      "order_id": 1010,
+      "customer_id": "C09",
+      "amount": 500.0
+    },
+    {
+      "order_id": 1011,
+      "customer_id": "C10",
+      "amount": 1000.0
+    }
+  ],
+  "observables": []
+}

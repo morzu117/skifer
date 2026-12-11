@@ -113,6 +113,20 @@ def main() -> None:
     )
     subparsers = parser.add_subparsers(dest="command")
 
+    from skifer.core.capability_matrix import MATRIX
+
+    capabilities_parser = subparsers.add_parser(
+        "capabilities",
+        help="Preflight one portable pipeline action offline.",
+        description="Static preflight. Exit codes: 0 OK, 2 blocked, 1 technical error.",
+    )
+    capabilities_parser.add_argument("pipeline")
+    capabilities_parser.add_argument("--target", choices=sorted(MATRIX), required=True)
+    capabilities_parser.add_argument("--action", choices=("compile", "execute", "publish"), default="compile")
+    capabilities_parser.add_argument("--mode")
+    capabilities_parser.add_argument("--accept", action="extend", nargs="+", default=[], metavar="KEY")
+    capabilities_parser.add_argument("--json", action="store_true")
+
     validate_parser = subparsers.add_parser(
         "validate",
         help="Validate one or more pipeline YAML schema files (no Spark required).",
@@ -122,6 +136,29 @@ def main() -> None:
         nargs="+",
         metavar="PATH",
         help="Schema file path(s) or glob patterns (e.g. schemas/**/*.yaml).",
+    )
+
+    subparsers.add_parser("guide", help="Print the installed authoring guide.")
+
+    init_parser = subparsers.add_parser("init", help="Create a local Skifer starter project.")
+    init_parser.add_argument("directory", nargs="?", default=".", metavar="DIR")
+    init_parser.add_argument("--update", action="store_true", help="Refresh managed resources.")
+
+    lint_parser = subparsers.add_parser(
+        "lint",
+        help="Inventory author SQL and portability issues across a project (no Spark).",
+    )
+    lint_parser.add_argument(
+        "root",
+        nargs="?",
+        default=None,
+        metavar="ROOT",
+        help="Project root (default: first parent containing config.yaml).",
+    )
+    lint_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print a stable JSON report.",
     )
 
     audit_parser = subparsers.add_parser(
@@ -455,7 +492,7 @@ def main() -> None:
     )
     knowledge_sync_parser.add_argument(
         "--schema", action="append", default=None, metavar="CAT.SCHEMA",
-        help="Unity Catalog schema to sync (repeatable); opens a Spark session.",
+        help="Unity Catalog schema to sync (repeatable); requires Unity Catalog.",
     )
     knowledge_sync_parser.add_argument("--dry-run", action="store_true",
                                        help="Report what would change; write nothing.")
@@ -469,7 +506,7 @@ def main() -> None:
     knowledge_sync_parser.add_argument("--rules", action="append", default=None, metavar="MODULE",
                                        help="Rule module to import so its rules are indexed (repeatable).")
     knowledge_sync_parser.add_argument("--config", default=None, metavar="PATH",
-                                       help="Path to config.yaml, used with --schema.")
+                                       help="Operator project configuration file or project directory.")
     knowledge_sync_parser.add_argument(
         "--embed", default=None, metavar="MODEL",
         help="Also embed new or changed nodes (multilingual-e5-small | bge-m3); "
@@ -736,6 +773,24 @@ def main() -> None:
 
     if args.command == "validate":
         _run_validate(args)
+    elif args.command == "capabilities":
+        sys.exit(run_capabilities(args))
+    elif args.command == "guide":
+        sys.exit(run_guide())
+    elif args.command == "init":
+        from skifer.project_init import InitConflict, init_project
+
+        try:
+            init_project(Path(args.directory), update=args.update)
+        except InitConflict as exc:
+            print(f"skifer init: conflict: {exc}", file=sys.stderr)
+            sys.exit(3)
+        except OSError as exc:
+            print(f"skifer init: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Skifer project ready in {args.directory}")
+    elif args.command == "lint":
+        _run_lint(args)
     elif args.command == "audit":
         _run_audit(args)
     elif args.command == "analyze":
@@ -769,8 +824,116 @@ def main() -> None:
         sys.exit(1)
 
 
+def run_capabilities(args: argparse.Namespace) -> int:
+    from skifer.core.authoring_policy import AuthoringPolicyError
+    from skifer.core.connector import ConnectorCapabilities, WRITE_MODES
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.pipeline import PreflightReport, preflight
+    from skifer.core.schema_loader import load_schema
+
+    class StaticConnector:
+        capabilities = ConnectorCapabilities(args.target, frozenset(WRITE_MODES))
+        resolve_fqn = staticmethod(str)
+
+    try:
+        # Keep legacy constructs in the IR so the strict preflight can report them.
+        parsed = parse_to_ir(load_schema(args.pipeline, allow_raw_sql=True, _warn_legacy=False))
+        result = preflight(parsed, StaticConnector(), action=args.action, mode=args.mode,
+                           accepted_conditions=args.accept)
+    except AuthoringPolicyError as exc:
+        # A pipeline-local policy override is rejected even during normalization.
+        result = PreflightReport(False, {}, (str(exc),), (), None)
+    except Exception as exc:
+        # Parser diagnostics can quote arbitrary author SQL from the input.
+        print(f"Preflight failed for {args.pipeline!r} ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result.to_dict(), sort_keys=True))
+    else:
+        print("Verdict statique —", "OK" if result.ok else "bloquant")
+        for reason in result.blocking:
+            print(reason)
+        print("Politique d’auteur —", "OK" if result.authoring_ok else "refus")
+        for key, status in result.capabilities.items():
+            print(f"{key}: {status.kind}", status.reason)
+        print("Nécessite une liaison ou une inspection de la destination —",
+              ", ".join(result.requires_destination) or "aucune vérification")
+    return 0 if result.ok else 2
+
+
+class _CandidateSQL:
+    """Expose the historical candidate SQL method over execution and bounded rows."""
+
+    def __init__(self, connector):
+        self.connector = connector
+
+    def __getattr__(self, name):
+        return getattr(self.connector, name)
+
+    def fetch_rows(self, frame, limit):
+        return self.connector.fetch_rows(frame, limit)
+
+    def execute_sql(self, sql):
+        frame = self.connector.execute_sql_with_metadata(sql).dataframe
+        if frame is not None and sql.startswith(("EXPLAIN ", "CREATE ", "ALTER ", "DROP ", "COMMENT ")):
+            self.fetch_rows(frame, 0)
+            return None
+        return frame
+
+
+class _CandidateProject:
+    def __init__(self, args, resources):
+        self.binding, self.settings, self.select = resources.enter_context(open_cli_binding(args))
+        self.legacy = self.binding.runtime is not None and not hasattr(self.binding, "stage_settings")
+        self.root = Path.cwd() if self.legacy else self.binding.project_root
+        self.models_dir = args.models_dir if self.legacy else str(self.root / args.models_dir)
+        self.resources = resources
+
+    def candidates(self):
+        from skifer.candidates.store import (
+            DEFAULT_CANDIDATES_DB, DEFAULT_CANDIDATES_SCHEMA, DeltaCandidateStore,
+            SqliteCandidateStore, candidate_settings,
+        )
+
+        questions, retention = candidate_settings(self.settings)
+        options = dict(store_questions=questions, retention_days=retention)
+        return self.select(
+            lambda: SqliteCandidateStore(str(self.root / DEFAULT_CANDIDATES_DB), **options),
+            lambda runtime: DeltaCandidateStore(
+                runtime.backend, schema=f"{runtime.db}.{DEFAULT_CANDIDATES_SCHEMA}", **options,
+            ), mode=self.settings.get("candidates_store", "auto"),
+        )
+
+    def knowledge(self):
+        from skifer.knowledge.store import DEFAULT_KNOWLEDGE_DB, SqliteKnowledgeStore, default_knowledge_store
+
+        return self.select(lambda: SqliteKnowledgeStore(str(self.root / DEFAULT_KNOWLEDGE_DB)),
+                           default_knowledge_store, mode=self.settings.get("knowledge_store", "auto"))
+
+    def semantic(self):
+        from skifer.semantic.semantic import SemanticEngine
+
+        binding = self.binding
+        if self.legacy:
+            from skifer.observability.certification_store import default_certification_store
+
+            certification = default_certification_store(binding.runtime)
+            if hasattr(certification, "close"):
+                self.resources.callback(certification.close)
+            return SemanticEngine(binding.runtime, models_dir=self.models_dir, certification_store=certification)
+        stage = binding.resolved_stage or "DEV"
+        return SemanticEngine.from_backend(
+            _CandidateSQL(binding.connector), models_dir=self.models_dir, environment=stage,
+            catalog=self.settings.get("catalog") or getattr(binding.connector, "catalog", None),
+            config={"environments": {stage.lower(): self.settings}},
+            certification_store=binding.certification_store,
+        )
+
+
 def run_candidates_command(
-    args: argparse.Namespace, *, store=None, semantic=None, knowledge_store=None, clock=None
+    args: argparse.Namespace, *, store=None, semantic=None, knowledge_store=None, clock=None,
+    binding=None, env_config=None,
 ) -> int:
     """``skifer candidates validate``: ``0`` ok, ``1`` technical error, ``2`` needs review.
 
@@ -780,7 +943,7 @@ def run_candidates_command(
     """
     from datetime import datetime, timezone
 
-    from skifer.candidates.promotion import apply_report
+    from skifer.candidates.promotion import apply_report, require_level1
     from skifer.candidates.store import default_candidate_store
     from skifer.candidates.validator import CandidateValidator, ValidationThresholds
     from skifer.core.config import candidate_validation_thresholds
@@ -801,15 +964,18 @@ def run_candidates_command(
     clock = clock or (lambda: datetime.now(timezone.utc))
     try:
         if semantic is None:
-            from skifer import SkiferEngine
-            from skifer.observability.certification_store import default_certification_store
-            from skifer.semantic.semantic import SemanticEngine
-
-            engine = SkiferEngine(config_path=args.config)
-            semantic = SemanticEngine(engine, models_dir=args.models_dir,
-                                      certification_store=default_certification_store(engine))
+            with contextlib.ExitStack() as resources:
+                with contextlib.redirect_stdout(sys.stderr):
+                    project = _CandidateProject(args, resources)
+                    semantic = project.semantic()
+                return run_candidates_command(
+                    args, store=store if store is not None else project.candidates(),
+                    semantic=semantic, clock=clock, binding=project.binding, env_config=project.settings,
+                    knowledge_store=knowledge_store if knowledge_store is not None else project.knowledge(),
+                )
         core = semantic.core
-        env_config = core._context.env_config()
+        if env_config is None:
+            env_config = semantic._env_config()
         thresholds = ValidationThresholds(**candidate_validation_thresholds(env_config))
         store = store if store is not None else default_candidate_store(core)
         knowledge_store = (knowledge_store if knowledge_store is not None
@@ -832,10 +998,11 @@ def run_candidates_command(
     rows, failed, reviewed = [], False, False
     for candidate_id in ids:
         try:
-            report = validator.validate(candidate_id, execute=not args.dry_run)
+            report = validator.validate(candidate_id, execute=not args.dry_run,
+                                        before_stability=lambda: require_level1(binding, catalog, backend))
             result = apply_report(report, store=store, backend=backend, catalog=catalog,
                                   schema=schema, clock=clock, knowledge_store=knowledge_store,
-                                  dry_run=args.dry_run)
+                                  dry_run=args.dry_run, binding=binding)
         except Exception as exc:
             failed = True
             rows.append({"candidate_id": candidate_id, "error_type": type(exc).__name__})
@@ -889,15 +1056,14 @@ def run_candidates_arbitration(args: argparse.Namespace, *, service=None, decide
     command = args.candidates_command
     try:
         if service is None:
-            from skifer import SkiferEngine
-            from skifer.observability.certification_store import default_certification_store
-            from skifer.semantic.semantic import SemanticEngine
-
-            with contextlib.redirect_stdout(sys.stderr):  # keep --json parseable
-                engine = SkiferEngine(config_path=args.config)
-                service = build_candidate_service(SemanticEngine(
-                    engine, models_dir=args.models_dir,
-                    certification_store=default_certification_store(engine)))
+            with contextlib.ExitStack() as resources:
+                with contextlib.redirect_stdout(sys.stderr):
+                    project = _CandidateProject(args, resources)
+                    service = build_candidate_service(
+                        project.semantic(), store=project.candidates(), index_store=project.knowledge(),
+                        binding=project.binding, env_config=project.settings,
+                    )
+                return run_candidates_arbitration(args, service=service, decider=decider)
         if command in CANDIDATES_DECISIONS and decider is None:
             from skifer.services.identity import LocalIdentity
 
@@ -1014,20 +1180,15 @@ def run_candidates_reference(
             print(f"[candidates] cannot read --expected-file: {type(exc).__name__}",
                   file=sys.stderr)
             return CANDIDATES_EXIT_USAGE
-    opened = []
+    resources = contextlib.ExitStack()
     try:
         if store is None or (semantic is None and command == "bootstrap"):
-            from skifer.candidates.store import default_candidate_store
-            from skifer import SkiferEngine
-            from skifer.semantic.semantic import SemanticEngine
-
-            with contextlib.redirect_stdout(sys.stderr):  # keep --json parseable
-                core = SkiferEngine(config_path=args.config)
+            with contextlib.redirect_stdout(sys.stderr):
+                project = _CandidateProject(args, resources)
                 if store is None:
-                    store = default_candidate_store(core)
-                    opened.append(store)
+                    store = project.candidates()
                 if semantic is None and command == "bootstrap":
-                    semantic = SemanticEngine(core, models_dir=args.models_dir)
+                    semantic = project.semantic()
         if command == "bootstrap":
             questions = bootstrap_from_models(semantic, clock=clock)
             output = {"reference_set_version": REFERENCE_SET_VERSION,
@@ -1046,9 +1207,7 @@ def run_candidates_reference(
               file=sys.stderr)
         return CANDIDATES_EXIT_ERROR
     finally:
-        for resource in opened:
-            with contextlib.suppress(Exception):
-                resource.close()
+        resources.close()
     if command == "list" and not args.json:
         for item in output:
             print(f"{item['family']}\t{item['question_id']}\t{item['question']}")
@@ -1094,34 +1253,38 @@ def run_candidates_evaluate(
         except ImportError as exc:
             print(f"[candidates] {exc}", file=sys.stderr)
             return CANDIDATES_EXIT_ERROR
-    opened = []
+    resources = contextlib.ExitStack()
     try:
         if hub is None or index is None or store is None:
+            try:
+                _import_optional_skifer_module("skifer.serving._agent_core", "skifer candidates evaluate")
+            except ModuleNotFoundError as exc:
+                if exc.name not in {"skifer.serving", "skifer.serving._agent_core"}:
+                    raise
+                print(f"[candidates] {exc}", file=sys.stderr)
+                return CANDIDATES_EXIT_ERROR
             from skifer.agentic.hub import AgenticHub
-            from skifer.candidates.store import default_candidate_store
-            from skifer import SkiferEngine
             from skifer.knowledge.index import KnowledgeIndex
-            from skifer.knowledge.store import default_knowledge_store
-            from skifer.observability.certification_store import default_certification_store
             from skifer.semantic.llm_provider import get_llm_provider
-            from skifer.semantic.semantic import SemanticEngine
             from skifer.serving._agent_core import _build_candidate_agent
 
             with contextlib.redirect_stdout(sys.stderr):  # keep --json parseable
-                core = SkiferEngine(config_path=args.config)
-                semantic = SemanticEngine(core, models_dir=args.models_dir,
-                                          certification_store=default_certification_store(core))
+                project = _CandidateProject(args, resources)
+                semantic = project.semantic()
                 if store is None:
-                    store = default_candidate_store(core)
-                    opened.append(store)
+                    store = project.candidates()
                 if index is None:
-                    knowledge = default_knowledge_store(core)
-                    opened.append(knowledge)
-                    index = KnowledgeIndex.from_config(knowledge, core._context.env_config())
+                    index = KnowledgeIndex.from_config(project.knowledge(), project.settings)
                     search_mode = index.default_mode
                 if hub is None:
-                    llm = get_llm_provider()
-                    candidate_agent = _build_candidate_agent(core, semantic, llm)
+                    try:
+                        llm = get_llm_provider()
+                    except (ValueError, ImportError) as exc:
+                        print(f"[candidates] evaluate requires an LLM provider ({type(exc).__name__}).",
+                              file=sys.stderr)
+                        return CANDIDATES_EXIT_ERROR
+                    candidate_agent = _build_candidate_agent(semantic.core, semantic, llm,
+                                                             index=index, store=store)
                     hub = AgenticHub(semantic_engine=semantic, llm_provider=llm,
                                      candidate_agent=candidate_agent)
         with contextlib.redirect_stdout(sys.stderr):  # the hub prints its SQL; keep --json parseable
@@ -1139,9 +1302,7 @@ def run_candidates_evaluate(
         print(f"[candidates] evaluate failed: {type(exc).__name__}", file=sys.stderr)
         return CANDIDATES_EXIT_ERROR
     finally:
-        for resource in opened:
-            with contextlib.suppress(Exception):
-                resource.close()
+        resources.close()
     if empty:
         print(EVALUATION_EMPTY_LINE, file=sys.stderr if args.json else sys.stdout)
     if args.json:
@@ -1174,36 +1335,29 @@ def run_candidates_drift(
     except ValueError as exc:
         print(f"[candidates] {exc}", file=sys.stderr)
         return CANDIDATES_EXIT_USAGE
-    opened = []
+    resources = contextlib.ExitStack()
     try:
         if candidate_store is None or index is None or catalog_models is None or env_config is None:
-            from skifer.candidates.store import default_candidate_store
-            from skifer import SkiferEngine
             from skifer.knowledge.index import KnowledgeIndex
-            from skifer.knowledge.store import default_knowledge_store
-            from skifer.semantic.semantic import SemanticEngine
 
-            with contextlib.redirect_stdout(sys.stderr):  # keep --json parseable
-                core = SkiferEngine(config_path=args.config)
-                env_config = env_config if env_config is not None else core._context.env_config()
-                environment = environment or core.env
+            with contextlib.redirect_stdout(sys.stderr):
+                project = _CandidateProject(args, resources)
+                env_config = env_config if env_config is not None else project.settings
+                environment = environment or project.binding.resolved_stage
                 if candidate_store is None:
-                    candidate_store = default_candidate_store(core)
-                    opened.append(candidate_store)
+                    candidate_store = project.candidates()
                 if index is None:
-                    knowledge = default_knowledge_store(core)
-                    opened.append(knowledge)
-                    index = KnowledgeIndex.from_store(knowledge)
+                    index = KnowledgeIndex.from_store(project.knowledge())
                 if catalog_models is None:
-                    catalog_models = _catalog_metric_ids(
-                        SemanticEngine(core, models_dir=args.models_dir).models_dir)
+                    models_dir = project.semantic().models_dir if project.legacy else project.models_dir
+                    catalog_models = _catalog_metric_ids(models_dir)
         environment = args.environment or environment
         if usage_store is None:
             from skifer.adaptive.store import SqliteUsageEventStore
 
             usage_store = (SqliteUsageEventStore(args.usage_store)
                            if Path(args.usage_store).is_file() else _NoUsageEvents())
-            opened.append(usage_store)
+            resources.callback(usage_store.close)
         min_sample, _thresholds = candidate_drift_settings(env_config)  # validated, not applied
         evaluations = None
         if getattr(args, "evaluations_dir", None):
@@ -1219,9 +1373,7 @@ def run_candidates_drift(
         print(f"[candidates] drift failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return CANDIDATES_EXIT_ERROR
     finally:
-        for resource in opened:
-            with contextlib.suppress(Exception):
-                resource.close()
+        resources.close()
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=False, sort_keys=True))
     else:
@@ -1312,6 +1464,49 @@ def _knowledge_benchmark(args, *, store=None, questions=None, load_embedder=None
     return KNOWLEDGE_EXIT_OK
 
 
+@contextlib.contextmanager
+def open_cli_binding(args, *, legacy_runtime=True):
+    """Yield the binding, resolved stage settings and a scoped local/Delta store selector."""
+    from skifer.core.schema_loader import _find_file_upwards
+    from skifer.project_session import ProjectSession
+    from skifer.services.binding import _legacy_binding, _open_binding_file
+
+    config = Path(args.config or _find_file_upwards("config.yaml") or "config.yaml").resolve()
+    if config.is_dir():
+        config = config / "config.yaml"
+    with contextlib.ExitStack() as resources:
+        binding = None
+        settings = {}
+        if args.config or config.exists() or legacy_runtime or os.environ.get("SKIFER_PROVIDER"):
+            binding = _open_binding_file(
+                config, None, None, legacy=_legacy_binding if legacy_runtime else lambda _: None,
+            )
+        if binding is not None:
+            resources.callback(binding.close)
+            stage = ProjectSession(binding).env
+            binding.resolved_stage = stage
+            if hasattr(binding, "stage_settings"):
+                settings = binding.stage_settings.get(stage.upper() if stage else None, {})
+            else:
+                settings = binding.runtime.context.env_config()
+
+        def select_store(local, delta, *, mode="auto"):
+            if mode not in ("auto", "sqlite", "delta"):
+                raise ValueError("Store must be auto, sqlite or delta.")
+            runtime = binding.runtime if binding is not None else None
+            if mode != "sqlite" and runtime is not None and not runtime.is_local and runtime.db:
+                store = delta(runtime)
+            elif mode == "delta":
+                raise ValueError("Delta store requires a Spark runtime with a catalog.")
+            else:
+                store = local()
+            if hasattr(store, "close"):
+                resources.callback(store.close)
+            return store
+
+        yield binding, settings, select_store
+
+
 def _knowledge_sync(args, domains, *, store=None, engine=None) -> int:
     from skifer.knowledge.store import SqliteKnowledgeStore, default_knowledge_store
     from skifer.knowledge.sync import KnowledgeSynchronizer
@@ -1323,26 +1518,55 @@ def _knowledge_sync(args, domains, *, store=None, engine=None) -> int:
         return KNOWLEDGE_EXIT_USAGE
 
     try:
-        if engine is None and domains:
-            from skifer import SkiferEngine
+        with contextlib.ExitStack() as resources:
+            root = Path.cwd()
+            if args.config:
+                config = Path(args.config).resolve()
+                root = config if config.is_dir() else config.parent
+            settings = None
+            if engine is None:
+                binding, settings, select_store = resources.enter_context(
+                    open_cli_binding(args, legacy_runtime=bool(domains))
+                )
+                if binding is not None:
+                    engine = binding.runtime
+                    if hasattr(binding, "stage_settings"):
+                        root = binding.project_root
+                if domains is None:
+                    domains = settings.get("knowledge_domains")
+                if domains and binding is not None and "lineage" not in binding.unity_catalog_services:
+                    raise ValueError("Knowledge domains require a Unity Catalog service for lineage.")
+            if domains and (engine is None or engine.is_local or not engine.db):
+                raise ValueError("Knowledge domains require a Unity Catalog service.")
 
-            engine = SkiferEngine(config_path=args.config)
-        if store is None:
-            store = default_knowledge_store(engine) if engine is not None else SqliteKnowledgeStore(args.db)
-        metadata = SqliteMetadataStore(args.metadata_db) if os.path.exists(args.metadata_db) else None
-        embedder = None
-        if getattr(args, "embed", None):
-            from skifer.knowledge import embeddings
+            if store is None:
+                if settings is None:  # Python caller supplied its own engine
+                    store = default_knowledge_store(engine)
+                    if hasattr(store, "close"):
+                        resources.callback(store.close)
+                else:
+                    db = args.db if args.db == ":memory:" else str(root / args.db)
+                    store = select_store(
+                        lambda: SqliteKnowledgeStore(db), default_knowledge_store,
+                        mode=settings.get("knowledge_store", "auto"),
+                    )
+            metadata_db = root / args.metadata_db
+            metadata = SqliteMetadataStore(metadata_db) if metadata_db.exists() else None
+            if metadata is not None:
+                resources.callback(metadata.close)
+            embedder = None
+            if getattr(args, "embed", None):
+                from skifer.knowledge import embeddings
 
-            embedder = embeddings.load_embedder(args.embed, cache_dir=args.model_cache)
-        report = KnowledgeSynchronizer(
-            store, engine=engine, metadata_store=metadata, domains=domains,
-            models_dir=os.path.abspath(args.models_dir),
-        ).sync(dry_run=args.dry_run)
-        embedded = None
-        if embedder is not None:
-            embedded = (len(store.nodes_to_embed(embedder.model_name)) if args.dry_run
-                        else embeddings.embed_nodes(store, embedder))
+                embedder = embeddings.load_embedder(args.embed, cache_dir=args.model_cache)
+            report = KnowledgeSynchronizer(
+                store, engine=engine, metadata_store=metadata, domains=domains,
+                models_dir=str(root / args.models_dir), env_config=settings,
+            ).sync(dry_run=args.dry_run)
+            embedded = None
+            if embedder is not None:
+                embedded = (len(store.nodes_to_embed(embedder.model_name)) if args.dry_run
+                            else embeddings.embed_nodes(store, embedder))
     except Exception as exc:
         print(f"[knowledge] sync failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return KNOWLEDGE_EXIT_ERROR
@@ -1474,15 +1698,17 @@ def run_analyze_parity_command(args: argparse.Namespace, *, engine=None) -> int:
     from skifer.core.schema_loader import load_schema
 
     try:
-        if engine is None:
-            from skifer import SkiferEngine
-
-            engine = SkiferEngine(config_path=args.config)
-        draft_schema = load_schema(args.draft, params=engine.default_params)
-        key = [c.strip() for c in args.key.split(",")] if args.key else None
-        report = ParityRunner(engine).run(
-            draft_schema, args.target_layer, against=args.against, key=key,
-        )
+        with contextlib.ExitStack() as resources:
+            if engine is None:
+                binding, _, _ = resources.enter_context(open_cli_binding(args))
+                engine = binding.runtime
+                if engine is None:
+                    raise ValueError("analyze parity requires a Spark runtime.")
+            draft_schema = load_schema(args.draft, params=engine.default_params)
+            key = [c.strip() for c in args.key.split(",")] if args.key else None
+            report = ParityRunner(engine).run(
+                draft_schema, args.target_layer, against=args.against, key=key,
+            )
     except Exception as exc:
         print(f"[analyze parity] failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return ANALYZE_EXIT_ERROR
@@ -2285,6 +2511,44 @@ def run_incidents_command(args: argparse.Namespace, *, service=None) -> int:
         return INCIDENTS_EXIT_ERROR
 
 
+def run_guide() -> int:
+    from importlib import metadata, resources
+
+    try:
+        guide = resources.files("skifer.authoring").joinpath("GUIDE.md").read_text(encoding="utf-8")
+    except (FileNotFoundError, ModuleNotFoundError):
+        print("skifer guide: missing resource skifer/authoring/GUIDE.md", file=sys.stderr)
+        return 1
+    print(f"skifer {metadata.version('skifer')}")
+    print(guide, end="")
+    return 0
+
+
+def run_lint(args: argparse.Namespace) -> int:
+    """Run ``skifer lint`` and return its documented 0/1/2 status."""
+    from skifer.project_lint import (
+        LintConfigurationError,
+        find_project_root,
+        format_json_report,
+        format_text_report,
+        lint_project,
+    )
+
+    try:
+        root = Path(args.root) if args.root is not None else find_project_root()
+        report = lint_project(root)
+    except LintConfigurationError as exc:
+        print(f"[lint] {exc}", file=sys.stderr)
+        return 2
+
+    print(format_json_report(report) if args.json else format_text_report(report))
+    return report.exit_code
+
+
+def _run_lint(args: argparse.Namespace) -> None:
+    sys.exit(run_lint(args))
+
+
 def _run_validate(args: argparse.Namespace) -> None:
     """Validate one or more pipeline YAML schema files without Spark."""
     import glob as glob_mod
@@ -2971,6 +3235,7 @@ def _render_response(console: object, response: object) -> None:
         LineageResponse,
         QualityResponse,
     )
+    _import_optional_skifer_module("skifer.serving._response_serializer", "skifer hub")
     from .serving._response_serializer import hub_response_to_text
 
     if isinstance(response, AgentResponse):

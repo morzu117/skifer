@@ -1,5 +1,7 @@
 # Business Rules — Contract and Migration Guide
 
+Pour garder un pipeline exécutable sur Spark et DuckDB, commencez par les opérations YAML du catalogue. Passez à une règle Python lorsque le calcul exige l’API Column ou DataFrame et que la cible est Spark. Sur une liaison SQL, le précontrôle refuse les `business_rules` avant la lecture des données.
+
 ## Vue d'ensemble
 
 Les Business Rules Skifer sont des fonctions Python décorées avec

@@ -1,44 +1,152 @@
 # Getting Started
 
-This path starts with one local YAML pipeline and ends at governed agent actions. Every example is
-executed by `tests/test_examples.py`, uses local files only, and needs no API key, network access,
-Databricks account, or cluster.
+## Quick start with the authoring kit
 
-## 1. Install
-
-From a checkout, install the package with its local Spark runtime:
-
-```bash
-pip install -e ".[spark]"
-```
-
-The full extras matrix—including Databricks, LLM providers, serving, tracing, and MCP—is in the
-installation section of the project `README.md`.
-
-## 2. Configure local mode
-
-Skifer discovers `config.yaml` by walking upward from the current directory. The minimum
-local configuration has `default_env` set to `LOCAL`, a `priority_check` containing `LOCAL`, and one
-`LOCAL` environment with `catalog: null` and `is_production: false`.
-
-`catalog: null` is the switch that selects local PySpark, Delta Lake, and the embedded Derby
-metastore. Interactive runs also receive a personal schema suffix, so the first two examples cannot
-overwrite a shared table. The repository's existing `config.yaml` already contains this local
-configuration.
-
-## 3. Run the first pipeline
+DuckDB runs locally without Spark, Java or credentials. Start at the root of a
+Skifer clone with a fresh Python virtual environment active.
+The development install supplies DuckDB and the core code. The `dialects` extra
+supplies SQLGlot. Install the pinned connector with `--no-deps` because its
+declared dependency on the separate `skifer-core` wheel is still unpublished.
 
 ```bash
-python examples/01_first_pipeline/run.py
+python -m pip install -e ".[dev,dialects]"
+python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 ```
 
-The script reads seven CSV rows, removes a cancelled order and a missing amount, and deduplicates the
-business key. It shapes the remaining four rows and writes a Delta table in your local sandbox
-schema. `run_from_yaml` returns nothing: the table is the pipeline product, and the script reads it
-back explicitly to print it.
+Once the split Skifer wheels and the DuckDB connector are published on PyPI,
+`pip install skifer skifer-duckdb` will be the short form.
 
-See `examples/01_first_pipeline/` for the input rows, YAML, expected table, and an
-explanation of each removed row.
+With the same environment active, switch to an empty working directory. Generate a
+project there. The notebook runs from a clean copy of this project, including one
+without `.skifer/`. On open, DuckDB creates `main.orders_input` from
+`starter_data/orders.csv` through its Python relation API if the table is missing.
+
+```bash
+skifer init demo
+cd demo
+```
+
+For local Spark, install the Spark runtime and set `SKIFER_PROVIDER=spark` before
+starting a notebook kernel with an active local Delta-enabled Spark session.
+Opening the project publishes the same CSV through `schemas/bronze/orders.yaml`
+if the Spark source table is missing. The silver YAML takes its source table
+from the selected environment in `config.yaml`.
+
+Edit `schemas/silver/orders.yaml` to select the cancelled order:
+
+```diff
+@@ -4,3 +4,3 @@
+     filter:
+-      status: {equals: ACTIVE}
++      status: {equals: CANCELLED}
+ select_final:
+```
+
+Select the DuckDB provider in the same shell:
+
+```bash
+export SKIFER_PROVIDER=duckdb
+```
+
+Run the following cell in the generated `orders.ipynb`, or save it as `run_orders.py`
+to use the same Python environment from the shell.
+
+```python
+from skifer import open_project
+
+with open_project() as project:
+    run = project.run_from_yaml("schemas/silver/orders.yaml", target_layer="silver")
+    print(run.run_id, run.target_fqn)
+    print(project.preview("silver", "orders", limit=20))
+```
+
+To execute the script from the project directory:
+
+```bash
+python run_orders.py
+```
+
+The first line prints the run UUID and `silver.orders`. The next line is the preview:
+
+```text
+[{'order_id': 2, 'amount': 20}]
+```
+
+Run `skifer guide` for the installed authoring reference. Run `skifer lint` to
+check the project offline. Plain `skifer init` keeps existing managed files.
+Use `skifer init --update` to refresh them. The manifest in `.skifer/init.json`
+tracks local edits. Exit code 3 reports a conflict before writing, and 1 reports
+an I/O failure. After an interrupted initialization, rerun `skifer init --update`.
+
+## Continue with Spark and existing projects
+
+- `examples/28_authoring_kit/` runs the generated starter on DuckDB and local Spark using the same two orders.
+- For CSV ingestion, deduplication and rounding on Spark, run `python examples/01_first_pipeline/run.py` from a checkout with Java and the Spark runtime installed.
+- Use [Spark business rules](rules.md) for calculations that require the DataFrame API. The [historical sandbox bootstrap](sandbox_project_bootstrap.md) documents the engine-based setup.
+- To migrate a SQL check, a loader filter or a materialized-view schedule, follow the [strict authoring migration table](strict_authoring.md#migrate-each-author-sql-gate).
+
+### Local Spark and Java
+
+Example 01 starts a local Spark JVM. If it fails with
+`JAVA_GATEWAY_EXITED: Java gateway process exited before sending its port number`,
+run `java -version` in the same shell. Install a JDK 17 if needed. On macOS with
+Homebrew, run `brew install openjdk@17` and set
+`export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"`
+before rerunning the example.
+
+## How the notebook finds the project
+
+Subject to the repository and home-directory boundaries below,
+`open_project()` searches from the current directory up to the filesystem root and opens
+the nearest directory containing a `config.yaml` file. If none exists, it uses the current
+directory and reports the usual missing configuration error. An explicit `root=` opens
+that directory directly. The binding resolves the physical table, including
+any sandbox suffix. The result is a list of dictionaries. The default limit is 20 and the
+accepted range is 1 through 1,000.
+
+Discovery checks the first directory containing a `.git` file or directory, then stops.
+It excludes the user's home directory and its ancestors. A `config.yaml` qualifies
+only if it is a YAML mapping with a top-level `environments` or `providers` key.
+
+With a [configured provider factory](services_and_api.md), set `SKIFER_PROVIDER` in the
+process environment or in an untracked `.env` at the project root. A Python caller can
+override either with `provider=`. A project without a provider selection or a
+`providers:` block uses its historical Spark configuration. To inspect the stage, read
+`project.env`. For SQL bindings, stage detection uses the provider's declared environment
+names in project priority order and the connector's catalog or catalog-access check.
+The first preview or access to `project.env` detects the stage. A binding without stage
+declarations can preview its destination directly.
+
+The starter’s `starter_spark:open_binding` delegates to the historical
+`skifer.services.binding._legacy_binding`. It takes no arguments and opens the
+configuration next to its own file in the operator-controlled project.
+
+For a configured `module:callable`, a Python module file or package in the trusted
+project root takes precedence over an installed namesake, even one already imported.
+Skifer caches local factories in a Python package private to that project. Use relative
+imports for project siblings. This leaves `sys.path` unchanged. Targets without a
+project module use normal Python import resolution.
+For example, `from . import helper` loads a sibling of the local factory. An absolute
+`import helper` follows the usual Python import resolution.
+
+The run resolves its YAML relative to the project root and takes the target table name
+from the filename unless you supply `target_table_name=`. On SQL bindings, the publication
+mode defaults to `overwrite`. Pass `mode="append"` to append. A template parameter named
+`write_mode` supplies only the value of `{{ write_mode }}`.
+Preflight refuses modes the connector does not advertise. Pass conditional capability
+names through `accepted_conditions=` to acknowledge their documented limits. The Spark
+runtime uses its pipeline-defined write path and refuses an explicit `mode="append"`.
+
+For Spark execution, declare importable Python module names at the root of `config.yaml`,
+for example `rule_modules: [rules.orders]`. The engine validates the pipeline YAML before
+importing those modules. Each module must resolve to a file in the project. Installed
+packages and standard library modules are refused. Projects that already register rules by importing them manually
+can omit the list. Only the inspection service (`RuleService.scan`, listings and dependency
+graphs) walks the project's `rules/` directory. SQL execution refuses Python rules and
+certified publication during preflight.
+
+The Git tracking check applies to the project's `.env` file. Operators are responsible
+for process-level `SKIFER_PROVIDER` values, including values supplied as job parameters.
 
 ## 4. Add a contract and certification
 
@@ -46,7 +154,7 @@ explanation of each removed row.
 python examples/02_quality_and_contract/run.py
 ```
 
-Example 02 adds `data_product` and `contract` blocks to the pipeline you just ran. That opt-in routes
+Example 02 adds `data_product` and `contract` blocks to the Spark orders example. That opt-in routes
 the write through staged publication: checks run before promotion, a passing snapshot becomes the
 consumer table, and a failing one is quarantined while the previous good table remains in place. The
 run prints the resulting `CERTIFIED` record from a local SQLite certification store.

@@ -29,7 +29,13 @@ import hashlib
 import time
 from dataclasses import dataclass, field
 
-from skifer.analyzer.frontends import RawStatement
+from skifer import _raise_if_distribution_missing
+
+try:
+    from skifer.analyzer.frontends import RawStatement
+except ModuleNotFoundError as exc:
+    _raise_if_distribution_missing(__name__, exc)
+    raise
 
 _VERSION_PREFIX = "sha256:v1:"
 

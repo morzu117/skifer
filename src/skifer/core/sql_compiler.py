@@ -19,7 +19,10 @@ import hashlib
 import json
 import logging
 import re
+from contextvars import ContextVar
+from functools import wraps
 from typing import Any, Callable
+from uuid import uuid4
 
 from skifer.core.capability_matrix import Refused, Status, capability
 from skifer.core.dialect import TARGETS, DialectError, render
@@ -27,6 +30,18 @@ from skifer.core.ir import ParsedColumnSpec, ParsedOp, ParsedSchema, _parse_op
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, resolve_filter_operator
 
 logger = logging.getLogger(__name__)
+
+
+def _authoring_run_boundary(function: Callable) -> Callable:
+    """Apply the run scope lazily to keep language-module imports minimal."""
+    @wraps(function)
+    def scoped(*args: Any, **kwargs: Any) -> Any:
+        from skifer.core.authoring_policy import authoring_run_scope
+
+        with authoring_run_scope():
+            return function(*args, **kwargs)
+
+    return scoped
 
 
 class SqlCompilationError(ValueError):
@@ -105,6 +120,22 @@ def sql_literal(value: Any) -> str:
     return "'" + escape_sql_string(value) + "'"
 
 
+def _filter_text_value(value: Any) -> str | None:
+    """Python bools use 'true'/'false' because Spark, DuckDB, Snowflake, and T-SQL all
+    convert these text literals to booleans.
+    """ \
+    """Canonical text passed to an engine so it can coerce in the column's type."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _filter_sql_literal(value: Any) -> str:
+    return sql_literal(_filter_text_value(value))
+
+
 def smart_literal(val_str: str) -> str:
     """Twin of ``spark_backend._smart_lit_spark``: numeric-looking strings stay numeric."""
     try:
@@ -123,7 +154,7 @@ def _value_list(value: Any) -> list:
 
 
 def _in_list_sql(value: Any) -> str:
-    return ", ".join(sql_literal(v) for v in _value_list(value))
+    return ", ".join(_filter_sql_literal(v) for v in _value_list(value))
 
 
 def _between_sql(c: str, f: Any, negate: bool) -> str:
@@ -134,7 +165,7 @@ def _between_sql(c: str, f: Any, negate: bool) -> str:
             f"Filter on column '{f.column}': {op_name} operator expects exactly 2 values "
             f"(lo,hi); got {len(vals)}."
         )
-    lo, hi = sql_literal(vals[0]), sql_literal(vals[1])
+    lo, hi = _filter_sql_literal(vals[0]), _filter_sql_literal(vals[1])
     return f"({c} < {lo} OR {c} > {hi})" if negate else f"({c} >= {lo} AND {c} <= {hi})"
 
 
@@ -288,12 +319,12 @@ def validate_cast_type(text: Any) -> str:
 _SQL_FILTER_DISPATCH: dict = {
     "is_not_null": lambda c, f: f"{c} IS NOT NULL",
     "is_null":     lambda c, f: f"{c} IS NULL",
-    "equals":      lambda c, f: f"{c} = {sql_literal(f.value)}",
-    "not_equals":  lambda c, f: f"{c} != {sql_literal(f.value)}",
-    "greater_than": lambda c, f: f"{c} > {sql_literal(f.value)}",
-    "less_than":    lambda c, f: f"{c} < {sql_literal(f.value)}",
-    "greater_than_equal": lambda c, f: f"{c} >= {sql_literal(f.value)}",
-    "less_than_equal":    lambda c, f: f"{c} <= {sql_literal(f.value)}",
+    "equals":      lambda c, f: f"{c} = {_filter_sql_literal(f.value)}",
+    "not_equals":  lambda c, f: f"{c} != {_filter_sql_literal(f.value)}",
+    "greater_than": lambda c, f: f"{c} > {_filter_sql_literal(f.value)}",
+    "less_than":    lambda c, f: f"{c} < {_filter_sql_literal(f.value)}",
+    "greater_than_equal": lambda c, f: f"{c} >= {_filter_sql_literal(f.value)}",
+    "less_than_equal":    lambda c, f: f"{c} <= {_filter_sql_literal(f.value)}",
     "contains":    lambda c, f: f"{c} LIKE {sql_literal('%' + str(f.value) + '%')}",
     "not_contains": lambda c, f: f"NOT ({c} LIKE {sql_literal('%' + str(f.value) + '%')})",
     "starts_with": lambda c, f: f"{c} LIKE {sql_literal(str(f.value) + '%')}",
@@ -305,6 +336,22 @@ _SQL_FILTER_DISPATCH: dict = {
     "between":     lambda c, f: _between_sql(c, f, negate=False),
     "not_between": lambda c, f: _between_sql(c, f, negate=True),
 }
+
+_calc_division_marker: ContextVar[str | None] = ContextVar("calc_division_marker", default=None)
+
+
+def _calc_sql(node):
+    if node.kind == "column":
+        return quote_ident(node.value)
+    if node.kind == "number":
+        return "0" + node.value if node.value.startswith(".") else node.value
+    if node.kind == "neg":
+        return f"(-{_calc_sql(node.children[0])})"
+    left, right = node.children
+    if node.kind == "/" and (marker := _calc_division_marker.get()):
+        return f"({marker}({_calc_sql(left)}, {_calc_sql(right)}))"
+    return f"({_calc_sql(left)} {node.kind} {_calc_sql(right)})"
+
 
 # Op dispatch: (c: str, op: ParsedOp) -> str (value SQL)
 _SQL_OP_DISPATCH: dict = {
@@ -322,6 +369,8 @@ _SQL_OP_DISPATCH: dict = {
     "coalesce":  lambda c, op: f"COALESCE({c}, {smart_literal(','.join(map(str, op.args)))})",
     "nvl":       lambda c, op: f"COALESCE({c}, {smart_literal(','.join(map(str, op.args)))})",
     "col":       lambda c, op: quote_ident(op.args[0]) if op.args else c,
+    "calc":      lambda c, op: _calc_sql(op.calc),
+    "bool":      lambda c, op: "TRUE" if op.boolean else "FALSE",
     "lit":       lambda c, op: smart_literal(",".join(map(str, op.args))),
 }
 
@@ -330,8 +379,17 @@ _SQL_OP_DISPATCH: dict = {
 # Expression compilation
 # ---------------------------------------------------------------------------
 
-def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
+@_authoring_run_boundary
+def compile_filter(
+    f: Any,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Compile a ParsedFilter to a boolean SQL expression."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     canonical = resolve_filter_operator(f.operator) or f.operator
     c = quote_ident(f.column)
 
@@ -341,6 +399,8 @@ def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
                 "[Governance] sql: filter operator is disabled in the current environment "
                 "(allow_raw_sql: false)."
             )
+        if _warn_legacy:
+            warn_legacy_raw_sql(1, stacklevel=3)
         return f"({f.value})"
 
     handler = _SQL_FILTER_DISPATCH.get(canonical)
@@ -352,10 +412,19 @@ def compile_filter(f: Any, allow_raw_sql: bool = True) -> str:
     return handler(c, f)
 
 
-def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
+@_authoring_run_boundary
+def compile_op(
+    c: str | None,
+    op: ParsedOp,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Apply one ParsedOp to a SQL expression string (twin of ``SparkBackend.apply_op``)."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
     from skifer.core.ir import ParsedFilter
 
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
     name = op.name
     raw_arg = ",".join(str(a) for a in op.args)
 
@@ -371,7 +440,7 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
 
     if name in ("then", "else"):
         inner = _parse_op(raw_arg) if op.args else ParsedOp("col", ())
-        return compile_op(c, inner, allow_raw_sql)
+        return compile_op(c, inner, allow_raw_sql, _warn_legacy=_warn_legacy)
 
     if name == "expr":
         if not allow_raw_sql:
@@ -379,6 +448,8 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
                 "[Governance] expr: operation is disabled in the current environment "
                 "(allow_raw_sql: false)."
             )
+        if _warn_legacy:
+            warn_legacy_raw_sql(1, stacklevel=3)
         return f"({raw_arg})"
 
     handler = _SQL_OP_DISPATCH.get(name)
@@ -390,22 +461,43 @@ def compile_op(c: str | None, op: ParsedOp, allow_raw_sql: bool = True) -> str:
     return handler(c, op)
 
 
-def compile_column_spec(spec: ParsedColumnSpec, allow_raw_sql: bool = True) -> str:
+@_authoring_run_boundary
+def compile_column_spec(
+    spec: ParsedColumnSpec,
+    allow_raw_sql: bool | None = None,
+    *,
+    _warn_legacy: bool = True,
+) -> str:
     """Compile one select_final / add_columns / fields entry to ``<expr> AS `target```."""
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+    if allow_raw_sql and _warn_legacy:
+        from skifer.core.authoring_policy import check_authoring, warn_legacy_raw_sql
+
+        issues = check_authoring(ParsedSchema(select_final=[spec]))
+        warn_legacy_raw_sql(
+            sum(issue.code == "authoring.raw_sql" for issue in issues),
+            stacklevel=3,
+        )
     c = quote_ident(spec.source) if spec.source else None
 
     if spec.is_conditional:
         branches = [
-            f"WHEN {compile_op(c, clause.condition, allow_raw_sql)} "
-            f"THEN {compile_op(c, clause.then, allow_raw_sql)}"
+            f"WHEN {compile_op(c, clause.condition, allow_raw_sql, _warn_legacy=_warn_legacy)} "
+            f"THEN {compile_op(c, clause.then, allow_raw_sql, _warn_legacy=_warn_legacy)}"
             for clause in spec.when_chain
         ]
-        otherwise = compile_op(c, spec.otherwise, allow_raw_sql) if spec.otherwise else "NULL"
+        otherwise = (
+            compile_op(c, spec.otherwise, allow_raw_sql, _warn_legacy=_warn_legacy)
+            if spec.otherwise
+            else "NULL"
+        )
         expr = "CASE " + " ".join(branches) + f" ELSE {otherwise} END"
     else:
         expr = c
         for op in spec.ops:
-            expr = compile_op(expr, op, allow_raw_sql)
+            expr = compile_op(expr, op, allow_raw_sql, _warn_legacy=_warn_legacy)
         if expr is None:
             raise SqlCompilationError(
                 f"Column '{spec.target}' has neither a source column nor any operation."
@@ -495,16 +587,21 @@ def _reject_uncompilable(parsed: ParsedSchema) -> None:
 def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool) -> str:
     """Compile one source table (projection + all its predicates) to a CTE body."""
     if table.fields:
-        projection = ", ".join(compile_column_spec(f, allow_raw_sql) for f in table.fields)
+        projection = ", ".join(
+            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+            for f in table.fields
+        )
     else:
         projection = "*"
 
-    predicates = [compile_filter(f, allow_raw_sql) for f in table.filters]
+    predicates = [
+        compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in table.filters
+    ]
     predicates += [f"{quote_ident(col)} IS NOT NULL" for col in table.drop_nulls_in]
 
     group_predicates = []
     for group in table.filter_groups:
-        conds = [compile_filter(f, allow_raw_sql) for f in group]
+        conds = [compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in group]
         if conds:
             group_predicates.append("(" + " AND ".join(conds) + ")")
     if group_predicates:
@@ -523,11 +620,13 @@ def _compile_where_clause(parsed: ParsedSchema, allow_raw_sql: bool) -> str:
     joined row instead of a single table — these predicates are never pushed
     down into a table's CTE (see ``ParsedSchema.where`` docstring).
     """
-    predicates = [compile_filter(f, allow_raw_sql) for f in parsed.where]
+    predicates = [
+        compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in parsed.where
+    ]
 
     group_predicates = []
     for group in parsed.where_groups:
-        conds = [compile_filter(f, allow_raw_sql) for f in group]
+        conds = [compile_filter(f, allow_raw_sql, _warn_legacy=False) for f in group]
         if conds:
             group_predicates.append("(" + " AND ".join(conds) + ")")
     if group_predicates:
@@ -604,7 +703,10 @@ def _value_capabilities(operator: str, value: Any) -> set[str]:
             values = _value_list(value)
         else:
             values = [value]
-        if any(isinstance(v, str) and _DECIMAL_TEXT_RE.fullmatch(v) for v in values):
+        if any(
+            text is not None and _DECIMAL_TEXT_RE.fullmatch(text)
+            for text in (_filter_text_value(v) for v in values)
+        ):
             return {"literal:decimal_text"}
     elif operator in _LIKE_FILTERS and "\\" in str(value):
         return {"literal:like_backslash"}
@@ -622,6 +724,8 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
             keys.update(_value_capabilities(canonical, item.value))
 
     def operation(op):
+        if op.name == "calc" and op.calc.contains_division():
+            keys.add("calc:division")
         keys.add(f"op:{op.name}")
         raw_arg = ",".join(str(arg) for arg in op.args)
         if op.name == "when":
@@ -694,10 +798,11 @@ def _reject_star_over_renamed_join_keys(parsed: ParsedSchema) -> None:
         )
 
 
+@_authoring_run_boundary
 def compile_select(
     parsed: ParsedSchema,
     resolve_table: Callable[[str], str] | None = None,
-    allow_raw_sql: bool = True,
+    allow_raw_sql: bool | None = None,
     *,
     dialect: str = "databricks",
 ) -> str:
@@ -719,6 +824,31 @@ def compile_select(
         SqlCompilationError: when the schema uses a construct with no faithful
                              SQL equivalent (Python rules, loaders, file sources…).
     """
+    from skifer.core.authoring_policy import (
+        AuthoringPolicyError,
+        enforce_authoring,
+        resolve_allow_raw_sql,
+    )
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+    try:
+        enforce_authoring(parsed, allow_raw_sql=allow_raw_sql)
+    except AuthoringPolicyError as exc:
+        first = exc.issues[0].message
+        if "sql filter is not allowed" in first:
+            message = (
+                "[Governance] sql: filter operator is disabled in the current environment "
+                "(allow_raw_sql: false)."
+            )
+        elif "expr is not allowed" in first:
+            message = (
+                "[Governance] expr: operation is disabled in the current environment "
+                "(allow_raw_sql: false)."
+            )
+        else:
+            message = f"[Governance] {first}"
+        raise SqlCompilationError(message) from exc
+
     _reject_uncompilable(parsed)
     report = capability_report(parsed, dialect)
     refused = [
@@ -727,6 +857,17 @@ def compile_select(
     ]
     if refused:
         raise SqlCompilationError(f"Capabilities refused for {dialect!r}: " + "; ".join(refused))
+    marker = None
+    if "calc:division" in report and dialect in ("duckdb", "snowflake"):
+        marker = f"_skifer_calc_div_{uuid4().hex}"
+    token = _calc_division_marker.set(marker)
+    try:
+        return _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker)
+    finally:
+        _calc_division_marker.reset(token)
+
+
+def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     resolve = resolve_table or (lambda name: name)
 
     ctes = ",\n".join(
@@ -734,7 +875,10 @@ def compile_select(
         for t in parsed.tables
     )
     join_tree = _compile_join_tree(parsed)
-    add_columns = [compile_column_spec(f, allow_raw_sql) for f in parsed.add_columns]
+    add_columns = [
+        compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+        for f in parsed.add_columns
+    ]
     where_clause = _compile_where_clause(parsed, allow_raw_sql)
 
     if parsed.aggregate:
@@ -748,9 +892,15 @@ def compile_select(
             f"\nGROUP BY {', '.join(quote_ident(k) for k in agg.group_by)}"
         )
         if agg.having:
-            body += "\nHAVING " + " AND ".join(compile_filter(h, allow_raw_sql) for h in agg.having)
+            body += "\nHAVING " + " AND ".join(
+                compile_filter(h, allow_raw_sql, _warn_legacy=False)
+                for h in agg.having
+            )
     elif parsed.select_final:
-        projection = ", ".join(compile_column_spec(f, allow_raw_sql) for f in parsed.select_final)
+        projection = ", ".join(
+            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
+            for f in parsed.select_final
+        )
         body = f"SELECT {projection}\nFROM {join_tree}{where_clause}"
     else:
         # keep_all_columns (or neither) — pass every column through, plus add_columns.
@@ -759,6 +909,10 @@ def compile_select(
         body = f"SELECT {projection}\nFROM {join_tree}{where_clause}"
 
     try:
+        if marker:
+            from skifer.core.dialect import _render
+
+            return _render(f"WITH {ctes}\n{body}", dialect, division_marker=marker)
         return render(f"WITH {ctes}\n{body}", dialect)
     except DialectError as exc:
         raise SqlCompilationError(str(exc)) from exc
@@ -767,6 +921,21 @@ def compile_select(
 # ---------------------------------------------------------------------------
 # Materialized view DDL
 # ---------------------------------------------------------------------------
+
+def render_mv_schedule(schedule: str | dict[str, Any]) -> str:
+    """Render a legacy or structured materialized-view schedule canonically."""
+    if isinstance(schedule, str):
+        return schedule
+    if "every" in schedule:
+        every = schedule["every"]
+        unit = str(schedule["unit"]).lower().removesuffix("s")
+        rendered_unit = unit if every == 1 else f"{unit}s"
+        return f"EVERY {every} {rendered_unit.upper()}"
+    rendered = f"CRON {sql_literal(schedule['cron'])}"
+    if "timezone" in schedule:
+        rendered += f" AT TIME ZONE {sql_literal(schedule['timezone'])}"
+    return rendered
+
 
 def definition_hash(select_sql: str, materialization: dict | None = None) -> str:
     """
@@ -778,7 +947,11 @@ def definition_hash(select_sql: str, materialization: dict | None = None) -> str
     ``TBLPROPERTIES`` and compared on the next run (Plan 28, decision #15).
     """
     options = {
-        key: (materialization or {}).get(key)
+        key: (
+            render_mv_schedule((materialization or {})[key])
+            if key == "schedule"
+            else (materialization or {}).get(key)
+        )
         for key in _MV_DEFINITION_KEYS
         if (materialization or {}).get(key) is not None
     }
@@ -831,7 +1004,7 @@ def compile_materialized_view_ddl(
         )
 
     if mat.get("schedule"):
-        lines.append(f"  SCHEDULE {mat['schedule']}")
+        lines.append(f"  SCHEDULE {render_mv_schedule(mat['schedule'])}")
 
     lines.append("AS")
     lines.append(select_sql)

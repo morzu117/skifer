@@ -58,12 +58,14 @@ nav:
       - Metric Candidates: metric_candidates.md
   - Governance:
       - End-to-end Governance: governance.md
+      - Strict Authoring and Migration: strict_authoring.md
       - Services and Local API: services_and_api.md
       - Read-only MCP: mcp.md
       - Supervised Adaptive Gold: adaptive.md
       - Governed Capabilities: capabilities.md
   - Integrations:
       - Packaging and Connectors: packaging.md
+      - Databricks SQL Warehouse: integrations/databricks_warehouse.md
       - DuckDB: integrations/duckdb.md
       - Snowflake: integrations/snowflake.md
       - Microsoft Fabric: integrations/fabric.md

@@ -3,7 +3,7 @@
 from datetime import date
 from decimal import Decimal
 
-from pyspark.sql.types import DateType, DecimalType, DoubleType, IntegerType, StringType
+from pyspark.sql.types import BooleanType, DateType, DecimalType, DoubleType, IntegerType, StringType
 
 
 TABLES = {
@@ -58,5 +58,20 @@ TABLES = {
         [("FR", "France", "EU"), ("DE", "Germany", "EU"),
          ("IT", "Italy", "EU"), ("ES", "Spain", "EU"),
          ("GB", "United Kingdom", "EUROPE"), ("US", "United States", "AMERICA")],
+    ),
+    "filter_values": (
+        (
+            ("id", IntegerType(), "INTEGER"),
+            ("text_value", StringType(), "VARCHAR"),
+            ("numeric_value", IntegerType(), "INTEGER"),
+            ("bool_value", BooleanType(), "BOOLEAN"),
+        ),
+        [
+            (1, "9", -1, True),
+            (2, "10", 0, False),
+            (3, "-1", None, None),
+            (4, "+1", 10, True),
+            (5, None, 9, False),
+        ],
     ),
 }

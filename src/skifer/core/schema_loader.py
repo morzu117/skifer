@@ -10,6 +10,7 @@ import difflib
 import logging
 import re
 import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from skifer.core.constants import (
@@ -31,6 +32,8 @@ from skifer.core.op_catalog import (
     COLUMN_OPS,
     resolve_aggregate_function,
     resolve_filter_operator,
+    parse_bool,
+    parse_calc,
     resolve_column_op,
     suggest,
 )
@@ -64,6 +67,15 @@ _SEMANTIC_SEED_ALLOWED_KEYS = frozenset(
 )
 # A pipeline promoted from a metric candidate (Plan 44, S06) names it in its seed.
 _SOURCE_CANDIDATE_ID = re.compile(r"candidate:v1:[0-9a-f]{64}")
+_MV_SCHEDULE_UNITS = frozenset({"hour", "hours", "day", "days", "week", "weeks"})
+_QUARTZ_CRON_FIELD = (
+    r"(?:[0-9*?/,\-#LW]|JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|"
+    r"SUN|MON|TUE|WED|THU|FRI|SAT)+"
+)
+_QUARTZ_CRON = re.compile(
+    rf"{_QUARTZ_CRON_FIELD}(?: {_QUARTZ_CRON_FIELD}){{5,6}}",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -307,6 +319,123 @@ def _normalize_filters(filter_list):
     return result
 
 
+def _known_observability_output_columns(schema_dict: dict) -> set[str] | None:
+    """Return projected output names when the pipeline declares them explicitly."""
+    aggregate = schema_dict.get("aggregate")
+    if isinstance(aggregate, dict):
+        columns = set(aggregate.get("group_by") or [])
+        for measure in aggregate.get("measures") or []:
+            if isinstance(measure, dict) and measure.get("target"):
+                columns.add(measure["target"])
+        return columns
+    select_final = schema_dict.get("select_final")
+    if not select_final or schema_dict.get("keep_all_columns"):
+        return None
+    columns = set()
+    for entry in select_final:
+        if isinstance(entry, str):
+            columns.add(entry)
+        elif isinstance(entry, list) and entry:
+            columns.add(entry[1] if len(entry) >= 2 else entry[0])
+        elif isinstance(entry, dict):
+            columns.add(entry.get("target") or entry.get("source"))
+    return columns
+
+
+def _normalize_observability_custom_checks(schema_dict: dict) -> None:
+    """Validate and normalize declarative output-violation checks."""
+    observability = schema_dict.get("observability")
+    if not isinstance(observability, dict) or "custom_checks" not in observability:
+        return
+    custom_checks = observability["custom_checks"]
+    if not isinstance(custom_checks, list):
+        raise ValueError("[observability] custom_checks must be a list.")
+
+    names: set[str] = set()
+    output_columns = _known_observability_output_columns(schema_dict)
+    for index, custom in enumerate(custom_checks):
+        location = f"[observability] custom_checks[{index}]"
+        if not isinstance(custom, dict):
+            raise ValueError(f"{location} must be a mapping.")
+
+        present_name = custom.get("name")
+        if isinstance(present_name, str) and present_name.strip():
+            if present_name in names:
+                raise ValueError(f"{location} name '{present_name}' is duplicated.")
+            names.add(present_name)
+
+        has_sql = "sql" in custom
+        has_violations = "violations" in custom
+        if has_sql and has_violations:
+            raise ValueError(f"{location} cannot define both sql and violations.")
+        if has_violations and "expect" in custom:
+            raise ValueError(
+                f"{location} an `expect:` exact-equality check is never converted to "
+                "`max_violations`; migrate it manually"
+            )
+        if not has_violations:
+            continue
+
+        name = custom.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{location} name must be a non-empty string.")
+
+        allowed = {"name", "violations", "max_violations", "severity"}
+        unknown = set(custom) - allowed
+        if unknown:
+            raise ValueError(f"{location} unknown keys: {sorted(unknown)}.")
+
+        max_violations = custom.get("max_violations", 0)
+        if isinstance(max_violations, bool) or not isinstance(max_violations, int):
+            raise ValueError(f"{location} max_violations must be an integer greater than or equal to 0.")
+        if max_violations < 0:
+            raise ValueError(f"{location} max_violations must be an integer greater than or equal to 0.")
+        severity = custom.get("severity", "warning")
+        if severity not in {"warning", "critical"}:
+            raise ValueError(f"{location} severity must be 'warning' or 'critical'.")
+
+        violations = custom["violations"]
+        if not violations:
+            raise ValueError(f"{location} violations must be non-empty.")
+        if isinstance(violations, dict):
+            predicates = _normalize_filter_mapping(violations)
+        elif isinstance(violations, list):
+            predicates = _normalize_filters(violations)
+        else:
+            raise ValueError(f"{location} violations must use the filter grammar.")
+        if not predicates:
+            raise ValueError(f"{location} violations must be non-empty.")
+
+        for predicate_index, predicate in enumerate(predicates):
+            predicate_location = f"{location} violations[{predicate_index}]"
+            if not isinstance(predicate, dict):
+                raise ValueError(f"{predicate_location} must be a filter mapping.")
+            predicate_unknown = set(predicate) - {"column", "operator", "value"}
+            if predicate_unknown:
+                raise ValueError(
+                    f"{predicate_location} unknown keys: {sorted(predicate_unknown)}."
+                )
+            column = predicate.get("column")
+            operator = predicate.get("operator")
+            if not isinstance(column, str) or not column:
+                raise ValueError(f"{predicate_location} column must be a non-empty string.")
+            canonical = resolve_filter_operator(operator) if isinstance(operator, str) else None
+            if canonical == "sql":
+                raise ValueError(f"{predicate_location} operator 'sql' is not allowed.")
+            if canonical is None:
+                errors: list[str] = []
+                _validate_filter_op(str(operator or ""), column, predicate_location, errors)
+                raise ValueError("\n".join(errors))
+            if output_columns is not None and column not in output_columns:
+                raise ValueError(
+                    f"{predicate_location} column '{column}' is absent from the known output projection."
+                )
+
+        custom["violations"] = predicates
+        custom["max_violations"] = max_violations
+        custom["severity"] = severity
+
+
 def _normalize_join(join_item):
     """
     Normalize compact join format:
@@ -488,23 +617,54 @@ def _validate_compact_when_chain(ops: list, context: str, errors: list) -> None:
         )
 
 
+def _validate_value_payload(value, location: str, errors: list) -> None:
+    if isinstance(value, dict):
+        for key in ("then", "else"):
+            if key in value:
+                _validate_value_payload(value[key], location, errors)
+        return
+    if not isinstance(value, str):
+        return
+    name, _, arg = value.partition(":")
+    while name.strip() in ("then", "else"):
+        name, _, arg = arg.partition(":")
+    name = name.strip().lower()
+    if name not in ("calc", "bool"):
+        return
+    try:
+        if name == "calc":
+            parse_calc(arg)
+        else:
+            parse_bool(arg)
+    except ValueError as exc:
+        errors.append(f"  [{location}] {name}: {exc}")
+
+
 def _validate_ops_in_select_list(select_list: list, section_name: str, errors: list) -> None:
     """Validate all op-strings within a select_final / add_columns list."""
     if not select_list:
         return
+    row_index = -1
     for row in select_list:
+        row_index += 1
+        op_index = -1
         if isinstance(row, list):
             ops = row[2] if len(row) > 2 else []
             context = f"{section_name}[target={row[1] if len(row) > 1 else '?'}]"
             # Compact when/then/else structural check (before per-op validation)
             _validate_compact_when_chain(ops if isinstance(ops, list) else [], context, errors)
             for op_str in (ops if isinstance(ops, list) else [ops]):
+                op_index += 1
+                _validate_value_payload(op_str, f"{section_name}[{row_index}].ops[{op_index}]", errors)
                 _validate_col_op_str(op_str, context, errors)
         elif isinstance(row, dict):
             target = row.get("target", "?")
             context = f"{section_name}[target={target}]"
             for op_entry in row.get("ops", []):
+                op_index += 1
+                location = f"{section_name}[{row_index}].ops[{op_index}]"
                 if isinstance(op_entry, str):
+                    _validate_value_payload(op_entry, location, errors)
                     _validate_col_op_str(op_entry, context, errors)
                 elif isinstance(op_entry, dict):
                     # Dict form: {when: "equals:DONE", then: "lit:Paid"} or {else: "lit:Unknown"}
@@ -521,6 +681,7 @@ def _validate_ops_in_select_list(select_list: list, section_name: str, errors: l
                                     f"  Valid condition operators: {sorted(FILTER_OPERATORS.keys())}"
                                 )
                         elif key in ("then", "else"):
+                            _validate_value_payload(val, location, errors)
                             _validate_col_op_str(str(val), f"{context}/{key}", errors)
 
 
@@ -958,7 +1119,9 @@ def _collect_table_refs(schema_dict: dict) -> set[str]:
     return refs
 
 
-def _normalize_partials(partials, params, base_dir, seen_paths, table_refs):
+def _normalize_partials(
+    partials, params, base_dir, seen_paths, table_refs, allow_raw_sql
+):
     """Validate + recursively load ``partials:`` entries into normalized child schemas.
 
     Each entry is a ``{alias, path}`` mapping. The child schema is parsed through the
@@ -992,7 +1155,13 @@ def _normalize_partials(partials, params, base_dir, seen_paths, table_refs):
         seen_aliases.add(alias)
 
         resolved = _resolve_partial_path(path, base_dir, alias)
-        child_schema = load_schema(resolved, params=params, _seen_paths=seen_paths)
+        child_schema = load_schema(
+            resolved,
+            params=params,
+            _seen_paths=seen_paths,
+            allow_raw_sql=allow_raw_sql,
+            _warn_legacy=False,
+        )
         result.append({
             "alias": alias,
             "path": path,
@@ -1229,16 +1398,85 @@ def _normalize_materialization(schema_dict):
         # Plan 28 — Databricks manages the refresh; we only describe the object.
         if "schedule" in mat:
             schedule = mat["schedule"]
-            if not isinstance(schedule, str) or not schedule.strip():
-                raise ValueError("[materialization] 'schedule' must be a non-empty string.")
-            schedule = schedule.strip()
-            if not schedule.upper().startswith(VALID_MV_SCHEDULE_PREFIXES):
+            if isinstance(schedule, str):
+                if not schedule.strip():
+                    raise ValueError("[materialization] 'schedule' must be a non-empty string.")
+                schedule = schedule.strip()
+                if not schedule.upper().startswith(VALID_MV_SCHEDULE_PREFIXES):
+                    raise ValueError(
+                        f"[materialization] Invalid schedule '{schedule}'. It must start with "
+                        "'EVERY ' (e.g. 'EVERY 6 HOURS') or 'CRON ' "
+                        "(e.g. \"CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'\")."
+                    )
+                normalized["schedule"] = schedule
+            elif isinstance(schedule, dict):
+                unknown_schedule_keys = set(schedule) - {"every", "unit", "cron", "timezone"}
+                if unknown_schedule_keys:
+                    raise ValueError(
+                        "[materialization] Unknown structured schedule keys: "
+                        f"{sorted(unknown_schedule_keys)}."
+                    )
+                if "every" in schedule and "cron" in schedule:
+                    raise ValueError(
+                        "[materialization] Structured schedule cannot define both 'every' and 'cron'."
+                    )
+                if "cron" in schedule:
+                    foreign_cron_keys = set(schedule) - {"cron", "timezone"}
+                    if foreign_cron_keys:
+                        raise ValueError(
+                            "[materialization] A 'cron' schedule accepts only 'cron' and "
+                            f"'timezone'; foreign keys: {sorted(foreign_cron_keys)}."
+                        )
+                if "every" in schedule:
+                    every = schedule["every"]
+                    if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'every' must be an integer >= 1 "
+                            "(booleans are not accepted)."
+                        )
+                    unit = schedule.get("unit")
+                    if not isinstance(unit, str) or unit.lower() not in _MV_SCHEDULE_UNITS:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'unit' must be one of: "
+                            "hour, hours, day, days, week, weeks."
+                        )
+                    if set(schedule) != {"every", "unit"}:
+                        raise ValueError(
+                            "[materialization] An 'every' schedule accepts only 'every' and 'unit'."
+                        )
+                    normalized["schedule"] = {"every": every, "unit": unit.lower()}
+                elif "cron" in schedule:
+                    cron = schedule["cron"]
+                    if not isinstance(cron, str) or _QUARTZ_CRON.fullmatch(cron) is None:
+                        raise ValueError(
+                            "[materialization] Structured schedule 'cron' must be a Quartz "
+                            "expression of 6 or 7 space-separated fields using only digits, *, "
+                            "?, /, comma, -, L, W, #, or three-letter month/day names."
+                        )
+                    structured_schedule = {"cron": cron}
+                    if "timezone" in schedule:
+                        timezone = schedule["timezone"]
+                        if not isinstance(timezone, str):
+                            raise ValueError(
+                                "[materialization] Structured schedule 'timezone' must be a known "
+                                "IANA time zone."
+                            )
+                        try:
+                            ZoneInfo(timezone)
+                        except (ZoneInfoNotFoundError, ValueError):
+                            raise ValueError(
+                                f"[materialization] Unknown IANA time zone '{timezone}'."
+                            ) from None
+                        structured_schedule["timezone"] = timezone
+                    normalized["schedule"] = structured_schedule
+                else:
+                    raise ValueError(
+                        "[materialization] Structured schedule must define either 'every' or 'cron'."
+                    )
+            else:
                 raise ValueError(
-                    f"[materialization] Invalid schedule '{schedule}'. It must start with "
-                    "'EVERY ' (e.g. 'EVERY 6 HOURS') or 'CRON ' "
-                    "(e.g. \"CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'\")."
+                    "[materialization] 'schedule' must be a non-empty string or a structured mapping."
                 )
-            normalized["schedule"] = schedule
 
         if "comment" in mat:
             comment = mat["comment"]
@@ -1519,7 +1757,13 @@ def _validate_streaming(schema_dict):
         )
 
 
-def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
+def _normalize_schema(
+    schema_dict,
+    params=None,
+    base_dir=None,
+    seen_paths=None,
+    allow_raw_sql=False,
+):
     """Apply all normalizations to a parsed schema dict."""
     # Validate mutual exclusion before normalization
     if schema_dict.get("keep_all_columns") and "select_final" in schema_dict:
@@ -1533,9 +1777,19 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
             base_dir,
             seen_paths,
             _collect_table_refs(schema_dict),
+            allow_raw_sql,
         )
 
     # Normalize filters in each table
+    for table_index, table in enumerate(schema_dict.get("tables", [])):
+        arguments = table.get("arguments")
+        if isinstance(arguments, dict):
+            for key in arguments:
+                if isinstance(key, str) and key.startswith("_"):
+                    raise ValueError(
+                        f"[tables[{table_index}].arguments] private key '{key}' is not allowed"
+                    )
+
     for table in schema_dict.get("tables", []):
         if "filter" in table:
             filter_val = table["filter"]
@@ -1703,6 +1957,10 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
     # aggregate block is already normalized for the cross-validations below.
     _normalize_aggregate(schema_dict)
 
+    # Declarative observability checks run on the final output, so validate
+    # their columns only after output projection and aggregation normalization.
+    _normalize_observability_custom_checks(schema_dict)
+
     # Agent-ready data-product metadata (Plan 29, slice 0.1) is normalized
     # after aggregate/select normalization so explicit output targets can be
     # cross-validated without running Spark.
@@ -1720,7 +1978,16 @@ def _normalize_schema(schema_dict, params=None, base_dir=None, seen_paths=None):
     return schema_dict
 
 
-def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
+def parse_schema(
+    yaml_str,
+    params=None,
+    *,
+    base_dir=None,
+    _seen_paths=None,
+    allow_raw_sql=None,
+    _source=None,
+    _warn_legacy=True,
+):
     """
     Parse a pipeline schema from an inline YAML string.
 
@@ -1730,6 +1997,8 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
         base_dir (str, optional): Directory used to resolve relative ``partials:`` paths.
         _seen_paths (list, optional): Internal — stack of resolved paths for partial
             cycle detection (propagated by ``load_schema``).
+        allow_raw_sql (bool | None): ``True`` explicitly restores legacy author SQL;
+            ``False`` or ``None`` enforce strict authoring.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -1737,6 +2006,10 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
     Raises:
         ValueError: If params are missing or YAML is malformed.
     """
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+
     try:
         injected = _inject_params(yaml_str, params or {})
     except ValueError:
@@ -1751,7 +2024,22 @@ def parse_schema(yaml_str, params=None, *, base_dir=None, _seen_paths=None):
     if not isinstance(schema, dict):
         raise ValueError("Schema must be a YAML mapping (dict) at the top level.")
 
-    return _normalize_schema(schema, params=params, base_dir=base_dir, seen_paths=_seen_paths)
+    normalized = _normalize_schema(
+        schema,
+        params=params,
+        base_dir=base_dir,
+        seen_paths=_seen_paths,
+        allow_raw_sql=allow_raw_sql,
+    )
+    from skifer.core.authoring_policy import enforce_authoring
+
+    enforce_authoring(
+        normalized,
+        allow_raw_sql=allow_raw_sql,
+        source=_source,
+        warn_legacy=_warn_legacy,
+    )
+    return normalized
 
 
 _LOCALIZED_LINE_RE = re.compile(r"^\s*\[([^]]+)]\s*(.*)$")
@@ -1878,7 +2166,14 @@ def parse_schema_localized(
     return normalized, []
 
 
-def load_schema(path, params=None, *, _seen_paths=None):
+def load_schema(
+    path,
+    params=None,
+    *,
+    _seen_paths=None,
+    allow_raw_sql=None,
+    _warn_legacy=True,
+):
     """
     Load a pipeline schema from a YAML file.
 
@@ -1890,6 +2185,8 @@ def load_schema(path, params=None, *, _seen_paths=None):
         params (dict, optional): Template parameters to inject ({{ key }} placeholders).
         _seen_paths (list, optional): Internal — stack of already-resolved schema paths,
             used to detect cyclic ``partials:`` references. Fail-fast on a repeat.
+        allow_raw_sql (bool | None): ``True`` explicitly restores legacy author SQL;
+            ``False`` or ``None`` enforce strict authoring.
 
     Returns:
         dict: Normalized schema dict ready for SkiferEngine.process_schema().
@@ -1899,6 +2196,10 @@ def load_schema(path, params=None, *, _seen_paths=None):
         ValueError: If params are missing, YAML is malformed, the file is invalid,
             or a cyclic partial reference is detected.
     """
+    from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+    allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+
     # Try direct path first
     if os.path.isabs(path) and os.path.exists(path):
         resolved_path = path
@@ -1936,9 +2237,13 @@ def load_schema(path, params=None, *, _seen_paths=None):
     except OSError as e:
         raise ValueError(f"Cannot read schema file '{resolved_path}': {e}")
 
-    return parse_schema(
+    normalized = parse_schema(
         yaml_str,
         params,
         base_dir=os.path.dirname(resolved_path),
         _seen_paths=seen_paths + [resolved_path],
+        allow_raw_sql=allow_raw_sql,
+        _source=resolved_path,
+        _warn_legacy=_warn_legacy,
     )
+    return normalized

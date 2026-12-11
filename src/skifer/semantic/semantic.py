@@ -13,10 +13,12 @@ from __future__ import annotations
 import datetime
 import copy
 from dataclasses import is_dataclass, replace
+from functools import partial
 import logging
 import os
 from pathlib import Path
 import time
+import unicodedata
 from typing import Any
 from uuid import uuid4
 
@@ -44,6 +46,7 @@ from .access_policy import (
     evaluate,
 )
 from .calendar import CalendarDef, parse_calendar
+from .dependencies import BoundModel
 from .dependencies import SemanticDependency, resolve_dependencies
 from .evidence import (
     EvidencePolicy,
@@ -57,7 +60,29 @@ from .evidence import (
     hash_sql,
 )
 
+from .validator import _SAFE_IDENTIFIER
+
+
 logger = logging.getLogger(__name__)
+
+
+def _validate_view_catalog(catalog: str | None) -> None:
+    if catalog is None:
+        return
+    if not isinstance(catalog, str) or any(
+        char in """.`"'; """ or unicodedata.category(char) == "Cc" for char in catalog
+    ):
+        raise ValueError(f"Invalid catalog: {catalog!r}")
+
+
+def _resolve_literal_fqn(resolve_fqn, name: str) -> str:
+    value = resolve_fqn(name)
+    parts = value.split(".") if isinstance(value, str) else []
+    if (len(parts) not in (2, 3) or not all(part.strip() for part in parts)
+            or any(char in value for char in """'`"[]""")):
+        raise ValueError(f"resolve_fqn must return a literal, unquoted schema.table "
+                         f"or catalog.schema.table, received {value!r}")
+    return value
 
 
 class SemanticEngine:
@@ -90,6 +115,7 @@ class SemanticEngine:
         utc_now=None,
         monotonic=None,
         dialect: str = "databricks",
+        _backend=None,
     ):
         """
         Args:
@@ -98,6 +124,10 @@ class SemanticEngine:
                          Peut être absolu ou relatif à la racine du projet.
             certification_store: Store optionnel de certification sémantique.
         """
+        self._injected_backend = _backend is not None
+        self._resolve_fqn = getattr(_backend, "resolve_fqn", None)
+        if self._resolve_fqn is not None:
+            self._resolve_fqn = partial(_resolve_literal_fqn, self._resolve_fqn)
         self.core = core_engine
         if dialect not in TARGETS:
             raise ValueError(f"Unsupported semantic SQL dialect: {dialect!r}.")
@@ -129,7 +159,7 @@ class SemanticEngine:
         certification_store=None,
         utc_now=None,
         monotonic=None,
-        dialect: str = "databricks",
+        dialect: str | None = None,
     ) -> "SemanticEngine":
         """Build a semantic runtime around an injected SQL backend, without Spark.
 
@@ -149,6 +179,12 @@ class SemanticEngine:
         if config is not None and not isinstance(config, dict):
             raise TypeError("config must be a mapping or None.")
 
+        connector_dialect = getattr(getattr(backend, "capabilities", None), "dialect", None)
+        if dialect is not None and connector_dialect is not None and dialect != connector_dialect:
+            raise ValueError(f"Explicit dialect '{dialect}' conflicts with connector dialect '{connector_dialect}'")
+        if dialect is None:
+            dialect = connector_dialect if connector_dialect is not None else "databricks"
+
         class _BackendCore:
             def __init__(self):
                 self.db = catalog
@@ -160,6 +196,7 @@ class SemanticEngine:
 
         return cls(
             _BackendCore(),
+            _backend=backend,
             models_dir=models_dir,
             certification_store=certification_store,
             utc_now=utc_now,
@@ -429,6 +466,7 @@ class SemanticEngine:
         from .planner import SemanticPlanner
 
         model = self._get_model(semantic_query.model_name)
+        model = self._bind_model(model)
         with self._trace_span(
             "skifer.semantic.policy", {"model_key": semantic_query.model_name}
         ) as policy_span:
@@ -486,38 +524,15 @@ class SemanticEngine:
         clarification flow while sharing the single evidence execution path.
         It always performs the final dependency-aware certification recheck.
         """
-        # The preflight can only see the root model — the join path does not
-        # exist yet. The recheck runs against every dataset the compiled plan
-        # actually reads: a multi-model query otherwise obtains an ALLOW that
-        # was decided on the root table alone, and reads the joined datasets
-        # without any of them ever being certified.
-        with self._trace_span(
-            "skifer.semantic.policy", {"model_key": semantic_query.model_name}
-        ) as policy_span:
-            _mode, _context, deps, certifications, policy = (
-                self._enforce_certification_gate_with_evaluation(
-                    semantic_query.model_name,
-                    model,
-                    context,
-                    mode=mode,
-                    # In `off` mode the gate short-circuits before looking at
-                    # dependencies at all, so resolving them would be work the
-                    # mode exists to avoid.
-                    deps=(
-                        deps
-                        if mode == "off"
-                        else self._plan_dependencies(resolved, model)
-                    ),
-                    count_warning=False,
-                    override=override,
-                )
-            )
-            set_span_attribute(
-                policy_span,
-                "decision",
-                policy.decision.value,
-                required=self._tracing_required,
-            )
+        deps, certifications, policy = self._recheck_plan_certification(
+            semantic_query,
+            model,
+            resolved,
+            context=context,
+            mode=mode,
+            deps=deps,
+            override=override,
+        )
 
         compiled_at = compiled_at or self._utc_now()
         evidence_policy = evidence_policy or EvidencePolicy.redacted()
@@ -603,6 +618,54 @@ class SemanticEngine:
             backend=backend,
         )
 
+    def _recheck_plan_certification(
+        self,
+        semantic_query,
+        model: dict,
+        resolved,
+        *,
+        context: ConsumerContext | None,
+        mode: str,
+        deps: tuple[SemanticDependency, ...],
+        override: CertificationOverride | None = None,
+    ) -> tuple[tuple[SemanticDependency, ...], tuple[Any, ...], Any]:
+        """Recheck certification against every dataset in the compiled plan."""
+        # The preflight can only see the root model — the join path does not
+        # exist yet. The recheck runs against every dataset the compiled plan
+        # actually reads: a multi-model query otherwise obtains an ALLOW that
+        # was decided on the root table alone, and reads the joined datasets
+        # without any of them ever being certified.
+        with self._trace_span(
+            "skifer.semantic.policy", {"model_key": semantic_query.model_name}
+        ) as policy_span:
+            _mode, _context, deps, certifications, policy = (
+                self._enforce_certification_gate_with_evaluation(
+                    semantic_query.model_name,
+                    model,
+                    context,
+                    mode=mode,
+                    # In `off` mode the gate short-circuits before looking at
+                    # dependencies at all, so resolving them would be work the
+                    # mode exists to avoid.
+                    deps=(
+                        deps
+                        if mode == "off"
+                        else self._plan_dependencies(resolved, model)
+                    ),
+                    # Sources compiled from bound models already carry connector identities.
+                    deps_are_resolved=isinstance(model, BoundModel),
+                    count_warning=False,
+                    override=override,
+                )
+            )
+            set_span_attribute(
+                policy_span,
+                "decision",
+                policy.decision.value,
+                required=self._tracing_required,
+            )
+        return deps, certifications, policy
+
 
     # ------------------------------------------------------------------
     # Compilation evidence (Plan 29, slice 4.2)
@@ -636,6 +699,11 @@ class SemanticEngine:
         return columns
 
 
+    def _bind_model(self, model: dict) -> dict:
+        if self._resolve_fqn is not None and model.get("table") and not isinstance(model, BoundModel):
+            return BoundModel(model, self._resolve_fqn)
+        return model
+
     def _plan_dependencies(self, resolved, root_model: dict) -> tuple[SemanticDependency, ...]:
         """Every dataset the compiled plan reads, in a stable order.
 
@@ -643,6 +711,8 @@ class SemanticEngine:
         needs each joined model's table too, or the gate rules on a strict
         subset of what the query touches.
         """
+        if isinstance(root_model, BoundModel):
+            return tuple(SemanticDependency(table) for table in dict.fromkeys(resolved.sources))
         dependencies: list[SemanticDependency] = []
         seen: set[str] = set()
         for model_key in resolved.model_keys or ():
@@ -779,13 +849,30 @@ class SemanticEngine:
         from .planner import SemanticPlanner
 
         name = view_name or semantic_query.view_name
+        # An explicitly empty override must not fall back to a model-generated name.
+        if view_name is not None:
+            name = view_name
+        if name is not None and (not isinstance(name, str) or not _SAFE_IDENTIFIER.fullmatch(name)):
+            raise ValueError(f"Invalid name: {name!r}")
         if not name:
             raise ValueError(
+                f"Invalid name: {name!r}. "
                 "❌ create_view() requiert un nom de vue (view_name ou "
                 "semantic_query.view_name)."
             )
 
+        _validate_view_catalog(self.core.db)
+        self._validated_view_schema()
+
+        backend = self.core._get_backend()
+        publish_view = getattr(backend, "create_or_replace_view", None)
+        if not callable(publish_view) and self.dialect != "databricks":
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused("Semantic view publication requires create_or_replace_view")
+
         model = self._get_model(semantic_query.model_name)
+        model = self._bind_model(model)
         mode, context, deps, _certifications = self.enforce_certification_gate(
             semantic_query.model_name,
             model,
@@ -793,36 +880,45 @@ class SemanticEngine:
             override=override,
         )
         catalog_fqn = self.core.db
+        _validate_view_catalog(catalog_fqn)
 
         resolver = QueryResolver(SemanticPlanner(self), dialect=self.dialect)
-        resolved = resolver.resolve(semantic_query, model, catalog_fqn)
-        mode, context, deps, certifications = self.enforce_certification_gate(
-            semantic_query.model_name,
+        resolved = resolver.resolve(
+            semantic_query, model, catalog_fqn, consumer_context=context
+        )
+        if resolved.policy_filters:
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused(
+                "A persistent view cannot capture a consumer row policy"
+            )
+        deps, certifications, _policy = self._recheck_plan_certification(
+            semantic_query,
             model,
-            context,
+            resolved,
+            context=context,
             mode=mode,
             deps=deps,
-            count_warning=False,
             override=override,
         )
 
         target_schema = self._resolve_view_schema()
-        view_fqn = f"`{self.core.db}`.`{target_schema}`.`{name}`"
-
-        ddl = f"CREATE OR REPLACE VIEW {view_fqn} AS\n{resolved.full_sql}"
+        select_sql = resolved.full_sql
         if mode != "off":
             definition_comment = self._semantic_definition_comment(
                 semantic_query.model_name,
                 mode,
                 certifications,
             )
-            ddl = (
-                f"CREATE OR REPLACE VIEW {view_fqn} AS\n"
-                f"{definition_comment}\n"
-                f"{resolved.full_sql}"
-            )
+            select_sql = f"{definition_comment}\n{select_sql}"
+
+        parts = (target_schema, name) if catalog_fqn is None else (catalog_fqn, target_schema, name)
+        view_fqn = ".".join(parts) if callable(publish_view) else ".".join(f"`{part}`" for part in parts)
         print(f"🏗️  [SemanticEngine] Création de la vue : {view_fqn}")
-        self.core._get_backend().execute_sql(ddl)
+        if callable(publish_view):
+            publish_view(view_fqn, select_sql)
+        else:
+            backend.execute_sql(f"CREATE OR REPLACE VIEW {view_fqn} AS\n{select_sql}")
         print(f"✅ [SemanticEngine] Vue créée : {view_fqn}")
         return view_fqn
 
@@ -846,7 +942,20 @@ class SemanticEngine:
 
         `dry_run=True` n'exécute aucun DDL : le rapport porte ce qui aurait été exécuté.
         """
-        from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
+        if self.dialect != "databricks":
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused(
+                f"Metric views are a Unity Catalog service unavailable for dialect '{self.dialect}'"
+            )
+
+        from skifer import _raise_if_distribution_missing
+
+        try:
+            from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
+        except ModuleNotFoundError as exc:
+            _raise_if_distribution_missing("SemanticEngine.publish_metric_views", exc)
+            raise
 
         keys = model_keys if model_keys is not None else [m["key"] for m in self.list_models()]
         catalog_fqn = self.core.db
@@ -925,6 +1034,9 @@ class SemanticEngine:
             base_schema = "semantic"
 
         suffix = getattr(self.core, "schema_suffix", "")
+        target_schema = f"{base_schema}{suffix}"
+        if not _SAFE_IDENTIFIER.fullmatch(target_schema):
+            raise ValueError(f"Invalid target_schema: {target_schema!r}")
         return f"{base_schema}{suffix}"
 
     def enforce_certification_gate(
@@ -960,6 +1072,7 @@ class SemanticEngine:
         *,
         mode: str | None = None,
         deps: tuple[SemanticDependency, ...] | None = None,
+        deps_are_resolved: bool = False,
         count_warning: bool = True,
         override: CertificationOverride | None = None,
     ) -> tuple[
@@ -980,7 +1093,11 @@ class SemanticEngine:
             return mode, consumer_context, (), (), policy
 
         context = consumer_context or self._default_consumer_context()
-        deps = resolve_dependencies(model) if deps is None else deps
+        if deps is None:
+            model = self._bind_model(model)
+            deps = resolve_dependencies(model)
+        elif not deps_are_resolved and getattr(self, "_resolve_fqn", None) is not None:
+            deps = tuple(replace(dep, dataset=self._resolve_fqn(dep.dataset)) for dep in deps)
         certifications = (
             (None,)
             if not deps
@@ -1056,6 +1173,8 @@ class SemanticEngine:
             return None
 
         try:
+            if self._resolve_fqn is not None:
+                return self.certification_store.get_certification(dataset, consumer_class)
             physical = self._physical_dataset(dataset)
             if physical != dataset:
                 certification = self.certification_store.get_certification(
@@ -1064,6 +1183,15 @@ class SemanticEngine:
                 if getattr(certification, "status", None) == "CERTIFIED":
                     # Keyed back on the model's name: evidence and gate match on it.
                     return self._rekeyed(certification, dataset)
+                latest = getattr(self.certification_store, "get_latest_promoted", None)
+                if callable(latest):
+                    # An old short key is usable only for its recorded physical target.
+                    before = latest(dataset)
+                    if before is None or before.target_fqn != physical:
+                        return None
+                    short = self.certification_store.get_certification(dataset, consumer_class)
+                    return short if latest(dataset) == before else None
+                return None
             return self.certification_store.get_certification(dataset, consumer_class)
         except Exception:
             return None
@@ -1137,6 +1265,9 @@ class SemanticEngine:
         Lit semantic_views_schema depuis config.yaml (+ suffix sandbox si applicable).
         Fallback sur 'semantic_views' avec warning.
         """
+        return self._validated_view_schema(warn_on_fallback=True)
+
+    def _validated_view_schema(self, *, warn_on_fallback: bool = False) -> str:
         env = getattr(self.core, "env", "DEV").lower()
         config = getattr(self.core, "config", {})
 
@@ -1147,6 +1278,11 @@ class SemanticEngine:
             .get("semantic_views_schema")
         )
 
+        if base_schema is not None and (not isinstance(base_schema, str) or not base_schema):
+            raise ValueError(f"Invalid target_schema: {base_schema!r}")
+        if base_schema is None and not warn_on_fallback:
+            base_schema = "semantic_views"
+
         if not base_schema:
             print(
                 f"⚠️  [SemanticEngine] 'semantic_views_schema' non configuré pour "
@@ -1156,6 +1292,9 @@ class SemanticEngine:
             base_schema = "semantic_views"
 
         suffix = getattr(self.core, "schema_suffix", "")
+        target_schema = f"{base_schema}{suffix}"
+        if not _SAFE_IDENTIFIER.fullmatch(target_schema):
+            raise ValueError(f"Invalid target_schema: {target_schema!r}")
         return f"{base_schema}{suffix}"
 
     # ------------------------------------------------------------------

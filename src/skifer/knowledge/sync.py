@@ -99,14 +99,18 @@ class KnowledgeSynchronizer:
         rule_registry: Any = RuleRegistry,
         domains: Iterable[str] | None = None,
         models_dir: str | None = None,
+        env_config: dict | None = None,
     ):
         self._store = store
         self._engine = engine
         self._metadata_store = metadata_store
         self._rule_registry = rule_registry
         self._models_dir = models_dir or os.path.abspath("semantic_models")
-        if domains is None and engine is not None and getattr(engine, "context", None) is not None:
-            domains = engine.context.env_config().get("knowledge_domains")
+        if domains is None:
+            if env_config is None and getattr(engine, "context", None) is not None:
+                env_config = engine.context.env_config()
+            if env_config is not None:
+                domains = env_config.get("knowledge_domains")
         if domains is not None and (isinstance(domains, str) or not isinstance(domains, Iterable)):
             raise ValueError("knowledge_domains must be a list of CATALOG.SCHEMA strings.")
         self._domains = None if domains is None else tuple(validate_domain(d) for d in domains)

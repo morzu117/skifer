@@ -12,6 +12,7 @@ from skifer.observability.certification_store import (
     DeltaCertificationStore,
     RunEvent,
     StoredCheckResult,
+    ValidationRecord,
 )
 from skifer.observability.checks import CheckStatus, ContractScope
 from skifer.observability.incidents import Incident, IncidentStatus
@@ -168,3 +169,22 @@ def test_real_backend_check_result_with_none_values_does_not_crash_inference(
     store.append_check_results([result])
 
     assert store.get_check_results("run-none") == [result]
+
+
+def test_real_backend_validation_record_round_trip_is_idempotent(cert_store, spark):
+    store, _backend, schema = cert_store
+    record = ValidationRecord(
+        event_id="run-validation:manifest",
+        run_id="run-validation",
+        kind="manifest",
+        staging_fqn="_skifer_staging.orders_runvalidation",
+        definition_hash="sha256:v1:hash",
+        expected_check_ids=["check-1", "check-2"],
+        occurred_at=datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc),
+    )
+
+    store.append_validation_record(record)
+    store.append_validation_record(record)
+
+    assert store.get_validation_records("run-validation") == [record]
+    assert spark.table(f"`{schema}`.`validation_records`").count() == 1

@@ -53,6 +53,24 @@ def _yaml(*, table=None, **parts):
     return yaml.safe_dump({"tables": [table or {"name": "orders", "alias": "ord"}], **parts})
 
 
+CALC_CASES = [
+    ParityCase("calc_large_integer", _yaml(
+        table={"name": "orders", "alias": "ord", "fields": [["order_id", "a"]]},
+        select_final=[["a", "out", ["calc:a + 9223372036854775808"]]],
+    )),
+    ParityCase("calc_product", _yaml(select_final=[["order_id", "out", ["calc:-(amount + 1) * 2"]]])),
+    ParityCase("calc_quotient", _yaml(select_final=[["order_id", "out", ["calc:order_id / 2"]]]), {
+        "calc:division": "fractional parity for nonzero divisors; DuckDB uses IEEE infinity/NaN at zero and Spark ANSI raises",
+    }),
+    ParityCase("bool_literal", _yaml(select_final=[["order_id", "out", ["bool:true"]]])),
+]
+
+
+@pytest.mark.parametrize("case", CALC_CASES, ids=lambda case: case.id)
+def test_calc_bool_three_way_parity(parity_spark, duck, case):
+    assert_three_way(parity_spark, duck, case.yaml)
+
+
 CASES = [
     ParityCase("comparison_filters", _yaml(
         table={"name": "orders", "alias": "ord", "filter": [
@@ -178,6 +196,20 @@ for _join_type in ("inner", "left", "right", "full", "cross", "left_semi", "left
     CASES.append(ParityCase(f"join_{_join_type}", yaml.safe_dump(_schema)))
 
 
+DUPLICATE_NULLS = ParityCase("duplicate_nulls", _yaml(
+    table={"name": "orders", "alias": "ord", "filter": ["country:is_null"]},
+    select_final=[["country", "country"]],
+))
+INTEGER_SUM = ParityCase("integer_sum", _yaml(aggregate={
+    "group_by": ["country"], "measures": [["order_id", "total_ids", "sum"]],
+}))
+
+
+def test_duplicate_nulls_three_way(parity_spark, duck):
+    outcome = assert_three_way(parity_spark, duck, DUPLICATE_NULLS.yaml)
+    assert outcome.rows_dataframe == [(None,)] * 6
+
+
 REFUSED_CASES = [
     ("filter:sql", _yaml(table={"name": "orders", "alias": "ord", "filter": ["amount:sql:amount > 0"]},
                          select_final=[["order_id", "order_id"]])),
@@ -195,12 +227,57 @@ def test_three_way_parity(parity_spark, duck, case):
     assert_three_way(parity_spark, duck, case.yaml)
 
 
+@pytest.mark.parametrize(
+    "column,operator,compact_value,entry_value",
+    FILTER_FORM_CASES :=
+    [
+        ("text_value", "less_than", "10", 10),
+        ("numeric_value", "less_than", "10", 10),
+        ("bool_value", "equals", "true", True),
+    ],
+)
+def test_filter_forms_agree_across_dialects(
+    parity_spark, duck, column, operator, compact_value, entry_value
+):
+    forms = filter_forms(column, operator, compact_value, entry_value)
+    _assert_filter_forms(parity_spark, duck, column, forms)
+
+
+def filter_forms(column, operator, compact_value, entry_value):
+    forms = [
+        [f"{column}:{operator}:{compact_value}"],
+        [{"column": column, "operator": operator, "value": entry_value}],
+        {column: {operator: entry_value}},
+    ]
+    return forms
+
+
+def _assert_filter_forms(parity_spark, duck, column, forms):
+    outcomes = [
+        assert_three_way(
+            parity_spark,
+            duck,
+            _yaml(
+                table={"name": "filter_values", "alias": "fv", "filter": form},
+                select_final=[["id", "id"], [column, column]],
+            ),
+        )
+        for form in forms
+    ]
+
+    assert outcomes[1].rows_dataframe == outcomes[0].rows_dataframe
+    assert outcomes[2].rows_dataframe == outcomes[0].rows_dataframe
+    if column == "bool_value":
+        assert "'true'" in outcomes[1].sql_spark
+        assert "'true'" in outcomes[1].sql_duckdb
+
+
 @pytest.mark.parametrize("key,yaml_text", REFUSED_CASES, ids=[key for key, _ in REFUSED_CASES])
 def test_refused_capability_raises(key, yaml_text):
-    parsed = parse_to_ir(parse_schema(yaml_text))
+    parsed = parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))
     assert key in used_capabilities(parsed)
     with pytest.raises(SqlCompilationError, match=key):
-        compile_select(parsed, dialect="duckdb")
+        compile_select(parsed, dialect="duckdb", allow_raw_sql=True)
 
 
 FABRIC_REFUSED_CASES = [
@@ -222,10 +299,10 @@ FABRIC_REFUSED_CASES = [
     "key,yaml_text", FABRIC_REFUSED_CASES, ids=[key for key, _ in FABRIC_REFUSED_CASES]
 )
 def test_fabric_refused_capability_raises_with_its_key(key, yaml_text):
-    parsed = parse_to_ir(parse_schema(yaml_text))
+    parsed = parse_to_ir(parse_schema(yaml_text, allow_raw_sql=True))
     assert key in used_capabilities(parsed)
     with pytest.raises(SqlCompilationError, match=key):
-        compile_select(parsed, dialect="fabric")
+        compile_select(parsed, dialect="fabric", allow_raw_sql=True)
 
 
 def test_duckdb_matrix_is_backed_by_executed_parity():
@@ -243,6 +320,15 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
                 assert key not in case.condition, (case.id, key)
         exercised.update(keys)
         conditioned.update(case.condition)
+    for case in CALC_CASES:
+        keys = used_capabilities(parse_to_ir(parse_schema(case.yaml)))
+        assert case.condition == {
+            key: capability("duckdb", key).reason for key in keys
+            if isinstance(capability("duckdb", key), Conditional)
+        }
+        assert all(not isinstance(capability("duckdb", key), Refused) for key in keys)
+        exercised.update(keys)
+        conditioned.update(case.condition)
     refused = {key for key, _ in REFUSED_CASES}
     supported = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Supported)}
     conditional = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Conditional)}
@@ -252,4 +338,15 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 59
+    assert len(MATRIX["duckdb"]) == 62
+
+
+def test_declared_schema_reports_missing_typed_column():
+    from types import SimpleNamespace
+    from tests.parity.harness import _assert_declared_schema
+
+    declaration = _yaml(select_final=[["amount", "total", ["cast:double"]]])
+    spark_result = SimpleNamespace(dtypes=[("total", "double")])
+    with pytest.raises(AssertionError) as error:
+        _assert_declared_schema(declaration, spark_result, spark_result, [("amount", "DOUBLE")])
+    assert "DuckDB missing column 'total'; present columns: ['amount']" in str(error.value)

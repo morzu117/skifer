@@ -1,0 +1,24 @@
+id: 05_two_providers_same_project
+title: Run one unchanged project under two provider identities
+output:
+  layer: gold
+  table: provider_orders
+  columns: [order_id, provider_code, net_amount]
+  key: [order_id, provider_code]
+bindings:
+  - name: local_a
+    env: {SKIFER_PROVIDER: local_a}
+    namespace: case05_a
+    expected: rows
+    module: skifer.spark_factory
+  - name: local_b
+    env: {SKIFER_PROVIDER: local_b}
+    namespace: case05_b
+    expected: rows
+    module: skifer.spark_factory
+observables: []
+humans: false
+preserve: []
+oracle_checks: [values, ordered_column_names, nulls, duplicates, unchanged_project_fingerprint]
+fixtures:
+  reference: success

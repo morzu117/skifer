@@ -12,16 +12,34 @@ silently broke `caplog` capture for every test that ran afterwards.
 
 from __future__ import annotations
 
+from functools import lru_cache
+from importlib import import_module
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
-from functools import lru_cache
+import tempfile
+from uuid import UUID
 
 import pytest
+
+from scripts.installed_duckdb import CONNECTOR_SHA, CONNECTOR_URL
+from scripts.readme_quickstart import quickstart_script, readme_blocks as _readme_blocks
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES_DIR = REPO_ROOT / "examples"
+
+
+def _require_connector():
+    try:
+        import_module("skifer_duckdb")
+    except ImportError as error:
+        pytest.fail(
+            'Install the example connector with pip install --no-deps '
+            f'"skifer-duckdb @ {CONNECTOR_URL}{CONNECTOR_SHA}" ({error})'
+        )
 
 
 def _example_scripts() -> list[Path]:
@@ -36,6 +54,8 @@ def _run(script: Path) -> subprocess.CompletedProcess:
     that is how the suite must run them: a shared process would let an example pass
     only because a previous one had started Spark or registered a rule for it.
     """
+    if script.parent.name == "28_authoring_kit":
+        _require_connector()
     return subprocess.run(
         [sys.executable, str(script)],
         cwd=REPO_ROOT,
@@ -50,6 +70,80 @@ def _failure(script: Path, completed: subprocess.CompletedProcess) -> str:
         f"{script.parent.name} failed:\n"
         f"{completed.stdout[-3000:]}\n{completed.stderr[-3000:]}"
     )
+
+
+def _dev_env():
+    # The editable development distribution contains the split core. Use the
+    # already provisioned connector and dependencies, without consulting an index.
+    _require_connector()
+    return {
+        **os.environ,
+        "PIP_CONFIG_FILE": os.devnull,
+        "PIP_FIND_LINKS": "",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
+        "PIP_NO_INDEX": "1",
+        "PIP_NO_DEPS": "1",
+    }
+
+
+@lru_cache(maxsize=1)
+def _run_readme_quickstart():
+    parts = _readme_blocks()
+    with tempfile.TemporaryDirectory(prefix="skifer-readme-") as work:
+        return subprocess.run(
+            ["bash", "-ec", quickstart_script(parts)], cwd=work, env=_dev_env(),
+            capture_output=True, text=True, timeout=300,
+        )
+
+
+def test_readme_install_commands():
+    assert _readme_blocks()["install"] == (
+        'python -m pip install -e ".[dev,dialects]"\n'
+        f'python -m pip install --no-deps "skifer-duckdb @ {CONNECTOR_URL}{CONNECTOR_SHA}"\n'
+    )
+
+
+def test_readme_uses_installed_example(tmp_path):
+    completed = _run_readme_quickstart()
+    assert completed.returncode == 0, completed.stderr
+    parts = _readme_blocks()
+    assert completed.stdout.splitlines()[-1] == parts["preview"].strip()
+    subprocess.run([sys.executable, "-c", parts["rule-example"]], cwd=tmp_path, check=True)
+
+
+def test_readme_quickstart_executes_as_shown():
+    completed = _run_readme_quickstart()
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_quickstart_returns_run_id_and_expected_rows():
+    completed = _run_readme_quickstart()
+    assert completed.returncode == 0, completed.stderr
+    run, rows = completed.stdout.splitlines()[-2:]
+    run_id, target = run.split()
+    assert str(UUID(run_id)) == run_id
+    assert target == "silver.orders"
+    assert rows == "[{'order_id': 2, 'amount': 20}]"
+
+
+def test_generated_notebook_from_project_subdirectory(tmp_path):
+    env = {**_dev_env(), "SKIFER_PROVIDER": "duckdb"}
+    subprocess.run(["skifer", "init"], cwd=tmp_path, env=env, check=True)
+    nested = tmp_path / "notebooks"
+    nested.mkdir()
+    notebook = json.loads((tmp_path / "orders.ipynb").read_text())
+    cells = ["".join(cell["source"]) for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    code = "\n".join(cells)
+    assert code.strip() == _readme_blocks()["publish"].strip()
+    stdout = subprocess.check_output([sys.executable, "-c", code], cwd=nested, env=env, text=True)
+    assert stdout.splitlines()[-1] == "[{'order_id': 1, 'amount': 12}]"
+
+
+def test_readme_rule_example_is_the_rule_example_05_runs():
+    runnable_rules = (EXAMPLES_DIR / "05_rules_join_aggregate" / "rules.py").read_text()
+    assert _readme_blocks()["rule-example"] in runnable_rules
+
 
 def test_every_example_directory_has_a_runnable_entry_point():
     """A directory that documents itself but cannot be run is the failure mode."""

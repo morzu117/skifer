@@ -1,6 +1,10 @@
 """Tests for the deterministic SQL -> Skifer schema mapper (Plan 43 — 43.2)."""
 from __future__ import annotations
 
+import pytest
+
+from skifer.analyzer.roundtrip import VERIFIED, verify
+from skifer.core.op_catalog import parse_calc
 from skifer.analyzer.mapper import map_statement
 from skifer.analyzer.parser import parse_script
 
@@ -78,6 +82,20 @@ class TestFromAndJoin:
         )
 
         assert mapped.schema_dict["join"][0]["type"] == "left"
+
+    def test_cross_join_uses_alias_strings_without_join_keys(self, tmp_path):
+        mapped = _map(
+            "SELECT o.id FROM bronze.orders o CROSS JOIN bronze.products p;",
+            tmp_path,
+        )
+
+        assert not mapped.needs_curation
+        join = mapped.schema_dict["join"][0]
+        assert join["type"] == "cross"
+        assert isinstance(join["table_from"], str)
+        assert isinstance(join["table_to"], str)
+        assert "on_from" not in join
+        assert "on_to" not in join
 
     def test_non_equi_join_is_blocking_curation(self, tmp_path):
         mapped = _map("SELECT a.x FROM t a JOIN u b ON a.k > b.k;", tmp_path)
@@ -262,14 +280,18 @@ class TestSelectFinal:
             {"else": "lit:Unknown"},
         ]
 
-    def test_unmapped_expression_falls_back_to_expr_non_blocking(self, tmp_path):
-        mapped = _map("SELECT amount * 1.2 AS amount_vat FROM t;", tmp_path)
+    def test_unmapped_projection_requires_curation(self, tmp_path):
+        # The CAST puts this expression outside the calc: grammar.
+        mapped = _map("SELECT amount * 1.2 + CAST(fee AS DOUBLE) AS amount_with_vat FROM t;", tmp_path)
 
-        assert not mapped.needs_curation
-        entry = mapped.schema_dict["select_final"][0]
-        assert entry[0] is None
-        assert entry[2][0].startswith("expr:")
-        assert any(r.code == "expr_fallback" for r in mapped.residues)
+        assert mapped.needs_curation
+        assert mapped.schema_dict is None
+        residue = next(r for r in mapped.blocking_residues
+                       if r.code == "expression_needs_curation")
+        assert "amount_with_vat" in residue.message
+        assert "select_final[0]" in residue.message
+        assert "amount * 1.2" in residue.message
+        assert "map it with catalogue operations, or write a Column rule" in residue.message
 
 
 class TestDistinct:
@@ -443,3 +465,93 @@ class TestUnsupportedConstructs:
 
         assert mapped.needs_curation
         assert any(r.code == "empty_statement" for r in mapped.blocking_residues)
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("o.amount * 1.2", "amount * 1.2"),
+    ("o.amount - p.cost", "amount - cost"),
+    ("o.amount * (1 - p.margin_rate)", "amount * (1 - margin_rate)"),
+    ("total_amount * 1.21", "total_amount * 1.21"),
+    ("-(o.amount + 2) / 3", "-(amount + 2) / 3"),
+    ("1 + 2 * 3", "1 + 2 * 3"),
+])
+def test_analyzer_translates_simple_arithmetic(tmp_path, expression, expected):
+    path = tmp_path / "projection.sql"
+    path.write_text(f"SELECT {expression} AS result FROM orders o JOIN products p ON o.k = p.k")
+    stmt = parse_script(path)[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", [f"calc:{expected}"]]]
+    parse_calc(expected)
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+def test_calc_is_rendered_from_ast(tmp_path):
+    path = tmp_path / "comments.sql"
+    path.write_text("sElEcT O.amount /* VAT */  *   1.2 As total FROM orders O")
+    stmt = parse_script(path)[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "total", ["calc:amount * 1.2"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+@pytest.mark.parametrize(("expression", "reason"), [
+    ("SUM(x) * 1.21", "sum"),
+    ("a % 2", "mod"),
+    ("upper(a) || 'x'", "dpipe"),
+    ("o.id * c.id", "conflicting qualifiers"),
+    ("a" * 510 + " + 2", "512 characters"),
+    (" + ".join(["a"] * 34), "32 levels"),
+    ("a DIV 2", "intdiv"),
+    ("a + custom_fn(x)", "anonymous"),
+    ("a + '2'", "literal"),
+    ("a * TRUE", "boolean"),
+    ("1 + CASE WHEN a = 1 THEN 2 ELSE 3 END", "case"),
+    ("CAST(a AS INT) / 2", "cast"),
+    ("o.`a+b` * 2", "identifier"),
+])
+def test_calc_refusal_has_no_schema(tmp_path, expression, reason):
+    mapped = _map(f"SELECT {expression} AS result FROM orders o JOIN customers c ON o.k = c.k", tmp_path)
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"
+    assert reason in residue.message
+
+
+def test_databricks_division_verifies_as_calc(tmp_path):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    stmt = parse_script(path, dialect="databricks")[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", ["calc:a / b"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+def test_spark_division_verifies_as_calc(tmp_path):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    stmt = parse_script(path, dialect="spark")[0]
+    mapped = map_statement(stmt)
+    assert mapped.schema_dict["select_final"] == [[None, "result", ["calc:a / b"]]]
+    assert verify(mapped, stmt).status == VERIFIED
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "tsql"])
+def test_dialect_division_refusal_has_no_schema(tmp_path, dialect):
+    path = tmp_path / "division.sql"
+    path.write_text("SELECT a / b AS result FROM orders")
+    mapped = map_statement(parse_script(path, dialect=dialect)[0])
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"
+    assert "division" in residue.message
+    assert dialect in residue.message
+
+
+@pytest.mark.parametrize("expression", ["1e3 * a", "0x10 + a"])
+def test_exotic_numeric_literal_refusal_has_no_schema(tmp_path, expression):
+    path = tmp_path / "literal.sql"
+    path.write_text(f"SELECT {expression} AS result FROM orders")
+    mapped = map_statement(parse_script(path, dialect="databricks")[0])
+    assert mapped.schema_dict is None
+    residue, = mapped.blocking_residues
+    assert residue.code == "expression_needs_curation"

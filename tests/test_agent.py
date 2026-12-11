@@ -398,11 +398,11 @@ class _CertifiedStore:
 
 class _FlippingStore:
     def __init__(self):
-        self.calls = 0
+        self.calls = []
 
     def get_certification(self, dataset: str, consumer_class: str = "default"):
-        self.calls += 1
-        status = "CERTIFIED" if self.calls == 1 else "UNCERTIFIED"
+        self.calls.append((dataset, consumer_class))
+        status = "CERTIFIED" if len(self.calls) == 1 else "UNCERTIFIED"
         return Certification(
             dataset=dataset,
             consumer_class=consumer_class,
@@ -501,8 +501,8 @@ def test_agent_query_mode_recheck_denies_when_certification_changes(tmp_path):
     assert response.mode == "error"
     assert response.access_denied is True
     assert response.policy_decision == CertificationDecision.DENY.value
-    # Preflight certified on the catalog-qualified name; the recheck finds neither name.
-    assert store.calls == 3
+    # Preflight and recheck both read the physical key.
+    assert store.calls == [("main.gold.fact_orders", "agent_read")] * 2
     assert core.backend.sql == []
 
 
@@ -682,3 +682,27 @@ def test_step_b_prompt_keeps_free_date_bounds_alongside_periods():
     assert '"date_to"' in _STEP_B_SYSTEM
     assert '"period"' in _STEP_B_SYSTEM
     assert "calendar.periods" in _STEP_B_SYSTEM
+
+
+def test_agent_and_engine_attest_same_executed_sql():
+    from tests.test_semantic_evidence import DomainConnector, _domain_runtime
+    from skifer.semantic.evidence import hash_sql
+
+    backend = DomainConnector({"gold.orders": "Sales.Orders"})
+    runtime = _domain_runtime(backend, catalog="ignored")
+    llm = MagicMock()
+    llm.complete.side_effect = [
+        '{"selected":"orders","candidates":[]}',
+        '{"model_name":"orders","metrics":["revenue"],"mode":"query","response_format":"table"}',
+    ]
+    agent = GenBIAgent(runtime, llm)
+    direct = runtime.query_with_evidence(SemanticQuery("orders", metrics=["revenue"]))
+    answer = agent.ask("Total revenue?", mode="query")
+    assert answer.mode == "query", answer.error
+    assert len(backend.sql) == 2
+    assert 'FROM "Sales"."Orders"' in backend.sql[0]
+    assert backend.resolutions == ["gold.orders", "gold.orders"]
+    assert direct.evidence.sql_hash == hash_sql(backend.sql[0])
+    assert answer.evidence.sql_hash == hash_sql(backend.sql[1]) == direct.evidence.sql_hash
+    assert [s.dataset for s in direct.evidence.sources] == ["Sales.Orders"]
+    assert answer.evidence.sources == direct.evidence.sources

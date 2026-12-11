@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from .core.spark_backend import SparkBackend
     from .core.registry import RuleRegistry
     from .core.config import ConfigurationManager
+    from .project_session import open_project
     from .utils import safe_columns
     from .utils import setup_notebook
     from .utils import configure_logging
@@ -37,6 +38,7 @@ _EXPORTS = {
     "RuleRegistry": "core.registry",
     "ConfigurationManager": "core.config",
     "safe_columns": "utils",
+    "open_project": "project_session",
     "setup_notebook": "utils",
     "configure_logging": "utils",
     "load_schema": "core.schema_loader",
@@ -74,6 +76,7 @@ _DISTRIBUTIONS = {
     "skifer.core.loaders": "skifer-engine",
     "skifer.core.interpreter": "skifer-engine",
     "skifer.core.rule_executor": "skifer-engine",
+    "skifer.databricks": "skifer-databricks",
     "skifer.analyzer.history": "skifer-databricks",
     "skifer.observability.uc_mirror": "skifer-databricks",
     "skifer.semantic.metric_views": "skifer-databricks",
@@ -110,12 +113,26 @@ def _raise_if_distribution_missing(name, exc):
     if not missing.startswith("skifer."):
         return
     distribution = _distribution_of(missing)
+    if distribution == "skifer" and _distribution_of(name) == "skifer-databricks":
+        raise ModuleNotFoundError(
+            f"`{name}` requires the `{distribution}` distribution: "
+            "`pip install 'skifer-databricks[services]'`.", name=missing,
+        ) from exc
     raise ModuleNotFoundError(
         f"`{name}` ships in the `{distribution}` distribution: "
         f"`{_install_hint(missing, distribution)}` "
         f"(module `{missing}` is not installed).",
         name=missing,
     ) from exc
+
+
+def _require_platform_module(module, feature):
+    """Load a platform helper before a governed operation touches its backend."""
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        _raise_if_distribution_missing(feature, exc)
+        raise
 
 
 def __getattr__(name):
@@ -143,6 +160,7 @@ __all__ = [
     "RuleRegistry",
     "ConfigurationManager",
     "safe_columns",
+    "open_project",
     "setup_notebook",
     "configure_logging",
     "load_schema",

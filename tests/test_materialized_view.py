@@ -11,20 +11,79 @@ import os
 import shutil
 
 import pytest
+from pyspark.sql import functions as F
 
 from skifer.core.context import ExecutionContext
 from skifer.core.core import SkiferEngine
 from skifer.core.interpreter import SchemaInterpreter
 from skifer.core.patterns import PipelinePatterns
+from skifer.core.registry import RuleRegistry
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
     compile_materialized_view_ddl,
     definition_hash,
+    render_mv_schedule,
 )
 from tests.fakes.fake_backend import FakeBackend
 
 
-def _make_engine(backend, *, is_local=False, params=None, is_job=False, is_prod=False):
+def flag_high_value(df):
+    return {"is_high_value": F.when(F.col("amount") >= 1000, 1).otherwise(0)}
+
+
+def test_equivalent_schedule_preserves_definition_hash():
+    select_sql = "SELECT 1"
+    every_string = "EVERY 6 HOURS"
+    every_schedule = {"every": 6, "unit": "hours"}
+    singular_unit_schedule = {"every": 6, "unit": "hour"}
+    permuted_every_schedule = {"unit": "hours", "every": 6}
+    cron_string = "CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'"
+    cron_schedule = {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"}
+    permuted_cron_schedule = {"timezone": "Europe/Paris", "cron": "0 0 6 * * ?"}
+
+    assert definition_hash(select_sql, {"schedule": every_schedule}) == definition_hash(
+        select_sql, {"schedule": every_string}
+    )
+    assert definition_hash(
+        select_sql, {"schedule": permuted_every_schedule}
+    ) == definition_hash(select_sql, {"schedule": every_string})
+    assert definition_hash(
+        select_sql, {"schedule": singular_unit_schedule}
+    ) == definition_hash(select_sql, {"schedule": every_string})
+    assert definition_hash(select_sql, {"schedule": cron_schedule}) == definition_hash(
+        select_sql, {"schedule": cron_string}
+    )
+    assert definition_hash(
+        select_sql, {"schedule": permuted_cron_schedule}
+    ) == definition_hash(select_sql, {"schedule": cron_string})
+    assert render_mv_schedule(cron_schedule) == cron_string
+    assert render_mv_schedule({"cron": "0 0 6 * * ?"}) == "CRON '0 0 6 * * ?'"
+    assert compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": every_schedule}
+    ) == compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": every_string}
+    )
+    assert compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": permuted_cron_schedule}
+    ) == compile_materialized_view_ddl(
+        "gold.mv", select_sql, {"schedule": cron_schedule}
+    )
+    # Frozen hash recalculated from base commit 099f826.
+    assert definition_hash(select_sql, {"schedule": every_string}) == (
+        "7c99989b2b6ed6271ba6374d0a0b36ec7609094b30e289bda22f056f6d1453b4"
+    )
+    assert render_mv_schedule({"every": 1, "unit": "hours"}) == "EVERY 1 HOUR"
+
+
+def _make_engine(
+    backend,
+    *,
+    is_local=False,
+    params=None,
+    is_job=False,
+    is_prod=False,
+    allow_raw_sql=False,
+):
     """Minimal engine with an injected backend (model: tests/test_streaming.py)."""
     engine = object.__new__(SkiferEngine)
     ctx = ExecutionContext()
@@ -38,6 +97,8 @@ def _make_engine(backend, *, is_local=False, params=None, is_job=False, is_prod=
         env_block["params"] = params
     if is_prod:
         env_block["is_production"] = True
+    if allow_raw_sql:
+        env_block["allow_raw_sql"] = True
     engine.config = {"environments": {"local": env_block}}
     engine.schema_suffix = ""
     engine.is_job_execution = is_job
@@ -188,6 +249,31 @@ class TestDdlCompilation:
 # ==============================================================================
 
 class TestMaterializedViewDispatch:
+    def test_legacy_schedule_requires_environment_opt_in_and_warns_once(self):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        schema = _mv_schema(schedule="EVERY 6 HOURS")
+        strict_engine = _make_engine(
+            _backend_with_orders(),
+            params={"sql_warehouse_id": "wh-1"},
+        )
+        with pytest.raises(AuthoringPolicyError, match="free-text schedule"):
+            strict_engine._create_materialized_view(schema, "gold", "fact_orders")
+
+        backend = _backend_with_orders()
+        backend._missing_tables.add("gold.fact_orders")
+        legacy_engine = _make_engine(
+            backend,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
+        with pytest.warns(FutureWarning) as warnings_seen:
+            legacy_engine._create_materialized_view(schema, "gold", "fact_orders")
+
+        assert len(warnings_seen) == 1
+        assert "1 author-SQL gate(s)" in str(warnings_seen[0].message)
+        assert [call[0] for call in backend._mv_calls] == ["create"]
+
     def test_absent_view_is_created(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
@@ -232,7 +318,11 @@ class TestMaterializedViewDispatch:
     def test_schedule_change_alone_triggers_replace(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
-        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        engine = _make_engine(
+            b,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
 
         engine._create_materialized_view(
             _mv_schema(schedule="EVERY 6 HOURS"), "gold", "fact_orders"
@@ -247,7 +337,11 @@ class TestMaterializedViewDispatch:
     def test_refresh_never_skips_the_refresh(self):
         b = _backend_with_orders()
         b._missing_tables.add("gold.fact_orders")
-        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        engine = _make_engine(
+            b,
+            params={"sql_warehouse_id": "wh-1"},
+            allow_raw_sql=True,
+        )
         schema = _mv_schema(refresh="never", schedule="EVERY 6 HOURS")
 
         engine._create_materialized_view(schema, "gold", "fact_orders")
@@ -266,16 +360,33 @@ class TestMaterializedViewDispatch:
         assert [c[0] for c in b._mv_calls] == ["create"]
         assert b._materialized_views["gold.fact_orders"].startswith("CREATE OR REPLACE")
 
-    def test_uncompilable_schema_raises(self):
+    def test_uncompilable_schema_raises(self, monkeypatch):
         """business_rules reach the compiler only via hand-built dicts — still refused."""
         from skifer.core.sql_compiler import SqlCompilationError
 
+        monkeypatch.setattr(RuleRegistry, "_rules", RuleRegistry._rules.copy())
+        RuleRegistry.register_rule()(flag_high_value)
         b = _backend_with_orders()
         engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
         schema = _mv_schema()
         schema["business_rules"] = ["flag_high_value"]
 
-        with pytest.raises(SqlCompilationError):
+        with pytest.raises(
+            SqlCompilationError,
+            match="Python business_rules.*cannot be compiled to SQL",
+        ):
+            engine._create_materialized_view(schema, "gold", "fact_orders")
+        assert b._mv_calls == []
+
+    def test_unavailable_selected_rule_is_refused_before_ddl(self):
+        """A hand-built MV with an unavailable selected rule is refused before DDL."""
+
+        b = _backend_with_orders()
+        engine = _make_engine(b, params={"sql_warehouse_id": "wh-1"})
+        schema = _mv_schema()
+        schema["business_rules"] = ["missing_mv_rule"]
+
+        with pytest.raises(ValueError, match="Business Rule 'missing_mv_rule' not found"):
             engine._create_materialized_view(schema, "gold", "fact_orders")
         assert b._mv_calls == []
 
@@ -497,9 +608,14 @@ aggregate:
     - "total_amount:greater_than:50"
 """
     engine = _make_real_engine(spark)
+    engine.config["environments"]["local"]["allow_raw_sql"] = True
     _cleanup(spark, "mv_e2e", "revenue_by_country")
     try:
-        engine.run_process_to_table(parse_schema(yaml_schema), "mv_e2e", "revenue_by_country")
+        engine.run_process_to_table(
+            parse_schema(yaml_schema, allow_raw_sql=True),
+            "mv_e2e",
+            "revenue_by_country",
+        )
 
         rows = {r["country"]: r for r in spark.table("`mv_e2e`.`revenue_by_country`").collect()}
         assert set(rows) == {"FR"}  # DE totals 30, filtered out by HAVING

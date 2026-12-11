@@ -1,0 +1,30 @@
+{
+  "columns": [
+    "segment",
+    "total_amount",
+    "order_count"
+  ],
+  "rows": [
+    {
+      "segment": null,
+      "total_amount": 600.0,
+      "order_count": 1
+    },
+    {
+      "segment": "core",
+      "total_amount": 625.0,
+      "order_count": 3
+    },
+    {
+      "segment": "enterprise",
+      "total_amount": 1000.0,
+      "order_count": 1
+    },
+    {
+      "segment": "growth",
+      "total_amount": 526.5,
+      "order_count": 3
+    }
+  ],
+  "observables": []
+}

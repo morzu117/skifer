@@ -64,7 +64,7 @@ SQL via `compile_select` and compared, structurally, to the original. The report
 ```json
 {
   "statement_count": 8,
-  "clean_count": 2,
+  "clean_count": 4,
   "statements": [
     {
       "source_path": "examples/24_project_analyzer/legacy_sql/01_stg_orders.sql",
@@ -79,13 +79,12 @@ SQL via `compile_select` and compared, structurally, to the original. The report
 }
 ```
 
-On this corpus, 6 of the 8 statements map and verify cleanly. The other two are reported
-`needs_curation`, never silently dropped or guessed at:
+Statements 01, 02, 03, 04 and 06 verify. Four are clean. Statement 03 also reports
+`not_in_nullable_pitfall` for its nullable `NOT IN` predicate. In 04 and 06 the
+analyzer renders the arithmetic projections as `calc:amount * 1.2` and `calc:amount - cost`.
 
-- `08_kpi_monthly.sql`'s `LAG(total_amount) OVER (ORDER BY order_month)` has no equivalent in the
-  declarative grammar for an arbitrary window function over a result set — a named residue, not a
-  best-effort translation.
-- the same script's trailing `UNION ALL` (the YTD row) is reported the same way.
+Three statements require curation before splitting. Statements 05 and 08 report
+`union_requires_multi_schema`, and 07 reports `subquery_in_select`.
 
 A residue always names the construct (`code`, `message`, whether it is `blocking`) — it never
 contains a table name, a filter value, or anything else specific to the data, so a report is safe to
@@ -98,7 +97,8 @@ proposed intermediate table, or an inlined fragment, plus a Mermaid dependency g
 skifer analyze "examples/24_project_analyzer/legacy_sql/*.sql" --dry-run --split --format json
 ```
 
-`08_kpi_monthly.sql`'s two CTEs (`latest_snapshot`, `monthly`) become split units this way, and the
+The split report lists three partials (two customer branches and `monthly`) and inlines
+`latest_snapshot`. The
 scalar subquery it shares, byte-for-byte, with `07_gold_margin_v2.sql` is flagged as an
 intermediate-table candidate — both scripts should read one materialized total instead of repeating
 the same query.
@@ -144,10 +144,10 @@ and a hash of the source it was generated from — the same managed-file pattern
 | `4` | `--emit` found an existing file without the `project_analyzer` marker and left it untouched. |
 | `5` | `analyze parity` found a measured discrepancy against the legacy table (§6). |
 
-Running `examples/24_project_analyzer/run.py` end to end prints exactly this: `--emit` on the sample
-corpus exits `2` (two residues — the LAG window function and the divergent margin formulas — are
-expected on this corpus, not a bug), while the artifacts that *could* be derived deterministically
-are still written.
+On this corpus `--emit` exits `2`. It skips three unattached partials and four bare SELECT
+branches from 05 and 08. It writes seven YAML drafts (the three staging tables, the enriched
+orders table, the shared total and both gold margins) plus `rules/_generated/country.py`.
+Each gold draft keeps its own margin formula.
 
 ## 5. Notebook and query-history front-ends
 

@@ -142,6 +142,10 @@ def generate_json_schema() -> dict:
                 "description": "Seed for a semantic model generated alongside this pipeline (Plan 29).",
                 "$ref": "#/$defs/SemanticSeedDef",
             },
+            "observability": {
+                "description": "Additional data-quality checks evaluated on the pipeline output.",
+                "$ref": "#/$defs/ObservabilityDef",
+            },
         },
         "$defs": {
             # ------------------------------------------------------------------
@@ -334,6 +338,107 @@ def generate_json_schema() -> dict:
                         },
                     ]
                 },
+            },
+            # ------------------------------------------------------------------
+            # Observability (Plan 50.3)
+            # ------------------------------------------------------------------
+            "ObservabilityDef": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "freshness": {"$ref": "#/$defs/FreshnessCheckDef"},
+                    "volume": {"$ref": "#/$defs/VolumeCheckDef"},
+                    "schema_drift": {"$ref": "#/$defs/SchemaDriftCheckDef"},
+                    "custom_checks": {
+                        "type": "array",
+                        "items": {"$ref": "#/$defs/CustomCheckDef"},
+                    },
+                },
+            },
+            "FreshnessCheckDef": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "max_delay": {"type": "string", "minLength": 1},
+                    "timestamp_column": {"type": "string", "minLength": 1},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["info", "warning", "critical"],
+                    },
+                },
+            },
+            "VolumeCheckDef": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "min_rows": {"type": "integer", "minimum": 0},
+                    "max_rows": {"type": "integer", "minimum": 0},
+                    "variation_threshold": {"type": "number", "minimum": 0},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["info", "warning", "critical"],
+                    },
+                },
+            },
+            "SchemaDriftCheckDef": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "enabled": {"type": "boolean"},
+                    "severity": {
+                        "type": "string",
+                        "enum": ["info", "warning", "critical"],
+                    },
+                },
+            },
+            "CustomCheckDef": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["sql"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "sql": {"type": "string", "minLength": 1},
+                            "expect": {
+                                "type": ["string", "number", "boolean", "null"],
+                            },
+                            "severity": {
+                                "type": "string",
+                                "enum": ["info", "warning", "critical"],
+                            },
+                            "name": {"type": "string", "minLength": 1},
+                        },
+                    },
+                    {
+                        "type": "object",
+                        "required": ["name", "violations"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "violations": {
+                                "oneOf": [
+                                    {
+                                        "allOf": [
+                                            {"$ref": "#/$defs/FilterList"},
+                                            {"minItems": 1},
+                                        ]
+                                    },
+                                    {
+                                        "allOf": [
+                                            {"$ref": "#/$defs/FilterMapping"},
+                                            {"minProperties": 1},
+                                        ]
+                                    },
+                                ]
+                            },
+                            "max_violations": {"type": "integer", "minimum": 0},
+                            "severity": {
+                                "type": "string",
+                                "enum": ["warning", "critical"],
+                            },
+                        },
+                    },
+                ]
             },
             # ------------------------------------------------------------------
             # Column operation
@@ -643,11 +748,42 @@ def generate_json_schema() -> dict:
                                 "description": "Merge-key columns — required with write_mode: upsert.",
                             },
                             "schedule": {
-                                "type": "string",
                                 "description": (
-                                    "materialized_view only — refresh schedule, e.g. "
-                                    "'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                                    "materialized_view only — a structured refresh schedule is "
+                                    "preferred; legacy schedule strings remain accepted."
                                 ),
+                                "oneOf": [
+                                    {
+                                        "type": "string",
+                                        "description": (
+                                            "Legacy schedule, e.g. 'EVERY 6 HOURS' or "
+                                            "\"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                                        ),
+                                    },
+                                    {
+                                        "type": "object",
+                                        "required": ["every", "unit"],
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "every": {"type": "integer", "minimum": 1},
+                                            "unit": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "hour", "hours", "day", "days", "week", "weeks"
+                                                ],
+                                            },
+                                        },
+                                    },
+                                    {
+                                        "type": "object",
+                                        "required": ["cron"],
+                                        "additionalProperties": False,
+                                        "properties": {
+                                            "cron": {"type": "string", "minLength": 1},
+                                            "timezone": {"type": "string", "minLength": 1},
+                                        },
+                                    },
+                                ],
                             },
                             "comment": {
                                 "type": "string",

@@ -32,6 +32,8 @@ src/skifer/
     spark_backend.py   # SparkBackend — Databricks / local PySpark (single runtime backend)
     spark_connector.py # Shared connector-contract adapter over SparkBackend (Plan 47)
     constants.py       # VALID_SOURCE_TYPES and shared constants
+  databricks/
+    warehouse.py       # Databricks SQL warehouse connector over a borrowed DB-API connection
   sinks/
     jdbc.py            # JDBCSink — postgres/jdbc sink: block (run_process_to_table only)
   observability/
@@ -51,6 +53,8 @@ src/skifer/
     metadata_index.py  # Spark-free pipeline indexing and cross-pipeline lineage (Plan 31)
     incidents.py       # Incident state machine, recovery, owner/downstream routing (Plan 31)
     audit.py           # Spark-free governance coverage audit (Plan 31)
+    certified_publisher.py   # CertifiedPublisher, publish_certified and the Spark adapter
+    certified_conformance.py # Shared publisher conformance kit and profile tests
     store_backend.py   # Narrow governed-store persistence protocols (Plan 47)
   lineage/
     tracker.py         # LineageTracker/LineageGraph — static column-level lineage (no Spark)
@@ -124,6 +128,7 @@ src/skifer/
     identity.py        # LocalIdentity; authority never comes from a request
     execution.py       # Session, async jobs and bounded ResultView
     container.py       # Spark-lazy local service composition root
+    binding.py         # Operator-selected connector, certification store and optional runtime
   api/
     app.py             # Lazy FastAPI factory; loopback local API over services/
     security.py        # One named scope dependency per business route
@@ -183,8 +188,11 @@ pytest                             # run full test suite
 pytest tests/test_core.py          # single file
 ruff check src/                    # lint
 pip install -e ".[dev]"            # dev mode
+pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 pip install -e ".[llm-anthropic]"  # with LLM support (also: llm-openai, llm-google, semantic-full)
-pip install "skifer-databricks[serving]" # MLflow 3 + OpenAI + Connect + bare engine; never with skifer-engine[spark]
+pip install skifer-databricks            # SQL DB-API driver and language core
+pip install "skifer-databricks[services]" # governed layer and workspace SDK
+pip install "skifer-databricks[serving]" # services + MLflow 3 + OpenAI + Connect + bare engine; never with skifer-engine[spark]
 pip install -e ".[api]"            # FastAPI + Uvicorn for the loopback local API
 pip install -e ".[docs]"           # mkdocs + material theme
 mkdocs build --strict              # build the site; must stay warning-free
@@ -809,6 +817,8 @@ avec seuil CI optionnel).
 `is_null`, `is_not_null`, `like`, `not_like`, `sql`
 
 ### `select_final` operations
+
+`calc:arithmetic` and `bool:true|false` are value operations.
 `cast:type`, `upper`, `lower`, `trim`, `round:N`, `abs`, `length`, `to_date:fmt`,  
 `ceil`,  
 `nvl:val`, `coalesce:val`, `lit:val`, `expr:sql`, `split:sep,idx`, `substring:start,len`,  
@@ -844,7 +854,12 @@ RuleRegistry.list_loaders()  # list registered loaders
 - `engine.explain_rules(schema_dict)` prints a static redundancy report (OVERWRITE, SHARED_READ, DUPLICATE_EXPR, PHOTON_BREAKING, COMPLEXITY_HIGH) without executing anything.
 
 ### Governance
-`allow_raw_sql: false` on an environment in `config.yaml` disables `expr:` operations and the `sql` filter operator in that environment.
+Authoring is strict by default: absent or boolean `allow_raw_sql: false` rejects `expr:`, the
+`sql` filter operator, legacy custom SQL checks, loader `filter_expr`, and free-text MV schedules
+before any namespace, sandbox clone, read, staging write, table write, or DDL. Only boolean
+`allow_raw_sql: true` on the operator-controlled environment restores legacy syntax, with one
+warning per affected run; it grants no connector capability. Inventory with `skifer lint [--json]`
+and follow `docs/strict_authoring.md`.
 
 ### QueryResolver (agentic layer)
 Builds SQL **only from names defined in semantic YAML models** — never raw SQL. Unknown names raise `SemanticQueryError` with Levenshtein suggestions.
@@ -965,6 +980,8 @@ The plan must include: context, phased steps with files to create/modify, risk a
 | [Skifer multi-plateforme : cœur SQL-first, connecteurs, découpe (Plan 46)](docs/roadmap/46_multi_platform_plan.md) | `feat/plan46-multi-platform` (plan), `feat/plan46-46.0-foundations` | **Implémenté (46.0–46.7).** Écarts : 46.6 a été livré sans run d'intégration Snowflake réel ; la suite du découpage des wheels relève du Plan 47. |
 | [Frontières des wheels, contrat de connecteur partagé, durcissement du compilateur (Plan 47)](docs/roadmap/47_wheel_boundaries_plan.md) | PRs [#60](https://github.com/morzu117/skifer/pull/60), [#61](https://github.com/morzu117/skifer/pull/61), [#62](https://github.com/morzu117/skifer/pull/62), puis `feat/plan47-d-docs` | **Implémenté (47.0–47.21).** Durcissement du compilateur, contrat/orchestration/kit de conformité v1 partagés, frontières des wheels par rôle et plateforme, puis documentation synchronisée. Connecteurs : `skifer-duckdb` PR #1 et `skifer-snowflake` PR #1. |
 | [Skifer sur Microsoft Fabric : cible T-SQL, connecteur `skifer-fabric`, moteur sur Lakehouse (Plan 48)](docs/roadmap/48_fabric_plan.md) | `feat/plan48-a-core-tsql` (lot A), `feat/plan48-b-connector` (lot B local) | **Lot A implémenté ; lot B implémenté hors ligne dans le dépôt local `skifer-fabric`, non poussé et non publié.** Les lots C et D restent bloqués par l'accès Fabric ; aucun Warehouse réel n'a été exécuté et D4 interdit la publication avant 48.9. |
+| [Skifer agnostique de la plateforme : même contrat pour Databricks, composition neutre, gouvernance portable (Plan 49)](docs/roadmap/49_platform_agnostic_plan.md) | `feat/plan49-m3` | 49.0–49.12 implémentés. M0 corrige les contrôles existants, M1 qualifie le warehouse (PR #75 ouverte), M2 livre la liaison opérateur et la CLI (PR #76 ouverte). M3 et sa clôture documentaire sont sur `feat/plan49-m3`. Le pilote 49.11 est dans `skifer-duckdb`, branche poussée `feat/plan49-49.11-certified`, en attente de PR. |
+| [Écrire un projet Skifer : no-SQL strict, point d'entrée unique, kit pour l'IA et l'humain (Plan 50)](docs/roadmap/50_authoring_kit_plan.md) | `docs/plan50-usage-kit` (plan, empilée sur le Plan 49) | **Proposé le 4 décembre 2026 ; décisions D1 – D7 arbitrées les 4 et 5 décembre — plan clos, aucun code écrit ; premier point : 50.1.** Cadrage arrêté : no-SQL strict par défaut dans la bibliothèque, `sql:` sémantique intact, aucune cible nouvelle. 12 points en quatre jalons : J1 premier exemple public corrigé et mesure de base des agents ; J2 politique du langage centralisée, check déclaratif `custom_checks[].violations`, contrôle statique des règles, `skifer lint`, puis bascule du défaut ; J3 `open_project()` / `run_from_yaml()` / `preview()` sur la liaison de 49.7, la plateforme étant désignée par une variable non commitée `SKIFER_PROVIDER` et un bloc `providers:` de `config.yaml` ; J4 `skifer guide`, `skifer init` et campagne Claude Code + Codex. J1 et J2 ne dépendent d'aucun point du Plan 49. Élaboré en binôme Claude + Codex `gpt-6.2-astra`. |
 | [Liaison Atlas ↔ Skifer : contrat d'export, sens protégé par le moteur, certification liée à la définition (Plan 51)](docs/roadmap/51_atlas_liaison_plan.md) | `docs/plan51-atlas-liaison` | **Proposé le 9 décembre 2026, relu par le lab (PASS), décisions D1 – D9 arbitrées (recommandations retenues).** Aucun code ; implémentation par une chaîne séparée. |
 
 ## Key files
@@ -984,72 +1001,20 @@ Use /browse from gstack for all web browsing. Never use mcp__claude-in-chrome__*
 Available skills: /office-hours, /plan-ceo-review, /plan-eng-review, /plan-design-review,
 /design-consultation, /design-shotgun, /design-html, /review, /ship, /land-and-deploy,
 /canary, /benchmark, /browse, /open-gstack-browser, /qa, /qa-only, /design-review,
-/setup-browser-cookies, /setup-deploy, /setup-gbrain, /sync-gbrain, /retro, /investigate,
+/setup-browser-cookies, /setup-deploy, /retro, /investigate,
 /document-release, /document-generate, /codex, /cso, /autoplan, /pair-agent, /careful, /freeze,
 /guard, /unfreeze, /gstack-upgrade, /learn.
 
-**GBrain (persistent context).** This repo is registered as the isolated
-`skifer` source in the local shared brain. Run GBrain sync after
-significant workflow/documentation changes. Prefer `gbrain search` over grep for
-semantic documentation and workflow lookups; use `gbrain code-def` /
-`gbrain code-refs` once a code-aware sync pack is active for this source.
-The `## GBrain Search Guidance` block below is written/refreshed automatically by /sync-gbrain.
+**Memory and code index (aid).** Phase pages, cross-project lessons and the structural
+index go through the local `aid` daemon: MCP tools `memory_*` / `index_*` for the main
+agent, the `aid mem …` and `codegraph` CLIs otherwise. The « Chaîne agent » block below,
+rendered by `/sync`, is the reference for how to call them and when.
 
-## GBrain Search Guidance (configured by /sync-gbrain)
-<!-- gstack-gbrain-search-guidance:start -->
-
-GBrain is set up and synced on this machine. The agent should prefer gbrain
-over Grep when the question is semantic or when you don't know the exact
-identifier yet.
-
-**This worktree is pinned to a worktree-scoped code source** via the
-`.gbrain-source` file in the repo root (kubectl-style context).
-`gbrain code-def`, `code-refs`, `code-callers`, `code-callees`, `search`, and
-`query` from anywhere under this worktree route to that source by default —
-no `--source` flag needed (gbrain >= 0.41.38.0; on older gbrain the call-graph
-commands need `--source "$(cat .gbrain-source)"`). Conductor sibling worktrees
-of the same repo each have their own pin and their own indexed pages, so
-semantic results match the code on disk here.
-
-Call-graph queries (`code-callers`/`code-callees`) also need the graph to be
-built first — run `/sync-gbrain --dream` (or `--full`) if they return
-`count: 0`. This only works if this source's gbrain schema pack extracts code
-symbols; on a non-code-aware pack `--dream` completes but the graph stays empty
-and reports a WARN. `code-def`/`code-refs` need the same extraction.
-
-Two indexed corpora available via the `gbrain` CLI:
-- This worktree's code (auto-pinned via `.gbrain-source`).
-- `~/.gstack/` curated memory (registered as `gstack-brain-<user>` source via
-  the existing federation pipeline).
-
-Prefer gbrain when:
-- "Where is X handled?" / semantic intent, no exact string yet:
-    `gbrain search "<terms>"` or `gbrain query "<question>"`
-- "Where is symbol Y defined?" / symbol-based code questions:
-    `gbrain code-def <symbol>` or `gbrain code-refs <symbol>`
-- "What calls Y?" / "What does Y depend on?":
-    `gbrain code-callers <symbol>` / `gbrain code-callees <symbol>`
-- "What did we decide last time?" / past plans, retros, learnings:
-    `gbrain search "<terms>" --source gstack-brain-<user>`
-
-Grep is still right for known exact strings, regex, multiline patterns, and
-file globs. Run `/sync-gbrain` after meaningful code changes; for ongoing
-auto-sync across all worktrees, run `gbrain autopilot --install` once per
-machine — gbrain's daemon handles incremental refresh on a schedule.
-
-Safety: don't run `/sync-gbrain` while `gbrain autopilot` is active — the
-orchestrator refuses destructive source ops when it detects a running autopilot
-to avoid racing it (#1734). Prefer registering user repos with `gbrain sources
-add --path <dir>` (no `--url`): URL-managed sources can auto-reclone, and the
-sync code walk for them requires an explicit `--allow-reclone` opt-in.
-
-<!-- gstack-gbrain-search-guidance:end -->
-
-<!-- agentkit:start 0.5.3 -->
+<!-- agentkit:start 0.9.3 -->
 
 ## Chaîne agent — skifer
 
-Rendu depuis agent-kernel 0.5.3. Ne pas éditer à la main :
+Rendu depuis agent-kernel 0.9.3. Ne pas éditer à la main :
 toute modification est écrasée au prochain `/sync`. Pour changer ce bloc,
 modifier le noyau ou `agent.yml`.
 
@@ -1058,16 +1023,16 @@ modifier le noyau ou `agent.yml`.
 Pour une question donnée, il y a **exactement un** premier point d'entrée.
 Interroger deux sources « au cas où » double le coût au lieu de le diviser.
 
-| La question porte sur | Premier appel | Interdit |
-|---|---|---|
-| Ce que le code fait, où c'est défini, qui appelle quoi, impact d'un changement | `codegraph_explore` | grep, lecture de fichier, sous-agent d'exploration |
-| Pourquoi une décision, ce qui a été tenté, l'état d'un cycle | `gbrain search` | relire l'historique git |
-| Comment on travaille, quelle phase fait quoi | ce bloc | tout appel |
-| Rien ne répond | lecture directe | — |
+| La question porte sur                                                          | Premier appel                            | Interdit                                           |
+| ------------------------------------------------------------------------------ | ---------------------------------------- | -------------------------------------------------- |
+| Ce que le code fait, où c'est défini, qui appelle quoi, impact d'un changement | `index_explore` | grep, lecture de fichier, sous-agent d'exploration |
+| Pourquoi une décision, ce qui a été tenté, l'état d'un cycle                   | `aid mem search`           | relire l'historique git                            |
+| Comment on travaille, quelle phase fait quoi                                   | ce bloc                                  | tout appel                                         |
+| Rien ne répond                                                                 | lecture directe                          | —                                                  |
 
 **Deux règles à ne pas violer :**
 
-Le source rendu par `codegraph_explore` est **déjà lu**.
+Le source rendu par `index_explore` est **déjà lu**.
 Ne pas le re-vérifier au grep.
 
 **Ne jamais déléguer l'exploration du code à un sous-agent.** L'index n'aide
@@ -1112,11 +1077,11 @@ en mémoire avant la fin de la phase.
 
 | Phase | Lit | Écrit |
 |---|---|---|
-| plan | la demande, `lesson:` pertinents, l'index structurel | `skifer:plan:<task>` |
-| dev | `skifer:plan:<task>`, l'index structurel | `skifer:dev-handoff:<task>` |
-| review | `skifer:plan:<task>`, `skifer:dev-handoff:<task>`, le diff, l'index structurel | `skifer:review:<task>` |
-| triage | `skifer:review:<task>` | rien — elle route |
-| retro | les trois pages du cycle | `skifer:retro:<cycle>`, et zéro ou plusieurs `lesson:<domaine>:<slug>` |
+| plan | la demande, `lesson/` pertinents, l'index structurel | `skifer/plan/<task>` |
+| dev | `skifer/plan/<task>`, l'index structurel | `skifer/dev-handoff/<task>` |
+| review | `skifer/plan/<task>`, `skifer/dev-handoff/<task>`, le diff, l'index structurel | `skifer/review/<task>` |
+| triage | `skifer/review/<task>` | rien — elle route |
+| retro | les trois pages du cycle | `skifer/retro/<cycle>`, et zéro ou plusieurs `lesson/<domaine>/<slug>` |
 
 Les agents ne s'échangent rien latéralement — ils se coordonnent par les
 pages mémoire, par git et par le document de plan. L'orchestrateur lance les
@@ -1195,22 +1160,22 @@ Le reste se déroule et se présente à la fin.
 
 ```
 skifer — pages cycliques du projet
-  skifer:plan:<task>
-  skifer:dev-handoff:<task>
-  skifer:review:<task>
-  skifer:retro:<cycle>
+  skifer/plan/<task>
+  skifer/dev-handoff/<task>
+  skifer/review/<task>
+  skifer/retro/<cycle>
 
-lessons — espace partagé, transverse
-  lesson:<domaine>:<slug>
+lesson — espace partagé, transverse
+  lesson/<domaine>/<slug>
 ```
 
 `<task>` est un slug stable sur tout le cycle : il relie les quatre pages.
 
-Les pages préfixées `skifer:` sont cycliques et se purgent une
-fois la rétro faite. Les pages `lesson:` sont **transverses, sans préfixe
+Les pages préfixées `skifer/` sont cycliques et se purgent une
+fois la rétro faite. Les pages `lesson/` sont **transverses, sans préfixe
 projet, et écrites dans un espace partagé** — c'est la seule couche qui
 s'accumule, et la seule façon qu'une leçon apprise ici serve ailleurs. Une
-`lesson:` écrite dans l'espace du projet est une leçon perdue. Seule la phase
+`lesson/` écrite dans l'espace du projet est une leçon perdue. Seule la phase
 retro y écrit.
 
 ### Capacités
@@ -1220,70 +1185,118 @@ retro y écrit.
 **Appel**
 
 ```
-codegraph_explore    (MCP, agent principal)
-codegraph explore    (CLI, sous-agents et harnais sans MCP)
+index_explore { query }               (MCP « aid », agent principal)
+codegraph explore <recherche>         (CLI, sous-agents et harnais sans MCP)
 ```
 
-Un appel rend le source verbatim des symboles pertinents groupés par fichier,
-les chemins d'appel entre eux — sauts de dispatch dynamique inclus — et un
-résumé du rayon d'impact.
+`index_explore` rend un texte libre (jamais du JSON) : le sens du code plutôt qu'un nom
+exact. Derrière, le daemon porte la capacité `structural_index` du kernel pour le worktree
+du sujet courant — un seul serveur MCP (`aid`) pour la mémoire et l'index, plus besoin
+d'installer le MCP `codegraph` tiers. Celui-ci (`codegraph_explore` et le reste de sa
+surface) reste toléré en transition, worktree par worktree, tant qu'il est déjà enregistré
+quelque part.
 
 Le reste de la surface, par ordre d'utilité :
 
-```bash
-codegraph impact <symbole>       # ce qu'un changement de ce symbole touche
-codegraph affected <fichiers…>   # les fichiers de test concernés
-codegraph callers <symbole>      # qui l'appelle
-codegraph callees <symbole>      # ce qu'il appelle
-codegraph node <symbole|fichier> # un symbole et sa trace d'appels
-codegraph query <recherche>      # trouver un symbole par son nom
-codegraph context <tâche…>       # symboles et relations pour une tâche
 ```
+index_impact { symbol, depth? }        # ce qu'un changement de ce symbole touche
+index_affected { files }               # les fichiers de test concernés
+index_callers { symbol, limit? }       # qui l'appelle
+index_symbols { query, kind?, limit? } # trouver un symbole par son nom
+index_status {}                        # moteur, fraîcheur, nombre de fichiers en retard
+```
+
+Les relations rendues portent `provenance` : `candidate` pour codegraph (tree-sitter, pas
+de type-checker — homonymes fusionnés dans `callers`), `heuristic` pour ce qu'il synthétise
+par convention. Un futur moteur fondé sur le type-checker rendra `exact`.
 
 **Par phase**
 
+<!-- prettier-ignore -->
 | Phase | Usage |
 |---|---|
-| plan | `codegraph impact <symbole>` → le rayon d'impact va dans la page de plan |
-| dev | `codegraph_explore` pour comprendre avant de modifier |
-| review | `codegraph affected` → les tests à faire tourner ; comparaison du diff au rayon déclaré |
+| plan | `index_impact` → le rayon d'impact va dans la page de plan |
+| dev | `index_explore` pour comprendre avant de modifier |
+| review | `index_affected` → les tests à faire tourner ; comparaison du diff au rayon déclaré |
 
 **Contraintes**
 
-**Le source rendu est déjà lu.** Ne pas le re-vérifier au grep.
+**Le résultat est dérivé du code : il ne se note jamais en mémoire.** Règle du kernel,
+reprise dans la description de chaque outil `index_*`.
 
 **Ne jamais déléguer l'exploration à un sous-agent.** L'outil n'aide que
 s'il est interrogé directement.
 
-**Bannière de péremption.** Après une écriture de fichier, une fenêtre courte
-existe pendant laquelle l'index n'a pas rattrapé. Les réponses portent alors
-une bannière nommant les fichiers en attente — la lire et ouvrir le fichier
-directement quand elle apparaît.
+**Index indisponible.** Moteur coupé, binaire absent ou délai dépassé rendent tous le même
+texte, `isError` « index indisponible : lecture directe » — lire le fichier directement
+plutôt qu'insister. `index_status` porte `stale` et le nombre de fichiers en retard quand
+l'index n'a pas rattrapé une écriture récente.
 
-#### `memory` — gbrain
+#### `memory` — aid
 
 **Appel**
 
 ```bash
-gbrain search "<termes>" --source <source>          # recherche par mots-clés
-gbrain query "<question>" --source <source>         # recherche hybride
-gbrain put <slug> --content "…" --source <source>   # écrire une page
-echo "<contenu>" | gbrain put <slug> --source <source>
+aid mem get <slug>                                   # lire une page
+echo "<contenu>" | aid mem put <slug> --append       # compléter une page de phase
+echo "<contenu>" | aid mem put <slug>                # créer (refus si elle existe)
+aid mem search "<termes>" --scope <namespace>        # <namespace> + lesson/
+aid mem search "<termes>" --scope all                # tous projets
+aid mem list <namespace>/plan/                       # énumérer
 ```
 
-Avant d'écrire, chercher : une page existante sur le même sujet se met à jour
-plutôt que de se dupliquer.
+MCP : `aid mcp` expose `memory_get`, `memory_put`, `memory_search`,
+`memory_list` ; l'agent principal l'utilise quand il est déclaré, les agents
+sans MCP utilisent le CLI. Les deux appellent le même daemon ; **n'utiliser
+qu'un seul des deux dans une même phase**.
+
+| Code | Signification                                                                       |
+| ---- | ----------------------------------------------------------------------------------- |
+| 0    | Succès                                                                              |
+| 2    | Conflit de révision (`put` sans option sur une page existante)                      |
+| 3    | Page absente (`get`, `rm`)                                                          |
+| 4    | Daemon injoignable                                                                  |
+| 5    | Écriture interdite (hors du namespace du workspace, ou `lesson/` hors rôle `retro`) |
+
+**Par phase**
+
+| Phase  | Lit                                                                                    | Écrit                                                                             |
+| ------ | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| plan   | `aid mem search "<domaine>" --scope <namespace>` (leçons), puis `get` des pages citées | `put <namespace>/plan/<task>` (`--append` si elle existe)                         |
+| dev    | `get <namespace>/plan/<task>`                                                          | `put <namespace>/dev-handoff/<task> --append`                                     |
+| review | `get` plan et dev-handoff                                                              | `put <namespace>/review/<task> --append`                                          |
+| retro  | `get` des trois pages                                                                  | `put <namespace>/retro/<cycle>` ; zéro ou plusieurs `put lesson/<domaine>/<slug>` |
 
 **Contraintes**
 
-**Rien de dérivable du code.** C'est la règle qui détermine si la mémoire
-reste utile ou pourrit. Voir `policy/routing.md`.
+**Une page de phase se complète, elle ne se remplace pas.** Une même tâche
+connaît plusieurs lancements de la même phase — re-dev après review, point du
+plan livré par un second agent. Sans option, `aid mem put` sur une page
+existante refuse (`revision_conflict`) : c'est voulu. `--append` est le geste
+normal, il ajoute le contenu à la fin, atomiquement, sans toucher à ce qu'un
+lancement précédent a écrit. `--force` est réservé à l'humain — un agent qui
+l'utilise réécrit le travail d'un autre lancement sans rien demander
+(incident constaté sous l'ancien adaptateur mémoire le 2026-09-24, cycle `site-commercialisation` :
+un `--force` avait effacé le handoff du lancement précédent).
 
-**Écriture aux frontières de phase seulement.** Pas d'écriture opportuniste
-en cours de travail — ça produit du volume sans validation.
+**Rien de dérivable du code.** Voir `policy/routing.md`.
 
-**`lesson:` en rétro uniquement.** Aucune autre phase ne touche à l'espace
-transverse.
+**Écriture aux frontières de phase seulement.** Pas d'écriture opportuniste en
+cours de travail — ça produit du volume sans validation.
+
+**`lesson/` en rétro uniquement**, et au format atomique de
+`policy/namespace.md` : une affirmation, un frontmatter, quinze lignes au
+plus.
+
+**Scope à l'appel.** `--scope <namespace>` est le défaut d'une phase : il
+cherche dans `<namespace>` et dans `lesson/`. `--scope all` se justifie dans
+le handoff — il coûte plus et ramène du bruit.
+
+**Repli déclaré.** Code 4 (daemon injoignable) : lire
+`~/.aid/memory/<slug>.md` directement, pas de recherche, le dire dans le
+handoff. Ne jamais écrire ce fichier à la main : une écriture hors daemon
+n'est pas indexée et sera écrasée au prochain `aid mem reindex` si elle n'est
+pas commitée.
 
 #### `dev_agent` — codex
 
@@ -1299,9 +1312,9 @@ chaîne parce qu'il ne produit aucune erreur — juste une attente.
 
 **Par phase**
 
-| Phase | Usage |
-|---|---|
-| dev | l'intégralité de la phase |
+| Phase | Usage                     |
+| ----- | ------------------------- |
+| dev   | l'intégralité de la phase |
 
 **Contraintes**
 
@@ -1330,7 +1343,7 @@ rm -f /tmp/rev.txt
 |---|---|
 | `-p` | one-shot programmatique |
 | `--tools ""` | aucun outil intégré : un seul tour, garde-fou anti-exploration |
-| `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` | aucun serveur MCP : sans lui, les schémas d'outils MCP de l'opérateur (gbrain, codegraph…) entrent dans le contexte et font exploser le budget avant le premier mot (mesuré : 0,58 $ pour un « PONG », contre 0,04 $) |
+| `--strict-mcp-config --mcp-config '{"mcpServers":{}}'` | aucun serveur MCP : sans lui, les schémas d'outils MCP de l'opérateur (aid, codegraph…) entrent dans le contexte et font exploser le budget avant le premier mot (mesuré : 0,58 $ pour un « PONG », contre 0,04 $) |
 | `--model <MODEL>` | `claude-sonnet-5` pour une review standard (~0,07 $ pour un commit de taille courante) ; `claude-opus-5` sur un diff transverse |
 | `--output-format json` | enveloppe JSON ; les findings sont dans le champ `result`, le coût dans `total_cost_usd` |
 | `--max-budget-usd` | garde-fou budget (`guardrails.max_price` du manifeste) — dépassé, `subtype` vaut `error_max_budget_usd` et `result` est nul : relancer avec un diff plus court, pas un budget plus haut |

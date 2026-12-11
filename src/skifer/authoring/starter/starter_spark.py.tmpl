@@ -1,0 +1,27 @@
+"""Open the historical Spark runtime with this project's configuration."""
+
+from contextlib import ExitStack
+from pathlib import Path
+
+from skifer.services.binding import open_spark_binding
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+
+def open_binding():
+    with ExitStack() as cleanup:
+        binding = open_spark_binding(PROJECT_ROOT / "config.yaml")
+        cleanup.callback(binding.close)
+        destination = binding.resolve_destination("bronze", "orders")
+        if not binding.runtime.spark.catalog.tableExists(destination):
+            binding.runtime.run_from_yaml(
+                str(PROJECT_ROOT / "schemas/bronze/orders.yaml"), target_layer="bronze",
+                params={"orders_file": str(PROJECT_ROOT / "starter_data/orders.csv")},
+            )
+        cleanup.pop_all()
+        return binding
+
+
+if __name__ == "__main__":
+    open_binding().close()

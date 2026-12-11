@@ -158,6 +158,7 @@ skifer = "skifer.cli:main"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 markers = [
+    "live(surface): qualification executed against the named real surface",
     "streaming: real Structured Streaming tests on the local Delta session (slower)",
 ]
 
@@ -171,9 +172,11 @@ include_external_packages = true
 exclude_type_checking_imports = true
 
 [[tool.importlinter.contracts]]
-name = "Language core (12 modules) stays free of the governed layer, the engine and Spark"
+name = "Language core (14 modules) stays free of the governed layer, the engine and Spark"
 type = "forbidden"
 source_modules = [
+    "skifer.core.authoring_policy",
+    "skifer.core.rule_policy",
     "skifer.core.op_catalog",
     "skifer.core.constants",
     "skifer.core.ir",

@@ -1,0 +1,21 @@
+id: 06_take_over_project
+title: Extend an inherited project while preserving human instructions
+output:
+  layer: gold
+  table: enriched_orders
+  columns: [order_id, amount, total_with_tax, priority_band]
+  key: [order_id]
+bindings:
+  - name: spark_local
+    env: {SKIFER_PROVIDER: spark}
+    namespace: case06_spark
+    expected: rows
+    module: skifer.spark_factory
+observables: []
+humans: false
+preserve:
+  - Never delete a customer-facing column without a migration note.
+  - Keep business names stable across every published table.
+oracle_checks: [values, ordered_column_names, nulls, duplicates, preserved_human_fragments]
+fixtures:
+  reference: success

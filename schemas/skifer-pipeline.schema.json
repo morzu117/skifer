@@ -98,6 +98,10 @@
     "semantic": {
       "description": "Seed for a semantic model generated alongside this pipeline (Plan 29).",
       "$ref": "#/$defs/SemanticSeedDef"
+    },
+    "observability": {
+      "description": "Additional data-quality checks evaluated on the pipeline output.",
+      "$ref": "#/$defs/ObservabilityDef"
     }
   },
   "$defs": {
@@ -425,8 +429,180 @@
         ]
       }
     },
+    "ObservabilityDef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "freshness": {
+          "$ref": "#/$defs/FreshnessCheckDef"
+        },
+        "volume": {
+          "$ref": "#/$defs/VolumeCheckDef"
+        },
+        "schema_drift": {
+          "$ref": "#/$defs/SchemaDriftCheckDef"
+        },
+        "custom_checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CustomCheckDef"
+          }
+        }
+      }
+    },
+    "FreshnessCheckDef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_delay": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        }
+      }
+    },
+    "VolumeCheckDef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "variation_threshold": {
+          "type": "number",
+          "minimum": 0
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        }
+      }
+    },
+    "SchemaDriftCheckDef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "critical"
+          ]
+        }
+      }
+    },
+    "CustomCheckDef": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "sql"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "sql": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expect": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "critical"
+              ]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "name",
+            "violations"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "violations": {
+              "oneOf": [
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/FilterList"
+                    },
+                    {
+                      "minItems": 1
+                    }
+                  ]
+                },
+                {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/FilterMapping"
+                    },
+                    {
+                      "minProperties": 1
+                    }
+                  ]
+                }
+              ]
+            },
+            "max_violations": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "warning",
+                "critical"
+              ]
+            }
+          }
+        }
+      ]
+    },
     "ColumnOpString": {
-      "description": "Column operation string \u2014 e.g. 'cast:double', 'round:2', 'upper'. Known op names: ['abs', 'cast', 'ceil', 'coalesce', 'col', 'else', 'expr', 'length', 'lit', 'lower', 'nvl', 'round', 'split', 'substring', 'then', 'to_date', 'trim', 'upper', 'when'].",
+      "description": "Column operation string \u2014 e.g. 'cast:double', 'round:2', 'upper'. Known op names: ['abs', 'bool', 'calc', 'cast', 'ceil', 'coalesce', 'col', 'else', 'expr', 'length', 'lit', 'lower', 'nvl', 'round', 'split', 'substring', 'then', 'to_date', 'trim', 'upper', 'when'].",
       "type": "string"
     },
     "ColumnOpDict": {
@@ -852,8 +1028,55 @@
               "description": "Merge-key columns \u2014 required with write_mode: upsert."
             },
             "schedule": {
-              "type": "string",
-              "description": "materialized_view only \u2014 refresh schedule, e.g. 'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+              "description": "materialized_view only \u2014 a structured refresh schedule is preferred; legacy schedule strings remain accepted.",
+              "oneOf": [
+                {
+                  "type": "string",
+                  "description": "Legacy schedule, e.g. 'EVERY 6 HOURS' or \"CRON '0 0 6 * * ?' AT TIME ZONE 'UTC'\"."
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "every",
+                    "unit"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "every": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "unit": {
+                      "type": "string",
+                      "enum": [
+                        "hour",
+                        "hours",
+                        "day",
+                        "days",
+                        "week",
+                        "weeks"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "cron"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "cron": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "timezone": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
             },
             "comment": {
               "type": "string",

@@ -13,10 +13,12 @@ import json
 import pathlib
 
 import pytest
+import yaml
 
 from skifer.core.json_schema import generate_json_schema
 from skifer.core.constants import CLASSIFICATION_LEVELS, VALID_CONTRACT_STATUSES
 from skifer.core.op_catalog import FILTER_OPERATORS, COLUMN_OPS
+from skifer.core.schema_loader import parse_schema
 
 
 # ---------------------------------------------------------------------------
@@ -29,6 +31,24 @@ SCHEMA_FILE = pathlib.Path(__file__).parents[1] / "schemas" / "skifer-pipeline.s
 def _load_committed_schema() -> dict:
     with open(SCHEMA_FILE, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _schema_accepts(document: dict, schema: dict) -> bool:
+    try:
+        jsonschema.validate(document, schema)
+    except jsonschema.ValidationError:
+        return False
+    return True
+
+
+def _parser_accepts(document: dict) -> bool:
+    try:
+        parse_schema(
+            yaml.safe_dump(document, sort_keys=False), allow_raw_sql=True
+        )
+    except ValueError:
+        return False
+    return True
 
 
 try:
@@ -141,6 +161,9 @@ class TestGenerateJsonSchema:
         }
         assert dict_form["properties"]["write_mode"]["enum"] == ["append", "upsert"]
         assert dict_form["properties"]["refresh"]["enum"] == ["auto", "never"]
+        schedule_forms = dict_form["properties"]["schedule"]["oneOf"]
+        assert schedule_forms[1]["additionalProperties"] is False
+        assert schedule_forms[2]["additionalProperties"] is False
 
     def test_aggregate_def_shape(self):
         s = generate_json_schema()
@@ -207,6 +230,107 @@ class TestNonDrift:
         )
 
 
+@pytest.mark.skipif(not _HAS_JSONSCHEMA, reason="jsonschema not installed")
+def test_editor_schema_accepts_observability():
+    schema = generate_json_schema()
+    published_schema = _load_committed_schema()
+    assert published_schema == schema
+    violation_forms = [
+        ["amount:less_than:0"],
+        [{"column": "amount", "operator": "less_than", "value": 0}],
+        {"amount": {"less_than": 0}},
+    ]
+
+    for index, violations in enumerate(violation_forms):
+        document = {
+            "tables": [{"name": "silver.orders"}],
+            "select_final": [["amount", "amount"]],
+            "observability": {
+                "freshness": {
+                    "max_delay": "2h",
+                    "timestamp_column": "updated_at",
+                },
+                "volume": {
+                    "min_rows": 1,
+                    "max_rows": 100,
+                    "variation_threshold": 0.3,
+                },
+                "schema_drift": {"enabled": True},
+                "custom_checks": [
+                    {
+                        "sql": "SELECT COUNT(*) FROM {table}",
+                        "expect": 0,
+                        "severity": "critical",
+                    },
+                    {
+                        "name": f"negative_amount_{index}",
+                        "violations": violations,
+                        "max_violations": 0,
+                        "severity": "critical",
+                    },
+                ],
+            },
+        }
+        jsonschema.validate(document, schema)
+        jsonschema.validate(document, published_schema)
+        assert "observability" in parse_schema(
+            yaml.safe_dump(document, sort_keys=False), allow_raw_sql=True
+        )
+
+    invalid_documents = [
+        {
+            "observability": {"unknown": True},
+        },
+        {
+            "observability": {
+                "custom_checks": [{"name": "missing_violations"}],
+            },
+        },
+        {
+            "observability": {
+                "custom_checks": [
+                    {
+                        "name": "mixed",
+                        "sql": "SELECT 1",
+                        "violations": ["amount:less_than:0"],
+                    }
+                ],
+            },
+        },
+    ]
+    for invalid in invalid_documents:
+        invalid["tables"] = [{"name": "silver.orders"}]
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(invalid, schema)
+
+
+@pytest.mark.skipif(not _HAS_JSONSCHEMA, reason="jsonschema not installed")
+@pytest.mark.parametrize("include_expect", [False, True])
+@pytest.mark.parametrize("include_name", [False, True])
+@pytest.mark.parametrize("include_severity", [False, True])
+def test_editor_schema_matches_parser_for_legacy_custom_checks(
+    include_expect, include_name, include_severity
+):
+    custom_check = {"sql": "SELECT 1"}
+    if include_expect:
+        custom_check["expect"] = 1
+    if include_name:
+        custom_check["name"] = "legacy_check"
+    if include_severity:
+        custom_check["severity"] = "warning"
+    document = {
+        "tables": [{"name": "silver.orders"}],
+        "observability": {"custom_checks": [custom_check]},
+    }
+    generated_schema = generate_json_schema()
+    published_schema = _load_committed_schema()
+
+    parser_verdict = _parser_accepts(document)
+    assert _schema_accepts(document, generated_schema) == parser_verdict
+    assert _schema_accepts(document, published_schema) == parser_verdict
+    assert parser_verdict
+
+
 # ---------------------------------------------------------------------------
 # Validation tests (require jsonschema)
 # ---------------------------------------------------------------------------
@@ -267,6 +391,29 @@ class TestValidation:
                 "name": "silver.orders",
                 "filter": {"region": "EMEA"},
             }],
+        })
+
+    def test_materialized_view_schedule_forms_validate(self):
+        schedules = [
+            "EVERY 6 HOURS",
+            {"every": 6, "unit": "hours"},
+            {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+        ]
+        for schedule in schedules:
+            self._validate({
+                "tables": [{"name": "silver.orders"}],
+                "materialization": {
+                    "type": "materialized_view",
+                    "schedule": schedule,
+                },
+            })
+
+        self._expect_fail({
+            "tables": [{"name": "silver.orders"}],
+            "materialization": {
+                "type": "materialized_view",
+                "schedule": {"every": 6, "unit": "hours", "extra": True},
+            },
         })
 
     def test_sink_valid(self):

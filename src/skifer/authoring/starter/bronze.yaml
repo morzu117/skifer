@@ -1,0 +1,8 @@
+tables:
+  - name: orders_file
+    alias: ord
+    source:
+      type: csv
+      path: "{{ orders_file }}"
+      options: {header: "true", inferSchema: "true"}
+keep_all_columns: true

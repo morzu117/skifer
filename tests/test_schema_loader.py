@@ -18,6 +18,79 @@ from skifer.core.constants import CLASSIFICATION_LEVELS, VALID_SOURCE_TYPES
 from skifer import load_schema as top_level_load_schema, parse_schema as top_level_parse_schema
 
 
+def _schema_with_observability_checks(checks: str) -> str:
+    return f"""
+tables:
+  - name: silver.orders
+select_final:
+  - [amount, amount]
+observability:
+  custom_checks:
+{checks}
+"""
+
+
+@pytest.mark.parametrize(
+    ("checks", "message"),
+    [
+        ("    - name: empty\n      violations: []", "violations must be non-empty"),
+        (
+            "    - name: mixed\n      sql: SELECT 1\n      violations: [amount:is_null]",
+            "cannot define both sql and violations",
+        ),
+        (
+            "    - name: exact\n      violations: [amount:is_null]\n      expect: 0",
+            "exact-equality check is never converted",
+        ),
+        (
+            "    - name: unknown\n      violations: [amount:is_null]\n      surprise: true",
+            "unknown keys",
+        ),
+        ("    - violations: [amount:is_null]", "name must be a non-empty string"),
+        (
+            "    - name: duplicate\n      violations: [amount:is_null]\n"
+            "    - name: duplicate\n      violations: [amount:is_null]",
+            "name 'duplicate' is duplicated",
+        ),
+        (
+            "    - name: non_integer\n      violations: [amount:is_null]\n"
+            "      max_violations: '1'",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: boolean\n      violations: [amount:is_null]\n"
+            "      max_violations: true",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: negative\n      violations: [amount:is_null]\n"
+            "      max_violations: -1",
+            "max_violations must be an integer",
+        ),
+        (
+            "    - name: severity\n      violations: [amount:is_null]\n"
+            "      severity: blocker",
+            "severity must be 'warning' or 'critical'",
+        ),
+        (
+            "    - name: raw\n      violations: ['amount:sql:amount < 0']",
+            "operator 'sql' is not allowed",
+        ),
+        (
+            "    - name: missing_output\n      violations: [other:is_null]",
+            "column 'other' is absent from the known output projection",
+        ),
+    ],
+)
+def test_observability_violation_check_refusals_are_localized(checks, message):
+    with pytest.raises(ValueError) as exc_info:
+        parse_schema(_schema_with_observability_checks(checks))
+
+    error = str(exc_info.value)
+    assert "[observability] custom_checks[" in error
+    assert message in error
+
+
 @pytest.mark.parametrize("value", [r"C:\Users\h", r"\1", r"\g<0>", r"a\\b"])
 @pytest.mark.parametrize("template", ["name: '{{ p }}/data'", "name: {{ p }}/data"])
 def test_parse_schema_injects_backslash_params_literally(value, template):
@@ -794,6 +867,21 @@ tables:
     result = parse_schema(yaml_str)
     src = result["tables"][0]["source"]
     assert src["options"] == {}
+
+
+def test_loader_arguments_reject_private_keys():
+    with pytest.raises(
+        ValueError,
+        match=r"\[tables\[0\]\.arguments\] private key '_warn_legacy' is not allowed",
+    ):
+        parse_schema("""
+tables:
+  - name: raw_orders
+    source_type: loader
+    function_name: load_rows
+    arguments: {_warn_legacy: false}
+keep_all_columns: true
+""")
 
 
 def test_parse_schema_source_options_null_normalized():
@@ -1866,7 +1954,7 @@ tables:
     alias: ord
 select_final:
   - [country, country]
-""")
+""", allow_raw_sql=True)
         assert schema["materialization"] == {
             "type": "materialized_view",
             "schedule": "EVERY 6 HOURS",
@@ -1882,8 +1970,110 @@ materialization:
   schedule: "CRON '0 0 6 * * ?' AT TIME ZONE 'Europe/Paris'"
 tables:
   - name: t
-""")
+""", allow_raw_sql=True)
         assert schema["materialization"]["schedule"].startswith("CRON ")
+
+    @pytest.mark.parametrize(
+        ("schedule", "expected"),
+        [
+            ({"every": 6, "unit": "hours"}, {"every": 6, "unit": "hours"}),
+            (
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris"},
+            ),
+            ({"cron": "0 0 6 * * ?"}, {"cron": "0 0 6 * * ?"}),
+        ],
+    )
+    def test_structured_schedule_is_preserved_canonically(self, schedule, expected):
+        schema = parse_schema(
+            """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+        )
+        assert schema["materialization"]["schedule"] == expected
+
+    @pytest.mark.parametrize(
+        ("schedule", "message"),
+        [
+            ("{every: 6, unit: hours, unexpected: true}", "Unknown structured schedule keys"),
+            (
+                '{every: 6, unit: hours, cron: "0 0 6 * * ?"}',
+                "cannot define both 'every' and 'cron'",
+            ),
+            ("{every: true, unit: hours}", "'every' must be an integer >= 1"),
+            ("{every: 0, unit: hours}", "'every' must be an integer >= 1"),
+            ('{every: "6", unit: hours}', "'every' must be an integer >= 1"),
+            ("{every: 6, unit: minutes}", "'unit' must be one of"),
+            ('{cron: "0 0 6 * *"}', "'cron' must be a Quartz expression"),
+            ('{cron: "0 0 6 * * ?;"}', "'cron' must be a Quartz expression"),
+            (
+                '{cron: "0 0 6 * * ?", timezone: Mars/Olympus}',
+                "Unknown IANA time zone",
+            ),
+        ],
+    )
+    def test_structured_schedule_rejections_are_localized(self, schedule, message):
+        with pytest.raises(ValueError, match=rf"\[materialization\].*{message}"):
+            parse_schema(
+                f"""
+materialization:
+  type: materialized_view
+  schedule: {schedule}
+tables:
+  - name: t
+"""
+            )
+
+    @pytest.mark.parametrize(
+        ("schedule", "foreign_key"),
+        [
+            ({"cron": "0 0 6 * * ?", "unit": "hours"}, "unit"),
+            ({"cron": "0 0 6 * * ?", "every": 6}, "every"),
+            (
+                {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris", "unit": "hours"},
+                "unit",
+            ),
+            ({"cron": "0 0 6 * * ?", "tz": "Europe/Paris"}, "tz"),
+        ],
+    )
+    def test_cron_schedule_refuses_foreign_keys(self, schedule, foreign_key):
+        with pytest.raises(
+            ValueError,
+            match=rf"\[materialization\].*{foreign_key}",
+        ):
+            parse_schema(
+                """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+            )
+
+    @pytest.mark.parametrize(
+        "schedule",
+        [
+            {"cron": "0 0 6 * * ?'"},
+            {"cron": '0 0 6 * * ?"'},
+            {"cron": "0 0 6 * * ?", "timezone": "Europe/Paris'"},
+        ],
+    )
+    def test_structured_cron_schedule_refuses_sql_literal_quotes(self, schedule):
+        with pytest.raises(ValueError, match=r"\[materialization\]"):
+            parse_schema(
+                """
+materialization:
+  type: materialized_view
+  schedule: __SCHEDULE__
+tables:
+  - name: t
+""".replace("__SCHEDULE__", repr(schedule))
+            )
 
     def test_keep_all_columns_allowed_on_single_table(self):
         schema = parse_schema("""
@@ -2105,3 +2295,41 @@ business_rules:
   - some_rule
 keep_all_columns: true
 """)
+@pytest.mark.parametrize("value", ["false", 0, "no"])
+def test_allow_raw_sql_must_be_boolean(value, tmp_path):
+    yaml_text = "tables: [{name: source.orders}]\nkeep_all_columns: true\n"
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="boolean"):
+        parse_schema(yaml_text, allow_raw_sql=value)
+    with pytest.raises(ValueError, match="boolean"):
+        load_schema(path, allow_raw_sql=value)
+
+
+def test_allow_raw_sql_none_is_strict():
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    with pytest.raises(AuthoringPolicyError):
+        parse_schema(
+        """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+""",
+            allow_raw_sql=None,
+        )
+
+
+def test_loader_strict_mode_enforces_localized_authoring_policy():
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    with pytest.raises(AuthoringPolicyError) as raised:
+        parse_schema(
+            """
+tables: [{name: source.orders}]
+select_final: [[amount, doubled, ["expr:amount * 2"]]]
+""",
+            allow_raw_sql=False,
+        )
+
+    assert raised.value.issues[0].path == "select_final[0].ops[0]"

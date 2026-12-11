@@ -11,7 +11,96 @@ Pure Python module with no Spark/Snowpark dependency. Used by:
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass, field
+
+
+_CALC_TOKEN = re.compile(r"[0-9]+(?:\.[0-9]+)?|\.[0-9]+|[A-Za-z_][A-Za-z0-9_]*|[-+*/()]|[ ]+")
+
+
+@dataclass(frozen=True)
+class CalcNode:
+    """Closed arithmetic AST. Leaves hold one validated identifier or number."""
+    kind: str
+    value: str = ""
+    children: tuple[CalcNode, ...] = ()
+
+    def depth(self) -> int:
+        return max((child.depth() + 1 for child in self.children), default=0)
+
+    def contains_division(self) -> bool:
+        return self.kind == "/" or any(child.contains_division() for child in self.children)
+
+
+def parse_calc(source: str) -> CalcNode:
+    if len(source) > 512:
+        raise ValueError("expression exceeds 512 characters")
+    tokens = []
+    pos = 0
+    while pos < len(source):
+        match = _CALC_TOKEN.match(source, pos)
+        if not match:
+            raise ValueError(f"unexpected character {source[pos]!r} at character {pos + 1}")
+        token = match.group()
+        if not token.startswith(" "):
+            tokens.append(token)
+        pos = match.end()
+
+    stream = iter(tokens)
+    current = next(stream, None)
+
+    def take():
+        nonlocal current
+        token = current
+        current = next(stream, None)
+        return token
+
+    def factor(depth):
+        if depth > 32:
+            raise ValueError("nesting exceeds 32 levels")
+        token = take()
+        if token == "-":
+            return CalcNode("neg", children=(factor(depth + 1),))
+        if token == "(":
+            node = expression(depth + 1)
+            if take() != ")":
+                raise ValueError("expected closing parenthesis")
+            return node
+        if token and (token[0].isdigit() or token.startswith(".")):
+            return CalcNode("number", token)
+        if token and (token[0].isalpha() or token.startswith("_")):
+            if current == "(":
+                raise ValueError("function calls are outside the grammar")
+            return CalcNode("column", token)
+        raise ValueError("expected a number, column, minus or opening parenthesis")
+
+    def term(depth):
+        node = factor(depth)
+        while current in ("*", "/"):
+            node = CalcNode(take(), children=(node, factor(depth)))
+        return node
+
+    def expression(depth):
+        node = term(depth)
+        while current in ("+", "-"):
+            node = CalcNode(take(), children=(node, term(depth)))
+        return node
+
+    node = expression(0)
+    if current is not None:
+        raise ValueError(f"unexpected token {current!r}")
+    if node.depth() > 32:
+        raise ValueError(
+            "expression is limited to 32 levels of nested operations; "
+            "a flat a+b+... chain counts one level per operator"
+        )
+    return node
+
+
+def parse_bool(source: str) -> bool:
+    if source.lower() not in ("true", "false"):
+        raise ValueError("expected true or false")
+    return source.lower() == "true"
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +317,8 @@ COLUMN_OPS: dict[str, OpSpec] = {
     "nvl": OpSpec("nvl", arity="single", description="Replace NULL with the given literal value (alias: coalesce:)."),
     "coalesce": OpSpec("coalesce", arity="single", description="Replace NULL with the given literal value (alias: nvl:)."),
     # ---- literal / expression ----
+    "calc": OpSpec("calc", arity="single", description="Replace the source with a closed arithmetic expression."),
+    "bool": OpSpec("bool", arity="single", description="Replace the source with a boolean literal."),
     "lit": OpSpec("lit", arity="single", description="Replace column with a literal constant."),
     "expr": OpSpec(
         "expr",
@@ -291,6 +382,8 @@ AGGREGATE_FUNCTIONS: dict[str, AggregateSpec] = {
 
 # Maps column op name → inferred SQL output type
 OP_INFERRED_TYPE: dict[str, str] = {
+    "bool": "boolean",
+    "calc": "unknown",
     "to_date": "date",
     "round": "double",
 }

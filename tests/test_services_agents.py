@@ -72,3 +72,14 @@ def test_agent_ask_requires_query_execute():
 
     with pytest.raises(ScopeDenied):
         service.ask(_context(), "q")
+
+
+def test_agent_ask_names_missing_serving_wheel_before_query(block_module):
+    block_module("skifer.serving._response_serializer")
+    hub = _Hub(None)
+    with pytest.raises(ModuleNotFoundError) as error:
+        AgentService(hub).ask(_context(SCOPE_QUERY_EXECUTE), "q")
+
+    assert "skifer-databricks" in str(error.value)
+    assert "pip install 'skifer[serving]'" in str(error.value)
+    assert hub.calls == []

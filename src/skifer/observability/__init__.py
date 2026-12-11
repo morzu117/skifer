@@ -14,6 +14,7 @@ from skifer.observability.checks import (
     DataContract, CheckResult, NullCheck, UniqueCheck, TypeCheck,
     FilterInvariantCheck, FreshnessCheck, DataFreshnessCheck, LoadFreshnessCheck, VolumeCheck, VolumeVariationCheck,
     SchemaDriftCheck, CustomSqlCheck, CheckStatus, ContractScope, DataQualityError,
+    ViolationCountCheck,
 )
 from skifer.observability.contracts import ContractExtractor
 from skifer.observability.monitor import DataMonitor, MonitorReport
@@ -65,6 +66,7 @@ __all__ = [
     "DataContract", "CheckResult", "NullCheck", "UniqueCheck", "TypeCheck",
     "FilterInvariantCheck", "FreshnessCheck", "DataFreshnessCheck", "LoadFreshnessCheck", "VolumeCheck", "VolumeVariationCheck",
     "SchemaDriftCheck", "CustomSqlCheck", "CheckStatus", "ContractScope", "DataQualityError",
+    "ViolationCountCheck",
     "ContractExtractor", "DataMonitor", "MonitorReport",
     "SqliteHistoryStore", "DeltaHistoryStore", "MonitorReporter", "AlertDispatcher",
     "AuditReport", "MetricKey", "PipelineAudit", "audit_project",

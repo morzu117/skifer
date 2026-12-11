@@ -5,14 +5,16 @@ Structural decisions only — no LLM here. A statement either maps cleanly (with
 zero or more non-blocking, informational residues) or is marked
 ``needs_curation`` and is not emitted at all: CTEs, set operations and
 subqueries in SELECT require the DAG/splitting work of 43.3 and are explicitly
-out of this module's scope. A construct the catalog cannot express falls back
-to an ``expr:`` escape hatch per D7, rather than blocking the whole statement.
+out of this module's scope. A construct the catalog cannot express is a
+localized, blocking migration residue rather than executable author SQL.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 from skifer.analyzer.parser import Statement
+from skifer.core.op_catalog import parse_calc
 
 # ---------------------------------------------------------------------------
 # Result types
@@ -168,9 +170,11 @@ def map_statement(stmt: Statement) -> MappedStatement:
         )
 
     select_final = []
-    for item in select_items:
-        target_name, mapped = _map_select_item(item, residues)
+    for select_index, item in enumerate(select_items):
+        target_name, mapped = _map_select_item(item, residues, select_index=select_index)
         if mapped is None:
+            if residues and residues[-1].blocking:
+                return _curation()
             return _curation(Residue(
                 code="unsupported_select_expression",
                 message=f"Could not map SELECT expression for '{target_name}'.",
@@ -595,7 +599,7 @@ def _is_star_only(items) -> bool:
     return len(items) == 1 and isinstance(items[0], exp.Star)
 
 
-def _map_select_item(item, residues: list[Residue]):
+def _map_select_item(item, residues: list[Residue], *, select_index: int):
     """Return (target_name, select_final_entry) or (best_effort_name, None)."""
     from sqlglot import exp
 
@@ -615,7 +619,7 @@ def _map_select_item(item, residues: list[Residue]):
         mapped = _map_case(expr, target_name)
         if mapped is not None:
             return target_name, mapped
-        return _expr_fallback(expr, target_name, residues)
+        return _expr_fallback(expr, target_name, residues, select_index=select_index)
 
     chain = _map_scalar_chain(expr)
     if chain is not None:
@@ -625,17 +629,71 @@ def _map_select_item(item, residues: list[Residue]):
     if isinstance(expr, exp.Literal):
         return target_name, [None, target_name, [f"lit:{_literal_text(expr)}"]]
 
-    return _expr_fallback(expr, target_name, residues)
+    try:
+        text = _render_calc(expr)
+        parse_calc(text)
+    except ValueError as exc:
+        return _expr_fallback(expr, target_name, residues, select_index=select_index, reason=str(exc))
+    return target_name, [None, target_name, [f"calc:{text}"]]
 
 
-def _expr_fallback(expr, target_name: str, residues: list[Residue]):
-    text = _strip_qualifiers_sql(expr)
+def _render_calc(expr) -> str:
+    """Render only calc operands, checking names before discarding their qualifiers."""
+    from sqlglot import exp
+
+    operators = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
+    qualifiers = {}
+
+    def render(node, depth):
+        # Only guard Python recursion on pathological ASTs here. After rendering,
+        # parse_calc enforces the 32-level authoring limit.
+        if depth > 64:
+            raise ValueError("calc nesting exceeds 32 levels")
+        # Allow safe division because source and target share the engine's division-by-zero behavior.
+        if isinstance(node, exp.Div) and node.args.get("typed"):
+            dialect = node.meta.get("source_dialect", "unknown")
+            raise ValueError(f"integer (typed) division in source dialect '{dialect}'")
+        if type(node) in operators:
+            return f"{render(node.this, depth + 1)} {operators[type(node)]} {render(node.expression, depth + 1)}"
+        if isinstance(node, exp.Paren):
+            return f"({render(node.this, depth + 1)})"
+        if isinstance(node, exp.Neg):
+            return f"-{render(node.this, depth + 1)}"
+        if isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier):
+            name = node.name
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise ValueError(f"{name!r} is outside the calc identifier grammar")
+            qualifier = tuple(part.name.casefold() for part in node.parts[:-1])
+            if qualifiers.setdefault(name.casefold(), qualifier) != qualifier:
+                raise ValueError(f"column {name!r} has conflicting qualifiers")
+            return name
+        if isinstance(node, exp.Literal) and node.is_number:
+            return node.this
+        raise ValueError(f"{node.key} is outside the numeric calc grammar")
+
+    return render(expr, 0)
+
+
+def _expr_fallback(
+    expr,
+    target_name: str,
+    residues: list[Residue],
+    *,
+    select_index: int,
+    reason: str | None = None,
+):
+    text = expr.sql(dialect="databricks")
     residues.append(Residue(
-        code="expr_fallback",
-        message=f"'{target_name}' has no catalog equivalent; mapped via expr:{text}.",
-        blocking=False,
+        code="expression_needs_curation",
+        message=(
+            f"Expected column '{target_name}' at select_final[{select_index}] needs curation: "
+            f"legacy expression '{text}' has no faithful catalogue translation; "
+            "map it with catalogue operations, or write a Column rule."
+            + (f" calc: {reason}." if reason else "")
+        ),
+        blocking=True,
     ))
-    return target_name, [None, target_name, [f"expr:{text}"]]
+    return target_name, None
 
 
 def _strip_qualifiers_sql(expr) -> str:

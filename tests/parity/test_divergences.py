@@ -220,3 +220,11 @@ def test_selecting_the_right_join_key_diverges(parity_spark, duck, monkeypatch):
             _make_engine(SparkBackend(spark=parity_spark, is_local=True)).process_schema(
                 schema
             ).collect()
+
+
+def test_integer_sum_type_diverges(parity_spark, duck):
+    """SUM(INTEGER) widens to BIGINT on both Spark routes and HUGEINT on DuckDB."""
+    from tests.parity.harness import assert_three_way
+    from tests.parity.test_three_way_parity import INTEGER_SUM
+
+    assert_three_way(parity_spark, duck, INTEGER_SUM.yaml)

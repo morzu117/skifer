@@ -13,9 +13,12 @@ from __future__ import annotations
 import json
 import pytest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from unittest.mock import MagicMock
 
+from skifer.core.ir import ParsedFilter
 from skifer.core.schema_loader import parse_schema
+from skifer.core.spark_backend import SparkBackend
 from skifer.observability.checks import (
     NullCheck,
     UniqueCheck,
@@ -31,6 +34,7 @@ from skifer.observability.checks import (
     CheckStatus,
     ContractScope,
     DataQualityError,
+    ViolationCountCheck,
 )
 from skifer.observability.contracts import ContractExtractor
 from skifer.observability.monitor import DataMonitor, MonitorReport
@@ -396,6 +400,19 @@ class TestCheckStatusesAndViolationPredicates:
         assert UniqueCheck(table="silver.orders", columns=["id"]).scope is ContractScope.DATASET
         assert UniqueCheck(table="silver.orders", columns=["id"]).violation_predicate() is None
 
+    def test_filter_checks_share_text_literal_rendering(self):
+        invariant = FilterInvariantCheck(
+            table="silver.orders", column="amount", operator="less_than", value=10
+        )
+        violations = ViolationCountCheck(
+            table="silver.orders",
+            name="small_amount",
+            predicates=[{"column": "amount", "operator": "less_than", "value": 10}],
+        )
+
+        assert invariant.violation_predicate() == "NOT (`amount` < '10')"
+        assert violations.violation_predicate() == "(`amount` < '10')"
+
     def test_backend_exception_is_distinct_error_and_blocks_critical(self):
         class BrokenBackend:
             def sql(self, query):
@@ -715,21 +732,281 @@ class TestCustomSqlCheck:
     def test_custom_sql_passes(self):
         backend = FakeBackend(default_rows=[{"count": 0}])
         check = CustomSqlCheck(table="t", sql="SELECT COUNT(*) AS count FROM {table} WHERE amount < 0", expect=0)
-        result = check.evaluate(backend, "t")
+        result = check.evaluate(backend, "t", allow_raw_sql=True)
         assert result.passed
 
     def test_custom_sql_fails(self):
         backend = FakeBackend(default_rows=[{"count": 5}])
         check = CustomSqlCheck(table="t", sql="SELECT COUNT(*) AS count FROM {table} WHERE amount < 0", expect=0, severity="critical")
-        result = check.evaluate(backend, "t")
+        result = check.evaluate(backend, "t", allow_raw_sql=True)
         assert not result.passed
         assert result.severity == "critical"
 
     def test_custom_sql_placeholder_replaced(self):
         backend = FakeBackend(default_rows=[{"count": 0}])
         check = CustomSqlCheck(table="silver.orders", sql="SELECT COUNT(*) FROM {table}", expect=0)
-        check.evaluate(backend, "silver.orders")
+        check.evaluate(backend, "silver.orders", allow_raw_sql=True)
         assert "silver.orders" in backend.queries[0]
+
+
+def _violation_check(column: str, violations_yaml: str) -> ViolationCountCheck:
+    schema = parse_schema(
+        f"""
+tables:
+  - name: checked_output
+select_final:
+  - [{column}, {column}]
+observability:
+  custom_checks:
+    - name: negative_{column}
+      violations:
+{violations_yaml}
+"""
+    )
+    check = ContractExtractor().extract(schema)[0]
+    assert isinstance(check, ViolationCountCheck)
+    return check
+
+
+def _filter_form_counts(backend, frame, table: str, forms: dict[str, str]):
+    checks = {form: _violation_check("amount", yaml_form) for form, yaml_form in forms.items()}
+    sql_counts = {
+        form: check.evaluate(backend, table).actual_value
+        for form, check in checks.items()
+    }
+    dataframe_counts = {}
+    for form, check in checks.items():
+        predicate = check.predicates[0]
+        parsed = ParsedFilter(
+            predicate["column"], predicate["operator"], predicate.get("value")
+        )
+        dataframe_counts[form] = frame.filter(backend.build_filter(parsed)).count()
+    return sql_counts, dataframe_counts
+
+
+def test_filter_forms_agree_on_text_column(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame(
+        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
+    )
+    frame.createOrReplaceTempView("plan50_text_amounts")
+    forms = {
+        "compact": '        - "amount:less_than:10"',
+        "record": (
+            "        - column: amount\n"
+            "          operator: less_than\n"
+            "          value: 10"
+        ),
+        "mapping": "        amount:\n          less_than: 10",
+    }
+
+    sql_counts, dataframe_counts = _filter_form_counts(
+        backend, frame, "plan50_text_amounts", forms
+    )
+
+    expected = {"compact": 2, "record": 2, "mapping": 2}
+    assert sql_counts == expected
+    assert dataframe_counts == expected
+
+
+@pytest.mark.parametrize("threshold_yaml", ["10", "'10'"], ids=["integer", "text"])
+def test_when_condition_agrees_with_filter_on_text_column(spark, threshold_yaml):
+    import yaml
+
+    from skifer.core.context import ExecutionContext
+    from skifer.core.interpreter import SchemaInterpreter
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.sql_compiler import compile_select
+
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame(
+        [("9",), ("10",), ("-1",), ("+1",), (None,)], "amount string"
+    )
+    frame.createOrReplaceTempView("plan50_when_amounts")
+    # The when grammar embeds its operand in a string. Supply the typed YAML
+    # scalar through the same parameter expansion used by pipeline authors.
+    threshold = yaml.safe_load(threshold_yaml)
+    schema = parse_schema(
+        """
+tables:
+  - name: plan50_when_amounts
+    alias: amounts
+select_final:
+  - source: amount
+    target: flag
+    ops:
+      - when: "less_than:{{ threshold }}"
+        then: "lit:1"
+      - else: "lit:0"
+""",
+        params={"threshold": threshold},
+    )
+
+    interpreter = SchemaInterpreter(backend, ExecutionContext(is_local=True))
+    expressions = interpreter.get_select_expressions(schema["select_final"])
+    dataframe_sum = sum(row.flag for row in backend.select(frame, expressions).collect())
+    sql = compile_select(parse_to_ir(schema))
+    sql_sum = sum(row.flag for row in spark.sql(sql).collect())
+    predicate = backend.build_filter(ParsedFilter("amount", "less_than", threshold))
+    filter_count = frame.filter(predicate).count()
+
+    assert (dataframe_sum, sql_sum, filter_count) == (2, 2, 2)
+    assert "'10'" in sql
+    assert "< 10" not in sql
+
+
+def test_filter_forms_agree_on_numeric_column(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    frame = spark.createDataFrame([(-1,), (0,), (None,), (10,), (9,)], "amount long")
+    frame.createOrReplaceTempView("plan50_numeric_amounts")
+    cases = [
+        ("less_than_zero", "less_than", "0", "0", 1),
+        ("less_than_ten", "less_than", "10", "10", 3),
+        ("in", "in", "0,10", "[0, 10]", 2),
+        ("between", "between", "0,9", "[0, 9]", 2),
+    ]
+
+    for case_name, operator, compact_value, yaml_value, expected_count in cases:
+        forms = {
+            "compact": f'        - "amount:{operator}:{compact_value}"',
+            "record": (
+                "        - column: amount\n"
+                f"          operator: {operator}\n"
+                f"          value: {yaml_value}"
+            ),
+            "mapping": f"        amount:\n          {operator}: {yaml_value}",
+        }
+        sql_counts, dataframe_counts = _filter_form_counts(
+            backend, frame, "plan50_numeric_amounts", forms
+        )
+        expected = {form: expected_count for form in forms}
+        assert sql_counts == expected, case_name
+        assert dataframe_counts == expected, case_name
+
+
+def test_empty_null_and_inclusive_threshold(spark):
+    backend = SparkBackend(spark=spark, is_local=True)
+    spark.createDataFrame([], "amount long").createOrReplaceTempView(
+        "plan50_empty_amounts"
+    )
+    spark.createDataFrame([(-1,), (0,), (None,)], "amount long").createOrReplaceTempView(
+        "plan50_threshold_amounts"
+    )
+    predicates = [{"column": "amount", "operator": "less_than", "value": 0}]
+
+    empty = ViolationCountCheck(
+        table="plan50_empty_amounts",
+        name="negative_amount",
+        predicates=predicates,
+    ).evaluate(backend, "plan50_empty_amounts")
+    inclusive = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="negative_amount",
+        predicates=predicates,
+        max_violations=1,
+    ).evaluate(backend, "plan50_threshold_amounts")
+    strict = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="negative_amount",
+        predicates=predicates,
+        max_violations=0,
+    ).evaluate(backend, "plan50_threshold_amounts")
+    explicit_null = ViolationCountCheck(
+        table="plan50_threshold_amounts",
+        name="null_amount",
+        predicates=[{"column": "amount", "operator": "is_null"}],
+    ).evaluate(backend, "plan50_threshold_amounts")
+
+    assert (empty.actual_value, empty.status) == (0, CheckStatus.PASS)
+    assert (inclusive.actual_value, inclusive.status) == (1, CheckStatus.PASS)
+    assert (strict.actual_value, strict.status) == (1, CheckStatus.FAIL)
+    assert explicit_null.actual_value == 1
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [],
+        [{"violation_count": 1}, {"violation_count": 2}],
+        [{"violation_count": None}],
+        [{"violation_count": True}],
+        [{"violation_count": "3"}],
+    ],
+)
+def test_malformed_scalar_is_error(rows):
+    check = ViolationCountCheck(
+        table="checked_output",
+        name="negative_amount",
+        predicates=[{"column": "amount", "operator": "less_than", "value": 0}],
+    )
+
+    result = check.evaluate(FakeBackend(default_rows=rows), "checked_output")
+
+    assert result.status is CheckStatus.ERROR
+
+
+def test_custom_sql_direct_call_requires_opt_in():
+    backend = FakeBackend(default_rows=[{"count": 0}])
+    check = CustomSqlCheck(
+        table="checked_output",
+        sql="SELECT COUNT(*) FROM {table}",
+        expect=0,
+    )
+
+    refused = check.evaluate(backend, "checked_output", allow_raw_sql=False)
+    assert refused.status is CheckStatus.ERROR
+    assert refused.message == (
+        "Custom SQL check refused in strict mode; use custom_checks[].violations"
+    )
+    assert backend.queries == []
+
+    assert check.evaluate(backend, "checked_output", allow_raw_sql=True).passed
+    assert check.evaluate(
+        backend, "checked_output", allow_raw_sql=None
+    ).status is CheckStatus.ERROR
+    assert len(backend.queries) == 1
+    with pytest.raises(ValueError, match="boolean or None"):
+        check.evaluate(backend, "checked_output", allow_raw_sql="true")
+
+
+def test_monitor_propagates_allow_raw_sql_to_custom_sql_checks():
+    check = CustomSqlCheck(
+        table="checked_output",
+        sql="SELECT COUNT(*) FROM {table}",
+        expect=0,
+    )
+    schema = {
+        "tables": [{"name": "checked_output"}],
+        "observability": {
+            "custom_checks": [
+                {"sql": "SELECT COUNT(*) FROM {table}", "expect": 0}
+            ]
+        },
+    }
+
+    direct_backend = FakeBackend(default_rows=[{"count": 0}])
+    direct_monitor = DataMonitor(direct_backend)
+    refused = direct_monitor.check_table(
+        "checked_output", [check], allow_raw_sql=False
+    )
+    assert refused.results[0].status is CheckStatus.ERROR
+    assert direct_backend.queries == []
+    assert direct_monitor.check_table(
+        "checked_output", [check], allow_raw_sql=True
+    ).results[0].status is CheckStatus.PASS
+    assert len(direct_backend.queries) == 1
+
+    schema_backend = FakeBackend(default_rows=[{"count": 0}])
+    schema_monitor = DataMonitor(schema_backend)
+    refused = schema_monitor.check_from_schema(
+        "checked_output", schema, allow_raw_sql=False
+    )
+    assert refused.results[0].status is CheckStatus.ERROR
+    assert schema_backend.queries == []
+    assert schema_monitor.check_from_schema(
+        "checked_output", schema, allow_raw_sql=True
+    ).results[0].status is CheckStatus.PASS
+    assert len(schema_backend.queries) == 1
 
 
 class TestContractExtractorPhase2:
@@ -802,8 +1079,8 @@ observability:
     - sql: "SELECT COUNT(*) FROM {table} WHERE amount < 0"
       expect: 0
       severity: critical
-""")
-        contracts = ContractExtractor().extract(schema)
+""", allow_raw_sql=True)
+        contracts = ContractExtractor().extract(schema, allow_raw_sql=True)
         custom = [c for c in contracts if isinstance(c, CustomSqlCheck)]
         assert len(custom) == 1
         assert custom[0].severity == "critical"
@@ -1155,3 +1432,174 @@ class TestAlertDispatcher:
         assert payload["source"] == "skifer"
         assert payload["table"] == "silver.orders"
         assert isinstance(payload["failures"], list)
+
+
+def _check_fields(result):
+    return (
+        result.status, result.severity, result.actual_value, result.expected_value,
+        result.contract.violation_predicate(),
+    )
+
+
+@pytest.fixture
+def portable_check_tables(spark):
+    from skifer_duckdb import DuckDBConnector
+
+    # A reserved column name exercises dialect-specific identifier quoting.
+    source = "SELECT * FROM VALUES (1), (1), (NULL), (NULL) AS t(amount)"
+    with DuckDBConnector() as db:
+        for name, condition in [("count_sample", ""), ("count_empty", " WHERE 1=0")]:
+            view = f"CREATE TEMP VIEW {name} AS SELECT amount AS"
+            source_rows = f"FROM ({source}) t{condition}"
+            spark.sql(f"{view} `order` {source_rows}")
+            db.execute_sql_with_metadata(f'{view} "order" {source_rows}')
+        try:
+            yield spark, db
+        finally:
+            for name in ("count_sample", "count_empty"):
+                spark.catalog.dropTempView(name)
+
+
+def test_null_check_spark_duckdb_parity(portable_check_tables):
+    from skifer.observability.checks import evaluate_with_connector
+
+    spark, db = portable_check_tables
+    for table, count, status in [
+        ("count_sample", 2, CheckStatus.FAIL), ("count_empty", 0, CheckStatus.PASS),
+    ]:
+        check = NullCheck(table, column="order", severity="critical")
+        historical = check.evaluate(spark, table)
+        portable = evaluate_with_connector(check, db, table)
+        assert _check_fields(historical) == _check_fields(portable) == (
+            status, "critical", count, 0, "`order` IS NULL",
+        )
+
+
+def test_volume_check_empty_table_parity(portable_check_tables):
+    from skifer.observability.checks import evaluate_with_connector
+
+    spark, db = portable_check_tables
+    for table, minimum, maximum, status, count, bounds in [
+        ("count_empty", None, None, CheckStatus.PASS, 0, "unbounded"),
+        ("count_empty", 1, None, CheckStatus.FAIL, 0, ">= 1"),
+        ("count_sample", 4, 4, CheckStatus.PASS, 4, ">= 4 and <= 4"),
+    ]:
+        check = VolumeCheck(table, min_rows=minimum, max_rows=maximum)
+        historical = check.evaluate(spark, table)
+        portable = evaluate_with_connector(check, db, table)
+        assert _check_fields(historical) == _check_fields(portable) == (
+            status, "warning", count, bounds, None,
+        )
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT 0 WHERE 1=0", "SELECT 0 UNION ALL SELECT 1", "SELECT NULL",
+    "SELECT TRUE", "SELECT '0'", "SELECT 0.5", "SELECT 0 AS a, 1 AS b",
+])
+def test_malformed_scalar_is_check_error(spark, sql):
+    from skifer_duckdb import DuckDBConnector
+    from skifer.observability.checks import evaluate_with_connector
+
+    # Substitute a malformed aggregate response, retaining each engine's native rows.
+    backend = MagicMock()
+    backend.sql.return_value = spark.sql(sql)
+    with DuckDBConnector() as db:
+        connector = MagicMock(wraps=db)
+        connector.capabilities = db.capabilities
+        connector.execute_sql_with_metadata.side_effect = lambda _: db.execute_sql_with_metadata(sql)
+        for check, threshold, predicate in [
+            (NullCheck("counts", column="amount"), 0, "`amount` IS NULL"),
+            (VolumeCheck("counts", max_rows=1), "<= 1", None),
+        ]:
+            historical = check.evaluate(backend, "counts")
+            portable = evaluate_with_connector(check, connector, "counts")
+            assert _check_fields(historical) == _check_fields(portable) == (
+                CheckStatus.ERROR, "warning", None, threshold, predicate,
+            )
+            assert historical.message == portable.message
+            assert "malformed scalar" in portable.message
+            assert connector.fetch_rows.call_args.kwargs == {"limit": 2}
+
+
+def _driver_integer(value):
+    try:
+        from numpy import int64
+    except ImportError:
+        from numbers import Integral
+
+        @Integral.register
+        class DriverInteger:
+            def __int__(self):
+                return value
+
+        return DriverInteger()
+    return int64(value)
+
+
+@pytest.mark.parametrize("value, accepted", [
+    (_driver_integer(3), True), (Decimal("3"), True), (Decimal("3.0"), True),
+    (Decimal("3.5"), False), (3.0, False), ("3", False), (True, False), (None, False),
+])
+def test_driver_count_scalar(value, accepted):
+    from skifer.observability.checks import evaluate_with_connector
+
+    connector = MagicMock()
+    connector.capabilities.dialect = "databricks"
+    connector.fetch_rows.return_value = [{"row_count": value}]
+    volume = evaluate_with_connector(VolumeCheck("counts", min_rows=3), connector, "counts")
+
+    backend = MagicMock()
+    backend.sql.return_value.collect.return_value = [(value,)]
+    violations = ViolationCountCheck(
+        "counts", predicates=[{"column": "amount", "operator": "is_null"}], max_violations=3,
+    ).evaluate(backend, "counts")
+
+    for result in (volume, violations):
+        if accepted:
+            assert result.status == CheckStatus.PASS
+            assert type(result.actual_value) is int
+            assert result.actual_value == 3
+        else:
+            assert result.status == CheckStatus.ERROR
+            assert result.actual_value is None
+            assert "malformed scalar" in result.message
+
+
+@pytest.mark.parametrize("fqn, parts", [
+    ("global_temp.count_fqn", ("global_temp", "count_fqn")),
+    ("memory.global_temp.count_fqn", ("memory", "global_temp", "count_fqn")),
+    ("`memory`.`global_temp`.`count_fqn`", ("memory", "global_temp", "count_fqn")),
+])
+@pytest.mark.parametrize("check, alias, count", [
+    (NullCheck("counts", column="amount"), "null_count", 1),
+    (VolumeCheck("counts"), "row_count", 2),
+])
+def test_count_check_quotes_fqn(spark, fqn, parts, check, alias, count):
+    from skifer_duckdb import DuckDBConnector
+    from skifer.observability.checks import evaluate_with_connector
+
+    source = "SELECT * FROM VALUES (1), (NULL) AS t(amount)"
+    backend = MagicMock()
+    if len(parts) == 2:
+        spark.sql(f"CREATE GLOBAL TEMP VIEW count_fqn AS {source}")
+        backend.sql.side_effect = spark.sql
+    try:
+        historical = check.evaluate(backend, fqn)
+        if len(parts) == 2:
+            assert historical.actual_value == count
+    finally:
+        if len(parts) == 2:
+            spark.catalog.dropGlobalTempView("count_fqn")
+
+    with DuckDBConnector() as db:
+        db.execute_sql_with_metadata("CREATE SCHEMA global_temp")
+        db.execute_sql_with_metadata(f"CREATE VIEW global_temp.count_fqn AS {source}")
+        connector = MagicMock(wraps=db)
+        connector.capabilities = db.capabilities
+        portable = evaluate_with_connector(check, connector, fqn)
+        assert portable.actual_value == count
+
+    for sql_method, quote in [(backend.sql, "`"), (connector.execute_sql_with_metadata, '"')]:
+        quoted = ".".join(f"{quote}{part}{quote}" for part in parts)
+        condition = f" WHERE {quote}amount{quote} IS NULL" if alias == "null_count" else ""
+        sql_method.assert_called_once_with(f"SELECT COUNT(*) AS {alias} FROM {quoted}{condition}")

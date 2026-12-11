@@ -25,6 +25,8 @@ def _make_patterns_engine(table_exists_map: dict | None = None):
     engine.certification_store = None
     engine.monitor = None
     engine.metadata_store = None
+    engine.context.env_config.return_value = {}
+    engine.context.config_path = None
 
     backend = MagicMock()
     backend.union_by_name.side_effect = lambda dfs: dfs[0] if len(dfs) == 1 else dfs
@@ -56,6 +58,208 @@ def _certified_schema(**overrides):
     }
     schema.update(overrides)
     return schema
+
+
+def _strict_engine(backend):
+    from skifer.core.context import ExecutionContext
+    from skifer.core.core import SkiferEngine
+    from skifer.core.interpreter import SchemaInterpreter
+    from skifer.core.patterns import PipelinePatterns
+    from skifer.observability.tracing import NoOpTracer
+
+    engine = object.__new__(SkiferEngine)
+    context = ExecutionContext(
+        env="local",
+        config={"environments": {"local": {}}},
+        is_local=True,
+    )
+    object.__setattr__(engine, "_context", context)
+    engine._backend = backend
+    engine._interpreter = SchemaInterpreter(backend=backend, context=context)
+    engine._patterns = PipelinePatterns(engine=engine)
+    engine._tracer = NoOpTracer()
+    engine.monitor = None
+    engine.certification_store = None
+    engine.metadata_store = None
+    return engine
+
+
+def _raw_expr_schema(**overrides):
+    schema = {
+        "tables": [{"name": "silver.orders", "alias": "orders"}],
+        "select_final": [["amount", "amount_plus_one", ["expr:amount + 1"]]],
+    }
+    schema.update(overrides)
+    return schema
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "process_to_table",
+        "certified_process_to_table",
+        "materialized_view_pattern",
+        "materialized_view_direct",
+        "split",
+        "union",
+        "streaming",
+        "run_from_yaml",
+        "preloaded_dataframe",
+    ],
+)
+def test_refusal_has_zero_backend_effects(entry, tmp_path):
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    backend = MagicMock()
+    engine = _strict_engine(backend)
+    schema = _raw_expr_schema()
+    certification_store = MagicMock()
+
+    if entry == "certified_process_to_table":
+        schema["data_product"] = {"id": "sales.orders", "version": "1.0.0"}
+        engine.certification_store = certification_store
+        engine.monitor = MagicMock()
+    elif entry in {"materialized_view_pattern", "materialized_view_direct"}:
+        schema["materialization"] = {"type": "materialized_view"}
+    elif entry == "streaming":
+        schema["materialization"] = {
+            "type": "streaming_table",
+            "checkpoint": "auto",
+        }
+        schema["tables"][0]["streaming"] = True
+
+    with pytest.raises(AuthoringPolicyError, match="expr is not allowed"):
+        if entry in {
+            "process_to_table",
+            "certified_process_to_table",
+            "materialized_view_pattern",
+            "streaming",
+        }:
+            engine._patterns.run_process_to_table(schema, "gold", "orders")
+        elif entry == "materialized_view_direct":
+            engine._create_materialized_view(schema, "gold", "orders")
+        elif entry == "split":
+            engine._patterns.run_process_and_split(
+                schema,
+                [{"label": "fr", "value": "FR"}],
+                "gold",
+                "orders",
+                "country",
+            )
+        elif entry == "union":
+            engine._patterns.run_union_sources_to_table(
+                schema,
+                [{"label": "fr"}],
+                "silver",
+                "gold",
+                "orders",
+                ["orders"],
+                "orders",
+            )
+        elif entry == "run_from_yaml":
+            pipeline = tmp_path / "orders.yaml"
+            pipeline.write_text("tables: []\n", encoding="utf-8")
+            with patch("skifer.core.schema_loader.load_schema", return_value=schema):
+                engine._patterns.run_from_yaml(str(pipeline), "gold", "orders")
+        else:
+            engine.process_schema(
+                schema,
+                dataframes_in={"orders": object()},
+            )
+
+    assert backend.mock_calls == []
+    assert certification_store.mock_calls == []
+    if engine.monitor is not None:
+        assert engine.monitor.mock_calls == []
+
+
+def test_streaming_refusal_precedes_checkpoint_resolution(tmp_path):
+    from skifer.core.authoring_policy import AuthoringPolicyError
+
+    backend = MagicMock()
+    engine = _strict_engine(backend)
+    checkpoint_dir = tmp_path / "checkpoints" / "gold" / "orders"
+
+    def resolve_checkpoint(*args, **kwargs):
+        checkpoint_dir.mkdir(parents=True)
+        return str(checkpoint_dir)
+
+    engine.resolve_checkpoint_location = MagicMock(side_effect=resolve_checkpoint)
+    schema = _raw_expr_schema(
+        materialization={"type": "streaming_table", "checkpoint": "auto"},
+    )
+    schema["tables"][0]["streaming"] = True
+
+    with pytest.raises(AuthoringPolicyError, match="expr is not allowed"):
+        engine._patterns.run_process_to_table(schema, "gold", "orders")
+
+    engine.resolve_checkpoint_location.assert_not_called()
+    assert not checkpoint_dir.exists()
+
+
+def test_selected_noncompliant_rule_refusal_has_zero_backend_effects(monkeypatch):
+    from skifer.core.authoring_policy import AuthoringPolicyError
+    from skifer.core.registry import RuleRegistry, RuleSpec
+    from skifer.core.rule_policy import RuleVerdict
+
+    backend = MagicMock()
+    engine = _strict_engine(backend)
+
+    def selected_rule(df):
+        return df
+
+    monkeypatch.setattr(
+        RuleRegistry,
+        "get_rule",
+        lambda name: RuleSpec(name=name, func=selected_rule, kind="transform"),
+    )
+    monkeypatch.setattr(
+        "skifer.core.rule_policy.verdict_for_callable",
+        lambda *args, **kwargs: RuleVerdict(
+            rule="selected_rule",
+            kind="transform",
+            verdict="rule.raw_sql",
+            cause="calls spark.sql with author text",
+            file="rules.py",
+            line=12,
+            function="selected_rule",
+        ),
+    )
+
+    with pytest.raises(AuthoringPolicyError, match="Selected rule 'selected_rule'"):
+        engine._patterns.run_process_to_table(
+            {
+                "tables": [{"name": "silver.orders", "alias": "orders"}],
+                "business_rules": ["selected_rule"],
+            },
+            "gold",
+            "orders",
+        )
+
+    assert backend.mock_calls == []
+
+
+def test_compliant_pipeline_reaches_backend_after_preflight():
+    from tests.fakes.fake_backend import FakeBackend
+
+    implementation = FakeBackend(
+        tables={"silver.orders": [{"amount": 10}]},
+    )
+    backend = MagicMock(wraps=implementation)
+    engine = _strict_engine(backend)
+
+    engine._patterns.run_process_to_table(
+        {
+            "tables": [{"name": "silver.orders", "alias": "orders"}],
+            "select_final": [["amount", "amount", ["abs"]]],
+        },
+        "gold",
+        "orders",
+    )
+
+    backend.ensure_schema_exists.assert_called_once_with("gold")
+    backend.read_table.assert_called_once_with("silver.orders")
+    backend.write_table.assert_called_once()
 
 
 def test_run_process_and_split_refuses_data_product_before_engine_work():
@@ -286,6 +490,64 @@ def test_run_process_to_table_legacy_schema_keeps_write_and_monitor_flow():
         schema,
         raise_on_critical=True,
     )
+
+
+def test_batch_write_names_unmonitored_observability_checks_before_write():
+    engine, _, patterns = _make_patterns_engine()
+    engine.context.env_config.return_value = {"allow_raw_sql": True}
+    written_df = engine.process_schema.return_value
+    events = []
+    engine._write_dataframe.side_effect = lambda *args, **kwargs: events.append("write")
+    schema = {
+        "tables": [{"name": "silver.orders", "alias": "ord"}],
+        "observability": {
+            "freshness": {"max_delay": "2h"},
+            "volume": {"min_rows": 1, "variation_threshold": 0.3},
+            "schema_drift": {"enabled": True},
+            "custom_checks": [
+                {"sql": "SELECT 1", "expect": 1, "severity": "warning"},
+                {"name": "negative_amount", "violations": ["amount:less_than:0"]},
+            ],
+        },
+    }
+    message = (
+        "Observability checks will not run without a monitor: CustomSqlCheck, "
+        "FreshnessCheck, SchemaDriftCheck, VolumeCheck, VolumeVariationCheck, "
+        "negative_amount; pass monitor=DataMonitor(...) to SkiferEngine"
+    )
+
+    with pytest.warns(FutureWarning, match="legacy allow_raw_sql waiver"):
+        with patch("skifer.core.patterns.warn_best_effort") as warn:
+            warn.side_effect = lambda *args, **kwargs: events.append("warning")
+            patterns.run_process_to_table(schema, "gold", "fact_orders")
+
+    assert warn.call_args.args == (message,)
+    assert warn.call_count == 1
+    assert events == ["warning", "write"]
+    assert engine._write_dataframe.call_args.args[0] is written_df
+
+
+def test_batch_write_with_monitor_does_not_warn_about_observability():
+    engine, _, patterns = _make_patterns_engine()
+    written_df = engine.process_schema.return_value
+    report = MagicMock()
+    report.summary.return_value = {"status": "PASS", "passed": 1, "total_checks": 1}
+    engine.monitor = MagicMock()
+    engine.monitor.check_from_schema.return_value = report
+    schema = {
+        "tables": [{"name": "silver.orders", "alias": "ord"}],
+        "observability": {
+            "custom_checks": [
+                {"name": "negative_amount", "violations": ["amount:less_than:0"]},
+            ],
+        },
+    }
+
+    with patch("skifer.core.patterns.warn_best_effort") as warn:
+        patterns.run_process_to_table(schema, "gold", "fact_orders")
+
+    warn.assert_not_called()
+    assert engine._write_dataframe.call_args.args[0] is written_df
 
 
 def test_run_process_to_table_certified_schema_requires_store_and_monitor_before_processing():

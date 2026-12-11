@@ -106,3 +106,52 @@ La sonde figée du Plan 48 montre que `sqlglot` rend vers Fabric sans jamais lev
 constructions fautives dans six des 24 cas de parité, dont une (alias de SELECT dans `HAVING`) trouvée
 à la relecture des goldens. Le point 48.1 impose donc une garde sur la sortie rendue ; la sonde conservée
 en test empêche qu'une dégradation silencieuse soit réintroduite.
+
+## Addendum D4 du Plan 49 — session Spark et SQL warehouse
+
+**D7 — Le choix du runtime et celui de la plateforme sont deux axes distincts.**
+Pour la plateforme Databricks, `SparkConnector` exécute le SQL dans une session Spark
+et `DatabricksWarehouseConnector` le transmet à un SQL warehouse par une connexion
+DB-API empruntée. Tous deux utilisent le dialecte `databricks` et le même compilateur.
+
+Les garanties dépendent du transport. La qualification des publications Spark/Delta
+ne s'étend pas au warehouse. La partie B vérifie le protocole sur curseur simulé.
+Sur warehouse, la vue ordinaire reste à qualifier, les écritures de table sont
+refusées avant exécution et aucun format de table n'est garanti.
+
+La partie C exige le passage de `ConnectorConformance` sur warehouse réel, la relecture
+de la vue, la vérification de la transaction appelante et de la conservation de la cible
+en cas d'échec pour chaque publication. Elle exige aussi la parité des résultats sur
+le même corpus entre Spark DataFrame, Spark SQL de session et SQL warehouse.
+
+## Addendum D6 et D7 du Plan 49 — publication certifiée
+
+La D5 du Plan 47 est rouverte pour une entrée gouvernée facultative. Le wheel
+`skifer` porte le protocole `CertifiedPublisher` et son kit
+`CertifiedPublicationConformance`. Le coordinateur conserve les décisions, les
+transitions et la preuve de complétude. Le publisher gère ses espaces de staging
+et de quarantaine. Son opération de commit possède le remplacement de la cible et
+l'inscription définitive de la certification. Le refus de
+`core.pipeline.publish` pour les schémas avec `data_product` reste en vigueur.
+
+Le registre de certification appartient au publisher. L’entrée gouvernée appelle
+`publisher.require_store(store)` avant de lire le prédécesseur ou d’écrire le
+staging. Un registre incompatible entraîne un `ValueError` sans effet de bord.
+Spark exige la même instance de store que celle fournie au publisher.
+
+Si la publication gouvernée échoue après le staging, le coordinateur appelle
+`discard_staging(run)` puis relève l’exception initiale. Cette opération
+idempotente supprime uniquement la table de staging du run.
+
+Les garanties sont publiées par surface. Sur Spark, le remplacement et
+l'événement `PROMOTED` sont deux écritures successives. Le profil est non
+atomique (`atomic = False`). Le verrou Spark est local au processus
+et les producteurs indépendants doivent sérialiser leurs publications
+(`concurrent_writers = False`). Une surface déclarant `concurrent_writers = True`
+doit départager deux écrivains sur deux connexions ayant lu le même prédécesseur.
+DuckDB est la première surface prévue pour le profil atomique. Sa qualification
+exige que l’écrivain lise la nouvelle cible avant la panne, tandis qu’une seconde
+connexion voit encore l’ancienne publication. Après réouverture, la cible et le
+certificat doivent appartenir au même run. Le rejeu doit rendre la nouvelle
+publication visible. La partie A livre le protocole et le kit. L'entrée gouvernée relève
+de la partie B et la qualification DuckDB du point 49.11.

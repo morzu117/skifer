@@ -46,6 +46,11 @@ semantic = SemanticEngine(engine, models_dir="semantic_models")
 | `engine` | A `SkiferEngine` instance (used for Spark access) |
 | `models_dir` | Directory containing `semantic_catalog.yaml` and model YAML files |
 
+With `SemanticEngine.from_backend()`, omitting `dialect` selects
+`backend.capabilities.dialect`. An explicit conflicting value raises `ValueError`
+during construction. A backend without a dialect declaration defaults to
+`databricks` when the caller omits the argument.
+
 ### Methods
 
 #### `list_models()`
@@ -97,7 +102,23 @@ paths, and ambiguous period/date bounds.
 
 #### `create_view(semantic_query)`
 
+Publishes a persistent SQL view after certification. The connector receives the unquoted name
+(`catalog.schema.view` or `schema.view`) and the SELECT through `create_or_replace_view()`.
+It quotes the name and executes the DDL. A legacy Databricks backend uses `CREATE OR REPLACE VIEW`.
+
+With certification enabled, the engine rechecks every dataset in the resolved
+plan before calling the publisher. A persistent view that would capture the
+consumer’s row policy is refused before DDL.
+
+Metric views use `publish_metric_views()`, a Unity Catalog service. Outside the Databricks dialect,
+publication raises `PublicationRefused` before any SQL, even with `dry_run=True`.
+See [Genie on metric views](genie_metric_views.md).
+
+**Session-local Spark view** — `semantic.query(q).createOrReplaceTempView("my_view")`
+
 Executes the query and registers the result as a Spark temp view.
+
+**Persistent semantic view**
 
 ```python
 q.mode = "query"

@@ -21,6 +21,10 @@ def build(container: ServiceContainer):
     ) -> dict:
         return svc.connect(ctx, config_path=config_path, force_env=force_env).to_dict()
 
+    @router.delete("/session", status_code=204)
+    def disconnect(ctx: RequestContext = Depends(Scope(SCOPE_EXECUTE_RUN))):
+        svc.close(ctx)
+
     @router.get("/session")
     def session(ctx: RequestContext = Depends(Scope(SCOPE_EXECUTE_RUN))) -> dict | None:
         current = svc.session(ctx)

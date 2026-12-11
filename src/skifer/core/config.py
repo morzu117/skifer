@@ -9,6 +9,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Mapping
 
+from skifer.core.authoring_policy import resolve_allow_raw_sql
+
 
 VALID_TRACING_EXPORTERS = ("none", "otlp", "mlflow", "dual")
 
@@ -435,6 +437,12 @@ class ConfigurationManager:
                 for env_name, env_config in envs.items():
                     if not isinstance(env_config, dict):
                         continue
+                    try:
+                        resolve_allow_raw_sql(env_config)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"environments.{env_name}.allow_raw_sql must be a boolean"
+                        ) from exc
                     if "semantic_certification_policy" in env_config:
                         policy = env_config["semantic_certification_policy"]
                         if policy not in valid_policies:

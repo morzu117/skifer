@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 
@@ -318,6 +319,22 @@ def test_forbidden_keys_and_raw_sql_rejected(case, allow_raw_sql):
     assert response.mode == "candidate_refused"
     assert response.policy_reasons == (code.value,)
     assert len(llm.calls) == 3
+
+
+def test_candidate_policy_cannot_be_relaxed():
+    payload = revenue_by_country(where=["country:sql:1=1"])
+
+    response, llm = _propose(
+        payload,
+        payload,
+        payload,
+        semantic=_EnvSemantic(allow_raw_sql=True),
+    )
+
+    assert response.mode == "candidate_refused"
+    assert response.policy_reasons == (CandidateRefusal.RAW_SQL_REJECTED.value,)
+    assert len(llm.calls) == 3
+    assert "allow_raw_sql" not in inspect.signature(MetricCandidateAgent.propose).parameters
 
 
 def test_unknown_table_refused_before_compile(monkeypatch):

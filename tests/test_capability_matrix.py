@@ -17,6 +17,7 @@ from tests.parity.test_three_way_parity import CASES, _yaml
 
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
+    | {"calc:division"}
     | {f"op:{key}" for key in COLUMN_OPS}
     | {f"agg:{key}" for key in AGGREGATE_FUNCTIONS}
     | {f"join:{key}" for key in VALID_JOIN_TYPES | set(_JOIN_TYPE_ALIASES.values())}
@@ -145,6 +146,7 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
     expected = Conditional("parity not executed against a Fabric Warehouse")
     base = expected
     refused = {
+        "calc:division": Refused("T-SQL integer division truncates when both operands are integers"),
         "filter:sql": Refused(
             "raw SQL fragments are authored in Spark SQL and are not rendered for another target"
         ),
@@ -168,6 +170,9 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
         ),
     }
     conditional = {
+        "op:bool": Conditional(
+            "T-SQL has no BOOLEAN type; boolean literals render as CAST(1 AS BIT) or CAST(0 AS BIT)"
+        ),
         "op:cast": Conditional(
             "TRY_CAST returns NULL where Spark ANSI raises; sqlglot maps type names, and the Fabric guard "
             "refuses DECIMAL or BINARY without parameters"
@@ -372,3 +377,33 @@ def test_value_keys_statuses(target):
     assert capability(target, "literal:like_backslash") == Refused(
         "'\\' is a LIKE escape on Spark and a literal character on the target"
     )
+
+
+def test_preflight_round_acceptance_is_local_to_one_call():
+    from unittest.mock import Mock
+
+    from skifer.core.connector import ConnectorCapabilities
+    from skifer.core.pipeline import preflight
+
+    connector = Mock()
+    connector.capabilities = ConnectorCapabilities("duckdb", ())
+    connector.resolve_fqn.side_effect = str
+    parsed = parse_to_ir(parse_schema("""
+tables: [{name: orders, alias: ord}]
+select_final: [[amount, amount, ["round:2"]]]
+"""))
+    before = {target: {key: (s.kind, s.reason) for key, s in row.items()}
+              for target, row in MATRIX.items()}
+    reason = before["duckdb"]["op:round"][1]
+    expected = (f"Conditional capability 'op:round' on 'duckdb': {reason}",)
+    first = preflight(parsed, connector, action="compile")
+    assert first.blocking == expected
+    assert first.sql is None
+    accepted = preflight(parsed, connector, action="compile", accepted_conditions=("op:round",))
+    assert accepted.ok and accepted.sql == compile_select(parsed, dialect="duckdb")
+    assert accepted.conditions == {"op:round": reason}
+    assert {target: {key: (s.kind, s.reason) for key, s in row.items()}
+            for target, row in MATRIX.items()} == before
+    assert preflight(parsed, connector, action="compile").blocking == expected
+    for call in connector.mock_calls:
+        assert call[0] == "resolve_fqn"

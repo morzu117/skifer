@@ -217,6 +217,17 @@ def test_hub_no_config_exits_clean(tmp_path):
     assert result.returncode != 0
 
 
+def test_lint_cli_wiring_prints_stable_json(tmp_path):
+    (tmp_path / "config.yaml").write_text("environments: {}\n", encoding="utf-8")
+
+    result = _run_cli("lint", str(tmp_path), "--json")
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["root"] == str(tmp_path)
+    assert list(payload) == ["root", "diagnostics", "summary"]
+
+
 def test_cli_main_importable():
     """Le module cli doit être importable sans erreur."""
     result = subprocess.run(
@@ -1546,6 +1557,23 @@ def test_run_analyze_history_command_dry_run_reports_the_fetched_statement(capsy
     assert payload["statement_count"] == 1
 
 
+def test_analyze_history_default_dialect_verifies_division(capsys):
+    from types import SimpleNamespace
+
+    from skifer.cli import _build_analyze_history_parser
+
+    args = _build_analyze_history_parser().parse_args(["--warehouse-id", "wh1", "--dry-run"])
+    client = SimpleNamespace(statement_execution=_FakeStatementExecutionForHistory(
+        [["id1", "SELECT a / b AS result FROM orders", "2026-01-01"]]
+    ))
+    exit_code = run_analyze_history_command(args, workspace_client=client)
+
+    stdout = capsys.readouterr().out
+    report = json.loads(stdout[stdout.index("{"):])
+    assert exit_code == ANALYZE_EXIT_OK
+    assert report["clean_count"] == 1
+
+
 def test_run_analyze_history_command_fetch_failure_is_an_error(capsys):
     class _FailingStatementExecution:
         def execute_statement(self, **kwargs):
@@ -1737,3 +1765,57 @@ def test_semantic_validate_positional_usage_errors(arguments):
     assert result.returncode == 2
     assert "usage: skifer semantic validate" in result.stderr
     assert "skifer semantic validate: error:" in result.stderr
+
+
+def test_cli_capabilities_offline(tmp_path):
+    pipeline = tmp_path / "orders.yaml"
+    pipeline.write_text('tables: [{name: orders, alias: ord}]\n'
+                        'select_final: [[amount, amount, ["round:2"]]]\nsink: {type: delta}\n')
+    args = ("capabilities", str(pipeline), "--target", "duckdb", "--action", "publish",
+            "--mode", "append")
+    first = _run_cli(*args, "--json")
+    assert first.returncode == 2
+    assert first.stdout == _run_cli(*args, "--json").stdout
+    data = json.loads(first.stdout)
+    assert data == {
+        "ok": False, "authoring_ok": True, "sql": None,
+        "capabilities": {"op:round": {"kind": "conditional", "reason": data["conditions"]["op:round"]}},
+        "conditions": {"op:round": data["conditions"]["op:round"]},
+        "blocking": [f"Conditional capability 'op:round' on 'duckdb': {data['conditions']['op:round']}"],
+        "requires_destination": ["write permissions", "target existence and format",
+                                 "guarantees_table_format for delta"],
+    }
+    accepted = _run_cli(*args, "--accept", "op:round")
+    assert accepted.returncode == 0
+    assert "Verdict statique — OK" in accepted.stdout
+    assert "Nécessite une liaison ou une inspection de la destination" in accepted.stdout
+    pipeline.write_text('tables: [{name: orders, alias: ord}]\n'
+                        'select_final: [[amount, amount, ["expr:private_amount + 42"]]]\n')
+    denied = _run_cli(*args, "--json")
+    assert denied.returncode == 2
+    assert json.loads(denied.stdout)["authoring_ok"] is False
+    assert json.loads(denied.stdout)["capabilities"]["op:expr"]["kind"] == "refused"
+    assert "private_amount" not in denied.stdout + denied.stderr
+    assert "expr is not allowed in strict mode" in json.loads(denied.stdout)["blocking"][0]
+    pipeline.unlink()
+    assert _run_cli(*args).returncode == 1
+
+
+def test_candidates_evaluate_names_missing_serving_wheel(block_module, capsys):
+    from skifer.cli import CANDIDATES_EXIT_ERROR, run_candidates_evaluate
+
+    block_module("skifer.serving._agent_core")
+    assert run_candidates_evaluate(argparse.Namespace(mlflow=False)) == CANDIDATES_EXIT_ERROR
+    message = capsys.readouterr().err
+    assert "skifer-databricks" in message
+    assert "pip install 'skifer[serving]'" in message
+
+
+def test_hub_render_names_missing_serving_wheel(block_module):
+    from skifer.cli import _render_response
+
+    block_module("skifer.serving._response_serializer")
+    with pytest.raises(ModuleNotFoundError) as error:
+        _render_response(None, None)
+    assert "skifer-databricks" in str(error.value)
+    assert "pip install 'skifer[serving]'" in str(error.value)

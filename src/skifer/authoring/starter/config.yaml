@@ -1,0 +1,18 @@
+default_env: LOCAL
+priority_check: [LOCAL, LOCAL_DUCKDB]
+environments:
+  LOCAL:
+    catalog: null
+    is_production: false
+    params: {orders_source: bronze.orders}
+  LOCAL_DUCKDB:
+    catalog: null
+    is_production: false
+    params: {orders_source: main.orders_input}
+providers:
+  spark:
+    factory: starter_spark:open_binding
+    environments: [LOCAL]
+  duckdb:
+    factory: starter_duckdb:open_binding
+    environments: [LOCAL_DUCKDB]

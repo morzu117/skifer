@@ -1,0 +1,8 @@
+tables:
+  - name: bronze.orders
+    alias: ord
+    filter:
+      status: {equals: ACTIVE}
+select_final:
+  - [order_id, order_id]
+  - [amount, amount]

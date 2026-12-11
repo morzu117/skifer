@@ -55,7 +55,7 @@ llm-openai = ["openai>=1.0.0"]
 llm-anthropic = ["anthropic>=0.30.0"]
 llm-google = ["google-generativeai>=0.5.0"]
 semantic-pdf = ["fpdf2>=2.7.0", "matplotlib>=3.7.0"]
-databricks = ["skifer-databricks==4.2.0"]
+databricks = ["skifer-databricks[services]==4.2.0"]
 # The MLflow serving layer now lives in the skifer-databricks distribution.
 serving = ["skifer-databricks[serving]==4.2.0"]
 tracing = [
@@ -149,6 +149,8 @@ exclude = [
 "../../src/skifer/observability/odcs.py" = "skifer/observability/odcs.py"
 "../../src/skifer/observability/openlineage.py" = "skifer/observability/openlineage.py"
 "../../src/skifer/observability/publication.py" = "skifer/observability/publication.py"
+"../../src/skifer/observability/certified_publisher.py" = "skifer/observability/certified_publisher.py"
+"../../src/skifer/observability/certified_conformance.py" = "skifer/observability/certified_conformance.py"
 "../../src/skifer/observability/quarantine.py" = "skifer/observability/quarantine.py"
 "../../src/skifer/observability/reporter.py" = "skifer/observability/reporter.py"
 "../../src/skifer/observability/store_backend.py" = "skifer/observability/store_backend.py"
@@ -177,9 +179,14 @@ exclude = [
 "../../src/skifer/semantic/validator.py" = "skifer/semantic/validator.py"
 "../../src/skifer/services" = "skifer/services"
 "../../src/skifer/sinks" = "skifer/sinks"
+"../../src/skifer/authoring" = "skifer/authoring"
+"../../src/skifer/__main__.py" = "skifer/__main__.py"
 "../../src/skifer/cli.py" = "skifer/cli.py"
+"../../src/skifer/project_lint.py" = "skifer/project_lint.py"
 "../../src/skifer/registry.py" = "skifer/registry.py"
+"../../src/skifer/project_session.py" = "skifer/project_session.py"
 "../../src/skifer/utils.py" = "skifer/utils.py"
 "../../src/skifer/core/config.py" = "skifer/core/config.py"
 "../../src/skifer/core/catalog_inspector.py" = "skifer/core/catalog_inspector.py"
 "../../src/skifer/core/environment.py" = "skifer/core/environment.py"
+"../../src/skifer/project_init.py" = "skifer/project_init.py"

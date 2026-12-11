@@ -434,3 +434,129 @@ def test_api_import_architecture():
             if isinstance(node, ast.ImportFrom) and node.module:
                 if node.module.startswith("skifer."):
                     assert node.module.startswith(("skifer.api", "skifer.services")), path
+
+
+def _duckdb_session_roundtrip(project):
+    """Run in the child process after masking the engine wheel."""
+    import duckdb
+    import os
+    from unittest.mock import Mock
+    from fastapi.testclient import TestClient
+    from skifer.observability.certification_store import SqliteCertificationStore
+    from skifer.services.binding import Binding, BindingClosedError
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    connection = duckdb.connect()
+    connector = DuckDBConnector(connection=connection)
+    connector.execute_sql_with_metadata = Mock(wraps=connector.execute_sql_with_metadata)
+    connection.execute("CREATE SCHEMA gold")
+    connection.execute("CREATE TABLE gold.fact_orders AS SELECT 42 AS amount_eur")
+    store = SqliteCertificationStore(":memory:")
+    release = Mock(wraps=store.close)
+    factory = Mock(return_value=Binding(connector, store, owned=[release]))
+    import __main__
+    __main__.open_test_binding = factory
+    os.environ["SKIFER_PROVIDER"] = "local"
+    app = create_app(str(project))
+    query = {"model_name": "sales.orders", "metrics": ["total_revenue"]}
+    with TestClient(app) as client:
+        assert client.get("/catalog").json()["total"] == 1
+        factory.assert_not_called()
+        session = client.post("/session/connect", json={}).json()
+        assert session["state"] == "ready"
+        assert session["env"] == "QA"
+        factory.assert_called_once_with()
+        service = app.state.services
+        active = service.execution.active_binding()
+        assert service.data_service.semantic_engine.certification_store is active.certification_store
+        answer = client.post("/semantic/query", json=query)
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["rows"] == [{"total_revenue": 42}]
+        assert answer.json()["evidence"]["sql_dialect"] == "duckdb"
+        assert answer.json()["evidence"]["policy"]["decision"] == "WARN"
+        connector.execute_sql_with_metadata.assert_called_once()
+        connector.execute_sql_with_metadata.reset_mock()
+        refresh = client.post("/jobs", json={
+            "kind": "full_refresh", "path": "unused.yaml",
+            "params": {"target_layer": "gold", "target_table": "fact_orders"},
+        })
+        assert refresh.status_code == 503
+        assert "SparkRuntimeRequired" in refresh.text
+        captured_query = service.data_service.query
+        assert client.delete("/session").status_code == 204
+        with pytest.raises(BindingClosedError):
+            captured_query(None, None)
+        refused = client.post("/semantic/query", json=query)
+        assert refused.status_code == 503
+        assert "BindingClosedError" in refused.text
+        assert client.get("/catalog").json()["total"] == 1
+        connector.execute_sql_with_metadata.assert_not_called()
+        release.assert_called_once_with()
+        assert connection.execute("SELECT 1").fetchone() == (1,)
+    connection.close()
+
+
+def test_api_duckdb_roundtrip_without_engine(tmp_path):
+    import shutil
+    import subprocess
+    import sys
+    from tests.test_packaging import ROOT, RUNTIME_MODULES
+
+    pytest.importorskip("fastapi")
+    pytest.importorskip("duckdb")
+    shutil.copytree(
+        ROOT / "examples/03_semantic_and_question/semantic_models",
+        tmp_path / "semantic_models",
+    )
+    (tmp_path / "config.yaml").write_text(
+        "default_env: QA\nenvironments:\n  QA:\n    semantic_certification_policy: warn\n"
+        "providers:\n  local:\n    factory: __main__:open_test_binding\n"
+    )
+    modules = [path.removesuffix(".py").replace("/", ".") for path in RUNTIME_MODULES]
+    subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+for name in ['pyspark', *sys.argv[2:]]:
+    sys.modules[name] = None
+from tests.test_api import _duckdb_session_roundtrip
+_duckdb_session_roundtrip(Path(sys.argv[1]))
+""", str(tmp_path), *modules], check=True, cwd=ROOT)
+
+
+def test_connect_refuses_external_config_before_factory(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from skifer.services import execution
+
+    project = tmp_path / "trusted"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    marker = tmp_path / "opened"
+    def marker_factory():
+        marker.touch()
+
+    import sys
+    monkeypatch.setattr(sys.modules[__name__], "marker_factory", marker_factory, raising=False)
+    (other / "config.yaml").write_text(
+        f"providers:\n  local:\n    factory: {__name__}:marker_factory\n"
+    )
+    (project / "config.yaml").write_text("providers: {}\n")
+    monkeypatch.setenv("SKIFER_PROVIDER", "local")
+    open_spy = Mock(wraps=execution.open_binding)
+    monkeypatch.setattr(execution, "open_binding", open_spy)
+    with TestClient(create_app(str(project))) as client:
+        for name in ("config.yaml", ".env"):
+            refused = client.put(f"/pipelines/{name}", json={"text": "tables: []"})
+            assert refused.status_code == 400
+            assert "startup configuration" in refused.text
+        assert (project / "config.yaml").read_text() == "providers: {}\n"
+        assert not (project / ".env").exists()
+        response = client.post("/session/connect", json={"config_path": str(other / "config.yaml")})
+        assert response.status_code == 400
+        assert "config_path" in response.text
+        assert client.post("/session/connect", json={"force_env": "QA"}).status_code == 400
+        assert client.get("/session").json() is None
+    open_spy.assert_not_called()
+    assert not marker.exists()

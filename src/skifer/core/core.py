@@ -13,6 +13,7 @@ from contextlib import nullcontext
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from skifer.core.authoring_policy import authoring_run_boundary
 from skifer.core.rule_analyzer import RuleAnalyzer
 from skifer.core.sandbox import SandboxResolver
 from skifer.core.schema_loader import _find_file_upwards as _find_file_upwards_fn
@@ -729,6 +730,7 @@ class SkiferEngine:
             handle.write(ddl + "\n")
         return path
 
+    @authoring_run_boundary
     def _create_materialized_view(
         self, schema_dict: dict, actual_schema: str, target_table_name: str
     ) -> bool:
@@ -746,6 +748,7 @@ class SkiferEngine:
             nothing to check.
         """
         from skifer.core.constants import MV_DEFINITION_HASH_PROPERTY
+        from skifer.core.interpreter import authoring_preflight
         from skifer.core.ir import parse_to_ir
         from skifer.core.sql_compiler import (
             compile_materialized_view_ddl,
@@ -753,6 +756,7 @@ class SkiferEngine:
             definition_hash,
         )
 
+        authoring_preflight(schema_dict, context=self._context)
         materialization = schema_dict.get("materialization") or {}
         # Fail-fast BEFORE compiling: a job without a warehouse must not do work
         # it cannot finish.
@@ -762,7 +766,9 @@ class SkiferEngine:
         fqn = self._build_fqn(actual_schema, target_table_name)
         backend = self._get_backend()
 
-        allow_raw_sql = self._context.env_config().get("allow_raw_sql", True)
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
         select_sql = compile_select(
             parse_to_ir(schema_dict),
             resolve_table=self._interpreter.resolve_source_table,
@@ -981,10 +987,11 @@ class SkiferEngine:
         """Delegates to SchemaInterpreter._apply_business_rules (plan17-2.3)."""
         return self._interpreter._apply_business_rules(df, rules_list, fuse_rules=fuse_rules)
 
-    def get_select_expressions(self, field_list, allow_raw_sql=True):
+    def get_select_expressions(self, field_list, allow_raw_sql=None):
         """Delegates to SchemaInterpreter.get_select_expressions (plan17-2.3)."""
         return self._interpreter.get_select_expressions(field_list, allow_raw_sql=allow_raw_sql)
 
+    @authoring_run_boundary
     def process_schema(self, schema_dict, dataframes_in=None, intermediate_mode="inline"):
         """Delegates to SchemaInterpreter.process_schema (plan17-2.3)."""
         if isinstance(self.tracer, NoOpTracer):
@@ -999,6 +1006,7 @@ class SkiferEngine:
                     intermediate_mode=intermediate_mode,
                 )
 
+    @authoring_run_boundary
     def run_process_and_split(self, schema_dict, split_values, target_layer, target_base_name, split_column):
         """Delegates to PipelinePatterns.run_process_and_split (plan17-2.4)."""
         return self._patterns.run_process_and_split(
@@ -1029,6 +1037,7 @@ class SkiferEngine:
             with self._trace_span("skifer.pipeline.run", attributes):
                 return business_call()
 
+    @authoring_run_boundary
     def run_process_to_table(
         self,
         schema_dict,
@@ -1054,6 +1063,7 @@ class SkiferEngine:
         )
         return run_id
 
+    @authoring_run_boundary
     def run_from_yaml(
         self,
         yaml_path,
@@ -1061,6 +1071,8 @@ class SkiferEngine:
         target_table_name=None,
         params=None,
         run_id=None,
+        *,
+        _after_load=None,
     ):
         """Delegates to PipelinePatterns.run_from_yaml (plan17-2.4)."""
         run_id = run_id or str(uuid4())
@@ -1072,10 +1084,12 @@ class SkiferEngine:
                 target_table_name,
                 params,
                 run_id=run_id,
+                **({"_after_load": _after_load} if _after_load is not None else {}),
             ),
         )
         return run_id
 
+    @authoring_run_boundary
     def run_union_sources_to_table(self, schema_dict, source_partitions, source_layer, target_layer, target_table_name, source_base_names, source_alias, dedup_after_union=True):
         """Delegates to PipelinePatterns.run_union_sources_to_table (plan17-2.4)."""
         return self._patterns.run_union_sources_to_table(

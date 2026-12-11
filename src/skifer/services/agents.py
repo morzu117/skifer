@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from skifer import _require_platform_module
 from skifer.agentic.models import AgentResponse
 from skifer.services.context import (
     RequestContext,
@@ -26,6 +27,7 @@ class AgentService:
         self, ctx: RequestContext, question: str, profile: Any = None
     ) -> dict[str, Any]:
         require_scope(ctx, SCOPE_QUERY_EXECUTE)
+        _require_platform_module("skifer.serving._response_serializer", "AgentService.ask")
         response = self._hub.ask(question, profile=profile)
         from skifer.serving._response_serializer import hub_response_to_text
 

@@ -3,6 +3,8 @@ SparkBackend — the PySpark/Databricks runtime backend of Skifer.
 Encapsulates all PySpark-specific code for use with SkiferEngine.
 """
 from __future__ import annotations
+from operator import add, mul, sub, truediv
+from decimal import Decimal
 import logging
 import time
 from functools import reduce
@@ -25,6 +27,7 @@ from skifer.core.environment import (
     is_databricks_sdk_available,
 )
 from skifer.core.constants import VALID_SOURCE_TYPES, VALID_STREAMING_SOURCE_TYPES
+from skifer.core.sql_compiler import _filter_text_value
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +68,10 @@ def _isin_list(val):
     return out
 
 
+def _filter_lit(value):
+    return F.lit(_filter_text_value(value))
+
+
 def _between_cond(c, f, negate: bool):
     op_name = "not_between" if negate else "between"
     vals = list(f.value) if isinstance(f.value, (list, tuple)) else _isin_list(f.value)
@@ -73,7 +80,7 @@ def _between_cond(c, f, negate: bool):
             f"Filter on column '{f.column}': {op_name} operator expects exactly 2 values "
             f"(lo,hi); got {len(vals)}."
         )
-    lo, hi = vals
+    lo, hi = (_filter_lit(value) for value in vals)
     return ((c < lo) | (c > hi)) if negate else ((c >= lo) & (c <= hi))
 
 
@@ -81,20 +88,20 @@ def _between_cond(c, f, negate: bool):
 _SPARK_FILTER_DISPATCH: dict = {
     "is_not_null": lambda c, f: c.isNotNull(),
     "is_null":     lambda c, f: c.isNull(),
-    "equals":      lambda c, f: c == f.value,
-    "not_equals":  lambda c, f: c != f.value,
-    "greater_than": lambda c, f: c > f.value,
-    "less_than":    lambda c, f: c < f.value,
-    "greater_than_equal": lambda c, f: c >= f.value,
-    "less_than_equal":    lambda c, f: c <= f.value,
+    "equals":      lambda c, f: c == _filter_lit(f.value),
+    "not_equals":  lambda c, f: c != _filter_lit(f.value),
+    "greater_than": lambda c, f: c > _filter_lit(f.value),
+    "less_than":    lambda c, f: c < _filter_lit(f.value),
+    "greater_than_equal": lambda c, f: c >= _filter_lit(f.value),
+    "less_than_equal":    lambda c, f: c <= _filter_lit(f.value),
     "contains":    lambda c, f: c.like(f"%{f.value}%"),
     "not_contains": lambda c, f: ~c.like(f"%{f.value}%"),
     "starts_with": lambda c, f: c.like(f"{f.value}%"),
     "ends_with":   lambda c, f: c.like(f"%{f.value}"),
     "like":        lambda c, f: c.like(f.value),
     "not_like":    lambda c, f: ~c.like(f.value),
-    "in":          lambda c, f: c.isin(_isin_list(f.value)),
-    "not_in":      lambda c, f: ~c.isin(_isin_list(f.value)),
+    "in":          lambda c, f: c.isin(*[_filter_lit(v) for v in _isin_list(f.value)]),
+    "not_in":      lambda c, f: ~c.isin(*[_filter_lit(v) for v in _isin_list(f.value)]),
     "between":     lambda c, f: _between_cond(c, f, negate=False),
     "not_between": lambda c, f: _between_cond(c, f, negate=True),
 }
@@ -126,6 +133,20 @@ def _check_op_arity(name: str, op: Any) -> None:
         "[substring:1,7] is two items."
     )
 
+def _calc_column(node):
+    if node.kind == "column":
+        return F.col(node.value)
+    if node.kind == "number":
+        if "." in node.value or int(node.value) > 2**63 - 1:
+            return F.lit(Decimal(node.value))
+        return F.lit(int(node.value))
+    if node.kind == "neg":
+        return -_calc_column(node.children[0])
+    left, right = node.children
+    operation = {"+": add, "-": sub, "*": mul, "/": truediv}
+    return operation[node.kind](_calc_column(left), _calc_column(right))
+
+
 # Op dispatch: (c: Column, op: ParsedOp) -> Column (value)
 _SPARK_OP_DISPATCH: dict = {
     "cast":      lambda c, op: c.cast("timestamp") if op.args[0].lower() in ("datetime", "timestamp") else c.cast(op.args[0]),
@@ -144,6 +165,8 @@ _SPARK_OP_DISPATCH: dict = {
     "coalesce":  lambda c, op: F.coalesce(c, _smart_lit_spark(",".join(map(str, op.args)))),
     "nvl":       lambda c, op: F.coalesce(c, _smart_lit_spark(",".join(map(str, op.args)))),
     "col":       lambda c, op: F.col(f"`{op.args[0]}`") if op.args else c,
+    "calc":      lambda c, op: _calc_column(op.calc),
+    "bool":      lambda c, op: F.lit(op.boolean),
     "lit":       lambda c, op: _smart_lit_spark(",".join(map(str, op.args))),
 }
 
@@ -277,6 +300,10 @@ class SparkBackend:
         "severity STRING, status STRING, actual_value STRING, expected_value STRING, "
         "message STRING"
     )
+    _VALIDATION_RECORD_SCHEMA = (
+        "event_id STRING, run_id STRING, kind STRING, staging_fqn STRING, "
+        "definition_hash STRING, expected_check_ids STRING, occurred_at STRING"
+    )
 
     def _append_certification(
         self, schema: str, table: str, row: dict, key: str, schema_ddl: str
@@ -350,6 +377,12 @@ class SparkBackend:
             self._CHECK_RESULT_SCHEMA,
         )
 
+    def append_certification_validation(self, schema: str, row: dict) -> None:
+        self._append_certification(
+            schema, "validation_records", row, "event_id",
+            self._VALIDATION_RECORD_SCHEMA,
+        )
+
     def get_certification_run(self, schema: str, run_id: str) -> dict | None:
         from skifer.core.sql_compiler import escape_sql_string, quote_fqn, quote_ident
         plain = f"{schema}.materialization_runs"
@@ -397,6 +430,21 @@ class SparkBackend:
         rows = self._spark.sql(
             f"SELECT * FROM {quote_fqn(schema)}.{quote_ident('check_results')} "
             f"WHERE {quote_ident('run_id')} = '{escaped}'"
+        ).collect()
+        return [row.asDict(recursive=True) for row in rows]
+
+    def get_certification_validation_records(
+        self, schema: str, run_id: str
+    ) -> list[dict]:
+        from skifer.core.sql_compiler import escape_sql_string, quote_fqn, quote_ident
+        plain = f"{schema}.validation_records"
+        if not self._spark.catalog.tableExists(plain):
+            return []
+        escaped = escape_sql_string(run_id)
+        rows = self._spark.sql(
+            f"SELECT * FROM {quote_fqn(schema)}.{quote_ident('validation_records')} "
+            f"WHERE {quote_ident('run_id')} = '{escaped}' "
+            f"ORDER BY {quote_ident('occurred_at')}"
         ).collect()
         return [row.asDict(recursive=True) for row in rows]
 
@@ -1273,10 +1321,19 @@ class SparkBackend:
     # Operations on Columns
     # ------------------------------------------------------------------
 
-    def apply_op(self, c: Any, op: Any, allow_raw_sql: bool = True) -> Any:
+    def apply_op(
+        self,
+        c: Any,
+        op: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """Apply a ParsedOp to a column via dispatch table (plan17-3.2)."""
+        from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
         from skifer.core.ir import ParsedOp, _parse_op
 
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
         name = op.name
         # _parse_op splits args on commas (for split:/substring:); ops whose
         # argument is a single free-form value need the raw remainder back.
@@ -1305,7 +1362,12 @@ class SparkBackend:
         # then:/else: — unwrap and evaluate inner value op
         if name in ("then", "else"):
             inner = _parse_op(raw_arg) if op.args else ParsedOp("col", ())
-            return self.apply_op(c, inner, allow_raw_sql)
+            return self.apply_op(
+                c,
+                inner,
+                allow_raw_sql,
+                _warn_legacy=_warn_legacy,
+            )
 
         # expr: — governance check
         if name == "expr":
@@ -1314,6 +1376,8 @@ class SparkBackend:
                     "[Governance] expr: operation is disabled in the current environment "
                     "(allow_raw_sql: false)."
                 )
+            if _warn_legacy:
+                warn_legacy_raw_sql(1, stacklevel=3)
             return F.expr(raw_arg)
 
         handler = _SPARK_OP_DISPATCH.get(name)
@@ -1327,9 +1391,17 @@ class SparkBackend:
         _check_op_arity(name, op)
         return handler(c, op)
 
-    def build_filter(self, f: Any, allow_raw_sql: bool = True) -> Any:
+    def build_filter(
+        self,
+        f: Any,
+        allow_raw_sql: bool | None = None,
+        *,
+        _warn_legacy: bool = True,
+    ) -> Any:
         """Build a boolean column expression from a ParsedFilter (plan17-3.2)."""
+        from skifer.core.authoring_policy import resolve_allow_raw_sql, warn_legacy_raw_sql
         from skifer.core.op_catalog import resolve_filter_operator
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
         c = F.col(f"`{f.column}`")
         canonical_op = resolve_filter_operator(f.operator) or f.operator
 
@@ -1339,6 +1411,8 @@ class SparkBackend:
                     "[Governance] sql: filter operator is disabled in the current environment "
                     "(allow_raw_sql: false)."
                 )
+            if _warn_legacy:
+                warn_legacy_raw_sql(1, stacklevel=3)
             return F.expr(f.value)
 
         handler = _SPARK_FILTER_DISPATCH.get(canonical_op)

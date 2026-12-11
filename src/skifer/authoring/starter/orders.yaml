@@ -1,0 +1,8 @@
+tables:
+  - name: "{{ orders_source }}"
+    alias: ord
+    filter:
+      status: {equals: ACTIVE}
+select_final:
+  - [order_id, order_id]
+  - [amount, amount]

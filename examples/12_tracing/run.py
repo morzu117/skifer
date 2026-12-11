@@ -16,7 +16,7 @@ with tracer.start_span("skifer.pipeline.run", attributes={"run_id": "run-12"}) a
     root.set_attribute("question", "Which customer spent the most?")
     with tracer.start_span("skifer.transform.execute") as child:
         child.set_attribute("status", "complete")
-        child.set_attribute("sql_text", "SELECT * FROM private.orders")
+        child.set_attribute("sql_text", "<query text withheld by policy>")
         child.set_attribute("filter_value", "customer@example.com")
 
 print("Recorded span tree:")

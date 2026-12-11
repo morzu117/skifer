@@ -1,0 +1,2 @@
+tests/parity/goldens/**/*.sql -text
+schemas/skifer-pipeline.schema.json text eol=lf

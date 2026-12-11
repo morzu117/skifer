@@ -7,18 +7,24 @@ Part 3: PARITY — the compiled SQL and the DataFrame path must return the same
         rows for the same schema, on a real local Spark session. This is the
         primary mitigation for semantic drift between the two execution paths.
 """
+from datetime import date
+from decimal import Decimal
+from unittest.mock import MagicMock
+
 import pytest
 
 from skifer.core.context import ExecutionContext
 from skifer.core.core import SkiferEngine
 from skifer.core.interpreter import SchemaInterpreter
-from skifer.core.ir import parse_to_ir
+from skifer.core.ir import ParsedFilter, parse_to_ir
 from skifer.core.patterns import PipelinePatterns
+from skifer.core.pipeline import compile as compile_pipeline
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import (
     SqlCompilationError,
     _SQL_FILTER_DISPATCH,
     _SQL_OP_DISPATCH,
+    compile_filter,
     compile_select,
     quote_ident,
     sql_literal,
@@ -26,7 +32,7 @@ from skifer.core.sql_compiler import (
 
 
 def _compile(yaml_schema: str, **kwargs) -> str:
-    parsed = parse_to_ir(parse_schema(yaml_schema))
+    parsed = parse_to_ir(parse_schema(yaml_schema, allow_raw_sql=True))
     result = compile_select(parsed, **kwargs)
     assert result == compile_select(parsed, dialect="databricks", **kwargs)
     return result
@@ -89,6 +95,30 @@ keep_all_columns: true
 """))
         assert "WHERE `status` = 'DONE' AND `amount` > '100'" in sql
 
+    def test_strict_policy_error_is_compiler_cause(self):
+        from skifer.core.authoring_policy import AuthoringPolicyError
+
+        parsed = parse_to_ir(parse_schema(_single_table(
+            'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
+        ), allow_raw_sql=True))
+
+        with pytest.raises(SqlCompilationError, match="Governance") as raised:
+            compile_select(parsed, allow_raw_sql=False)
+
+        assert isinstance(raised.value.__cause__, AuthoringPolicyError)
+        assert raised.value.__cause__.issues[0].path == "select_final[0].ops[0]"
+
+    def test_connector_pipeline_compile_inherits_strict_policy(self):
+        connector = MagicMock()
+        connector.resolve_fqn.side_effect = lambda name: name
+        connector.capabilities.dialect = "databricks"
+        parsed = parse_to_ir(parse_schema(_single_table(
+            'select_final: [[amount, doubled, ["expr:amount * 2"]]]\n'
+        ), allow_raw_sql=True))
+
+        with pytest.raises(SqlCompilationError, match="Governance"):
+            compile_pipeline(parsed, connector, allow_raw_sql=False)
+
     def test_drop_nulls_in_becomes_is_not_null(self):
         sql = _compile(_single_table("""    quality_checks:
       drop_nulls_in: [amount, customer_id]
@@ -141,9 +171,30 @@ class TestFilterOperators:
         sql = _compile(_single_table(f'    filter:\n      - "{expr}"\nkeep_all_columns: true\n'))
         assert expected in sql
 
+    @pytest.mark.parametrize("value,expected", [
+        (10, "`value` = '10'"),
+        (10.0, "`value` = '10.0'"),
+        (True, "`value` = 'true'"),
+        (False, "`value` = 'false'"),
+        (Decimal("10.50"), "`value` = '10.50'"),
+        (date(2026, 12, 7), "`value` = '2026-12-07'"),
+    ])
+    def test_python_filter_values_render_as_text_literals(self, value, expected):
+        assert compile_filter(ParsedFilter("value", "equals", value)) == expected
+
+    @pytest.mark.parametrize("operator,expected", [
+        ("in", "`value` IN ('1', '2.0', 'false')"),
+        ("not_in", "`value` NOT IN ('1', '2.0', 'false')"),
+        ("between", "(`value` >= '1' AND `value` <= '2.0')"),
+        ("not_between", "(`value` < '1' OR `value` > '2.0')"),
+    ])
+    def test_list_filter_values_render_each_element_as_text(self, operator, expected):
+        values = [1, 2.0, False] if operator in ("in", "not_in") else [1, 2.0]
+        assert compile_filter(ParsedFilter("value", operator, values)) == expected
+
     def test_raw_sql_operator_governed(self):
         schema = _single_table('    filter:\n      - "x:sql:amount > 0"\nkeep_all_columns: true\n')
-        assert "(amount > 0)" in _compile(schema)
+        assert "(amount > 0)" in _compile(schema, allow_raw_sql=True)
         with pytest.raises(SqlCompilationError, match="Governance"):
             _compile(schema, allow_raw_sql=False)
 
@@ -180,7 +231,7 @@ class TestColumnOps:
 
     def test_expr_is_governed(self):
         schema = _single_table("select_final:\n  - [amount, out, [\"expr:amount * 2\"]]\n")
-        assert "(amount * 2) AS `out`" in _compile(schema)
+        assert "(amount * 2) AS `out`" in _compile(schema, allow_raw_sql=True)
         with pytest.raises(SqlCompilationError, match="Governance"):
             _compile(schema, allow_raw_sql=False)
 
@@ -278,6 +329,18 @@ class TestAggregateCompilation:
     - [amount, total_amount, sum]
   having:
     - "total_amount:greater_than:1000"
+"""))
+        assert "HAVING `total_amount` > '1000'" in sql
+
+    def test_having_entry_number_is_rendered_as_text(self):
+        sql = _compile(_single_table("""aggregate:
+  group_by: [country]
+  measures:
+    - [amount, total_amount, sum]
+  having:
+    - column: total_amount
+      operator: greater_than
+      value: 1000
 """))
         assert "HAVING `total_amount` > '1000'" in sql
 
@@ -418,6 +481,42 @@ def parity_views(request):
         CUSTOMERS, ["cust_id", "cust_country", "name"]
     ).createOrReplaceTempView("customers_alt")
     return spark
+
+
+def test_dataframe_and_sql_paths_agree(spark):
+    from skifer.core.spark_backend import SparkBackend
+
+    frame = spark.createDataFrame(
+        [
+            (1, "10", 9, Decimal("1.50"), date(2026, 1, 10), True),
+            (2, "9", 10, Decimal("2.50"), date(2026, 2, 1), False),
+            (3, None, None, None, None, None),
+        ],
+        "id int, text_value string, int_value int, decimal_value decimal(10,2), "
+        "date_value date, bool_value boolean",
+    )
+    frame.createOrReplaceTempView("plan50_filter_type_parity")
+    backend = SparkBackend(spark=spark, is_local=True)
+    cases = [
+        (ParsedFilter("text_value", "equals", 10), [1]),
+        (ParsedFilter("int_value", "less_than", 10), [1]),
+        (ParsedFilter("decimal_value", "in", [Decimal("1.50"), Decimal("2.50")]), [1, 2]),
+        (ParsedFilter("date_value", "between", [date(2026, 1, 1), date(2026, 1, 31)]), [1]),
+        (ParsedFilter("bool_value", "not_in", [True]), [2]),
+    ]
+
+    for parsed_filter, expected_ids in cases:
+        dataframe_ids = [
+            row.id for row in frame.filter(backend.build_filter(parsed_filter)).select("id").collect()
+        ]
+        sql_ids = [
+            row.id
+            for row in spark.sql(
+                "SELECT id FROM plan50_filter_type_parity WHERE "
+                + compile_filter(parsed_filter)
+            ).collect()
+        ]
+        assert dataframe_ids == sql_ids == expected_ids
 
 
 class TestParity:
@@ -618,6 +717,18 @@ class TestDialectRendering:
         parsed = parse_to_ir(parse_schema(_single_table("keep_all_columns: true\n")))
         assert compile_select(parsed) == compile_select(parsed, dialect="databricks")
 
+    @pytest.mark.parametrize("target", ["databricks", "duckdb", "snowflake", "fabric"])
+    def test_entry_number_is_text_in_every_dialect(self, target):
+        parsed = parse_to_ir(parse_schema(_single_table("""    filter:
+      - column: amount
+        operator: greater_than
+        value: 10
+select_final: [[amount, amount]]
+""")))
+        sql = compile_select(parsed, dialect=target)
+        assert "'10'" in sql
+        assert "> 10" not in sql
+
     def test_used_capabilities_includes_nested_ops(self):
         from skifer.core.sql_compiler import used_capabilities
 
@@ -667,7 +778,7 @@ aggregate:
         parsed = parse_to_ir(parse_schema(_single_table('''    filter: ["amount:sql:amount > 0"]
 select_final:
   - [amount, out, ["when:is_null", "then:expr:1 + 2", "else:cast:double"]]
-''')))
+'''), allow_raw_sql=True))
         assert used_capabilities(parsed) == {
             "filter:sql", "filter:is_null", "op:when", "op:then", "op:else",
             "op:expr", "op:cast",
@@ -789,10 +900,12 @@ aggregate:
         def unexpected_render(*args, **kwargs):
             pytest.fail("Refused raw SQL must not reach rendering")
 
-        parsed = parse_to_ir(parse_schema(_single_table(body)))
+        parsed = parse_to_ir(
+            parse_schema(_single_table(body), allow_raw_sql=True)
+        )
         monkeypatch.setattr(compiler, "render", unexpected_render)
         with pytest.raises(SqlCompilationError, match=f"{key}.*raw SQL fragments"):
-            compile_select(parsed, dialect=target)
+            compile_select(parsed, dialect=target, allow_raw_sql=True)
 
     def test_historical_rejections_precede_capability_preflight(self, monkeypatch):
         import skifer.core.sql_compiler as compiler
@@ -1078,8 +1191,8 @@ select_final: [[qty, qty]]
 select_final: [[qty, qty]]
 """))
 
-    def test_a_numeric_yaml_value_is_not_text(self):
-        assert _DECIMAL_TEXT not in _used(_single_table("""    filter:
+    def test_a_numeric_yaml_decimal_is_rendered_as_text(self):
+        assert _DECIMAL_TEXT in _used(_single_table("""    filter:
       - {column: qty, operator: greater_than, value: 6.5}
 select_final: [[qty, qty]]
 """))

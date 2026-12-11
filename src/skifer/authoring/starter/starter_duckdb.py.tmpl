@@ -1,0 +1,35 @@
+"""Local project binding and repeatable preparation for the orders notebook."""
+
+from contextlib import ExitStack
+from importlib.util import find_spec
+from pathlib import Path
+
+from skifer.observability.certification_store import SqliteCertificationStore
+from skifer.services.binding import Binding
+
+if find_spec("skifer_duckdb") is None:
+    raise RuntimeError("Install the local DuckDB provider with: pip install skifer-duckdb")
+
+from skifer_duckdb import DuckDBConnector
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DUCKDB_PATH = PROJECT_ROOT / ".skifer" / "silver.duckdb"
+
+
+def open_binding():
+    with ExitStack() as cleanup:
+        DUCKDB_PATH.parent.mkdir(exist_ok=True)
+        connector = DuckDBConnector(DUCKDB_PATH)
+        cleanup.callback(connector.close)
+        if not connector.table_exists("main.orders_input"):
+            connector.connection.read_csv(PROJECT_ROOT / "starter_data/orders.csv").create("orders_input")
+        store = SqliteCertificationStore(PROJECT_ROOT / ".skifer" / "certification.db")
+        cleanup.callback(store.close)
+        binding = Binding(connector, store, owned=[store.close, connector.close])
+        cleanup.pop_all()
+        return binding
+
+
+if __name__ == "__main__":
+    open_binding().close()

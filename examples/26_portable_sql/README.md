@@ -4,6 +4,8 @@
 DuckDB reads a local Parquet file, filters completed orders, drops null amounts, uppercases
 country codes and aggregates revenue and customer counts. The capability report exposes the
 portability status of every operation used. Raw `expr:` SQL is explicitly refused on DuckDB.
+That legacy fixture opts in with `allow_raw_sql=True` only to reach the dialect refusal;
+normal authoring remains strict by default.
 No Spark session or `SkiferEngine` is needed.
 
 ## Run it

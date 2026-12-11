@@ -1,0 +1,24 @@
+id: 02_outer_join_filter_aggregate
+title: Outer join, post-join filter, and aggregate
+output:
+  layer: gold
+  table: segment_revenue
+  columns: [segment, total_amount, order_count]
+  key: [segment]
+bindings:
+  - name: spark_local
+    env: {SKIFER_PROVIDER: spark}
+    namespace: case02_spark
+    expected: rows
+    module: skifer.spark_factory
+observables: []
+humans: false
+preserve: []
+oracle_checks: [values, ordered_column_names, nulls, duplicates]
+# If amount >= 100 is pushed into the orders input, unmatched customers survive the full join
+# and produce zero-count segment rows. The oracle applies it after the join and excludes them.
+early_filter_difference:
+  public_spurious_segments: [bronze]
+  holdout_spurious_segments: [trial]
+fixtures:
+  reference: success

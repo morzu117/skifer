@@ -142,7 +142,7 @@ def _class_from_source(source: str, class_name: str = "Store") -> ast.ClassDef:
 def test_spark_backend_matches_all_store_port_parameter_contracts():
     methods = _port_methods()
 
-    assert len(methods) == 24
+    assert len(methods) == 26
     for name, port_method in methods.items():
         assert hasattr(SparkBackend, name)
         assert _parameter_contract(getattr(SparkBackend, name)) == _parameter_contract(

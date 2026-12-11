@@ -245,14 +245,12 @@ def build_split_report(statements: list[Statement]) -> SplitReport:
     mapped_main = [(u, map_statement(u.statement)) for u in main_units]
 
     def _readers(unit_name: str) -> tuple[str, ...]:
+        from skifer.analyzer.dag import _base_tables_read
+
         found = set()
-        for main_unit, mapped in mapped_main:
-            if mapped.needs_curation:
-                continue
-            for t in mapped.schema_dict.get("tables", []):
-                if t.get("name") == unit_name:
-                    found.add(_original_script_path(main_unit.statement.source_path))
-                    break
+        for main_unit, _mapped in mapped_main:
+            if unit_name in _base_tables_read(main_unit.statement.ast):
+                found.add(_original_script_path(main_unit.statement.source_path))
         return tuple(sorted(found))
 
     unit_reports = []

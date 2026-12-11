@@ -13,6 +13,7 @@ import yaml
 from skifer.core.ir import parse_to_ir
 from skifer.core.json_schema import generate_json_schema
 from skifer.core.op_catalog import AGGREGATE_FUNCTIONS, COLUMN_OPS, FILTER_OPERATORS
+from skifer.core.authoring_policy import check_authoring, resolve_allow_raw_sql
 from skifer.core.schema_loader import parse_schema_localized
 from skifer.lineage.tracker import LineageTracker
 from skifer.observability.audit import AuditReport, audit_project
@@ -292,9 +293,18 @@ class ProjectService:
         if not isinstance(text, str):
             raise InvalidRequest("Pipeline text must be a string.")
         target = self._resolve_project_path(path)
+        if self._is_startup_file(target):
+            raise InvalidRequest("Pipeline writes cannot replace operator startup configuration.")
         normalized, issues = parse_schema_localized(text, base_dir=str(target.parent))
         if normalized is None or issues:
             raise InvalidRequest("Pipeline schema is invalid.")
+        if self._default_environment_disallows_raw_sql():
+            authoring_issues = check_authoring(normalized, source=path)
+            if authoring_issues:
+                raise InvalidRequest(
+                    f"Pipeline '{path}' uses raw SQL or cannot be verified: "
+                    f"{authoring_issues[0].message}"
+                )
 
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = None
@@ -318,6 +328,44 @@ class ProjectService:
                     pass
             raise
         return str(target)
+
+    def _is_startup_file(self, target: Path) -> bool:
+        def reserved(name: str) -> bool:
+            folded = name.casefold()
+            return folded in {"config.yaml", ".env"} or folded.startswith(".env.")
+
+        if target.parent == self._root and reserved(target.name):
+            return True
+        if not self._root.exists():
+            return False
+        for entry in self._root.iterdir():
+            if reserved(entry.name):
+                if entry.resolve() == target:
+                    return True
+                if target.exists() and entry.exists() and os.path.samefile(target, entry):
+                    return True
+        return False
+
+    def _default_environment_disallows_raw_sql(self) -> bool:
+        config_path = self._root / "config.yaml"
+        if not config_path.is_file():
+            return True
+        try:
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeError, yaml.YAMLError):
+            return True
+        if not isinstance(config, dict) or not isinstance(config.get("default_env"), str):
+            return True
+        environments = config.get("environments")
+        if not isinstance(environments, dict):
+            return True
+        default_env = config["default_env"].casefold()
+        for name, environment in environments.items():
+            if isinstance(name, str) and name.casefold() == default_env:
+                return not resolve_allow_raw_sql(
+                    environment if isinstance(environment, dict) else None
+                )
+        return True
 
     def _valid_pipeline(self, ctx: RequestContext, path: str) -> PipelineView:
         pipeline = self.get_pipeline(ctx, path)

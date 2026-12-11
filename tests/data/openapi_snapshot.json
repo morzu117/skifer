@@ -178,6 +178,10 @@
     ],
     [
       "/session",
+      "DELETE"
+    ],
+    [
+      "/session",
       "GET"
     ],
     [

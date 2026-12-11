@@ -49,6 +49,80 @@ and supplies a static set of local scopes. Request fields cannot add authority.
 The `certification_override` scope is deliberately absent from both
 `NAMED_SCOPES` and the local identity.
 
+## Liaison et fournisseurs
+
+Depuis Python, `open_binding(project_dir, *, provider=None, environ=None)` ouvre
+une liaison à partir du `config.yaml` situé à la racine du projet de confiance.
+Le plan 49 D5 réserve le choix de `project_dir` à l’opérateur au démarrage.
+Ce chemin ne doit jamais provenir d’une requête, car `open_binding` exécute la
+fabrique nommée dans le `config.yaml` de cette racine.
+Le serveur local utilise cette même fonction au premier `POST /session/connect`.
+Le catalogue reste consultable avant la connexion et après la déconnexion.
+
+L’opérateur installe la fabrique dans l’environnement Python et la déclare dans
+le fichier de démarrage. Par exemple, pour une fabrique du projet :
+
+```yaml
+providers:
+  local:
+    factory: my_project.providers:open_analytics
+    options:
+      schema: analytics
+    environments: [dev, qa]
+```
+
+La sélection suit l’ordre `provider=`, puis `SKIFER_PROVIDER` dans le processus,
+puis dans le `.env` non suivi à la racine. Avec un bloc `providers:`, la sélection
+est obligatoire. Seules les clés déclarées sont admises. Les noms d’environnements
+sont une déclaration facultative des étapes du fournisseur. L’ouverture ne sonde
+aucun catalogue pour choisir le fournisseur. Les secrets viennent de l’environnement.
+Le chargement du `.env` préserve les valeurs déjà présentes dans le processus.
+Un projet qui fournit un `.env.template` y laisse le nom `SKIFER_PROVIDER` sans valeur.
+L’argument de test `environ` remplace la source des variables du processus pour la
+sélection et désactive leur écriture par la liaison.
+
+La fabrique reçoit `**options` et renvoie un `Binding(connector, certification_store,
+runtime=..., owned=...)`. Le connecteur fournit les contrats d’exécution et de
+lecture bornée. `binding.resolve_destination(layer, table)` qualifie la destination
+avec `connector.resolve_fqn`. Une fabrique peut fournir son propre appelable
+`resolve_destination(layer, table)` pour appliquer sa convention de nommage.
+
+```python
+from skifer.services.binding import open_binding
+
+binding = open_binding(project_dir)
+try:
+    result = binding.execution.execute_sql_with_metadata("SELECT 1 AS n")
+    rows = binding.rows.fetch_rows(result.dataframe, 1)
+finally:
+    binding.close()
+```
+
+Par défaut, la fabrique prête ses ressources. Pour transférer leur gestion à la
+liaison, elle passe leurs rappels de libération, par exemple `owned=[store.close]`.
+`close()` les appelle une seule fois en ordre inverse. Lors d’un remplacement,
+le propriétaire appelle `close()` sur l’ancienne liaison. Les appels ultérieurs
+sur celle-ci, même via une méthode de connecteur déjà obtenue, lèvent
+`BindingClosedError`. La connexion prêtée reste utilisable par son propriétaire.
+
+Le verrou de chaque liaison sérialise ses opérations protégées. `close()` attend
+la fin de l’opération en cours. Après fermeture, toute nouvelle lecture d’un
+attribut de ressource via la liaison lève `BindingClosedError`. Un objet non
+appelable obtenu avant la fermeture, tel qu’un client imbriqué, échappe à cette
+protection une fois transmis à l’appelant.
+
+Sans bloc `providers:` et sans sélection, l’appel explicite à `open_binding`
+constitue la demande de démarrage Spark. Il utilise la fabrique d’exécution
+historique avec le chemin du fichier de démarrage. La liaison partage son registre
+SQLite avec le moteur, applique son suffixe de sandbox aux destinations et ferme
+les stores créés à l’ouverture. Seule une session Spark en mode local est arrêtée.
+
+Dans le projet généré, la fabrique du fournisseur Spark appelle
+`skifer.services.binding.open_spark_binding(config_path)` avec le chemin de son
+`config.yaml`. Cette fonction publique ouvre directement la liaison Spark
+historique, y compris lorsque le projet déclare plusieurs fournisseurs.
+Un appelant qui ouvre lui-même cette liaison doit la fermer avec `close()`.
+
 ## HTTP routes and scopes
 
 Routes are thin adapters over the same container. Each business route declares
@@ -73,7 +147,28 @@ public status and response code.
 
 ## Async execution
 
-Connect once, submit a job, then poll its status, logs, and result:
+Send `{}` to `POST /session/connect`. The operator supplies the project root and
+provider at startup. An optional `config_path` must match the startup file
+(`config.yaml` relative to the project root, or its absolute path). Supplying
+another path or a non-null `force_env` returns HTTP 400 before opening a binding.
+Connector sessions use the operator’s `default_env` (default `DEV`).
+Spark sessions use the environment selected by the runtime.
+Pipeline writes also refuse the operator’s `config.yaml` and `.env`.
+
+Repeated connects reuse the current session ID. Semantic queries use the
+binding’s connector and certification store. Spark jobs use its runtime and
+read their publication outcome from the same store. A `run` requires its runtime
+to publish to that registry. Connector-only sessions
+refuse all four Spark job kinds with HTTP 503 and `SparkRuntimeRequired` before
+starting a worker. A factory failure appears in `GET /session` as `failed` with
+a named cause.
+
+Use `DELETE /session` to disconnect and `POST /session/connect` to open a new
+session. Closing or expiring a session invalidates its binding, including
+retained calls, and releases owned resources. Idle expiry is checked on access.
+A connect superseded during opening closes the obsolete binding.
+
+Submit a Spark job and poll its result:
 
 ```text
 POST /session/connect

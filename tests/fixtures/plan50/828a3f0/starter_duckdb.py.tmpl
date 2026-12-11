@@ -1,0 +1,39 @@
+"""Local project binding and repeatable preparation for the orders notebook."""
+
+from contextlib import ExitStack
+from importlib.util import find_spec
+from pathlib import Path
+
+from skifer.observability.certification_store import SqliteCertificationStore
+from skifer.services.binding import Binding
+
+if find_spec("skifer_duckdb") is None:
+    raise RuntimeError("Install the local DuckDB provider with: pip install skifer-duckdb")
+
+from skifer_duckdb import DuckDBConnector
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+DUCKDB_PATH = PROJECT_ROOT / ".skifer" / "starter.duckdb"
+
+
+def open_binding():
+    with ExitStack() as cleanup:
+        connector = DuckDBConnector(DUCKDB_PATH)
+        cleanup.callback(connector.close)
+        store = SqliteCertificationStore(PROJECT_ROOT / ".skifer" / "certification.db")
+        cleanup.callback(store.close)
+        binding = Binding(connector, store, owned=[store.close, connector.close])
+        cleanup.pop_all()
+        return binding
+
+
+if __name__ == "__main__":
+    with DuckDBConnector(DUCKDB_PATH) as setup:
+        setup.execute_sql("CREATE SCHEMA IF NOT EXISTS bronze")
+        setup.execute_sql("CREATE SCHEMA IF NOT EXISTS silver")
+        setup.execute_sql(
+            "CREATE TABLE IF NOT EXISTS bronze.orders AS "
+            "SELECT * FROM (VALUES (1, 'ACTIVE', 12), (2, 'CANCELLED', 20)) "
+            "AS orders(order_id, status, amount)"
+        )

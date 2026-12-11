@@ -10,6 +10,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from skifer.core.pipeline import declared_observability_checks
 from skifer.observability.best_effort import warn_best_effort
 from skifer.observability.metadata_index import _inherit_registry_classifications
 
@@ -102,7 +103,10 @@ class PipelinePatterns:
         intermediate_mode: str = "inline",
         run_id: str | None = None,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         uses_jdbc_sink = bool(sink_config and sink_config.get("type") in ("postgres", "jdbc"))
         actual_schema = e.get_target_schema(target_layer)
@@ -232,6 +236,17 @@ class PipelinePatterns:
             if result.state == "PROMOTED":
                 _index_promoted_metadata(e, schema_dict, fqn, result.run.run_id)
         else:
+            observability_checks = declared_observability_checks(schema_dict)
+            if (
+                observability_checks
+                and getattr(e, "monitor", None) is None
+                and not is_streaming
+            ):
+                warn_best_effort(
+                    "Observability checks will not run without a monitor: "
+                    f"{', '.join(observability_checks)}; pass "
+                    "monitor=DataMonitor(...) to SkiferEngine"
+                )
             e._write_dataframe(
                 df,
                 fqn,
@@ -277,7 +292,10 @@ class PipelinePatterns:
         target_base_name: str,
         split_column: str,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         if sink_config and sink_config.get("type") in ("postgres", "jdbc"):
             raise NotImplementedError(
@@ -353,7 +371,10 @@ class PipelinePatterns:
         source_alias: str,
         dedup_after_union: bool = True,
     ) -> None:
+        from skifer.core.interpreter import authoring_preflight
+
         e = self._engine
+        authoring_preflight(schema_dict, context=e.context)
         sink_config = schema_dict.get("sink")
         if sink_config and sink_config.get("type") in ("postgres", "jdbc"):
             raise NotImplementedError(
@@ -435,7 +456,10 @@ class PipelinePatterns:
         target_table_name: str | None = None,
         params: dict | None = None,
         run_id: str | None = None,
+        *,
+        _after_load=None,
     ) -> None:
+        from skifer.core.authoring_policy import resolve_allow_raw_sql
         from skifer.core.schema_loader import load_schema
         e = self._engine
         if target_table_name is None:
@@ -444,7 +468,14 @@ class PipelinePatterns:
         # The span lives here rather than in a traced copy of this method on the
         # engine: one implementation, instrumented in place.
         with e._trace_span("skifer.schema.load"):
-            schema_dict = load_schema(yaml_path, params=merged)
+            schema_dict = load_schema(
+                yaml_path,
+                params=merged,
+                allow_raw_sql=resolve_allow_raw_sql(e._context.env_config()),
+                _warn_legacy=False,
+            )
+        if _after_load is not None:
+            _after_load(schema_dict)
         # Run-global materialization knob for nested partials (default: inline).
         intermediate_mode = merged.get("intermediate_mode", "inline")
         self.run_process_to_table(

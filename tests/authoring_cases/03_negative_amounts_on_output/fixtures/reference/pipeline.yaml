@@ -1,0 +1,13 @@
+tables:
+  - name: input_orders
+    alias: ord
+    source:
+      type: csv
+      path: "{{ data_dir }}/orders.csv"
+      options: {header: "true", inferSchema: "true"}
+business_rules: [mark_negative]
+select_final:
+  - [order_id, order_id]
+  - [customer_id, customer_id]
+  - [amount, amount]
+  - [is_negative, is_negative]

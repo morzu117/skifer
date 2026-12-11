@@ -15,6 +15,7 @@ from skifer.cli import (
 )
 from skifer.candidates import SqliteCandidateStore
 from skifer.knowledge.store import SqliteKnowledgeStore
+from tests.test_knowledge_cli import portable_command, project  # noqa: F401
 from tests.test_candidate_agent import SpyBackend, SpySemantic, sales_graph
 from tests.test_candidates_validator import NOW, answered_on, country_schema, make_candidate
 
@@ -276,26 +277,180 @@ def test_read_commands_print_json(arbitration, capsys):
 
 def test_json_output_stays_parseable_when_the_engine_prints(arbitration, monkeypatch, capsys):
     """Spark and the semantic catalogue print on start-up; ``--json`` must still be pure JSON."""
-    import skifer
-    import skifer.candidates.service as service_module
-    import skifer.observability.certification_store as certification_module
-    import skifer.semantic.semantic as semantic_module
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from pathlib import Path
+    from skifer import cli
 
     store, models_dir = arbitration
     candidate = seeded(store, models_dir)
 
-    class Chatty:
-        def __init__(self, *args, **kwargs):
-            print("[SparkFactory] session initialized")
+    @contextmanager
+    def chatty_binding(*args):
+        print("[SparkFactory] session initialized")
+        binding = SimpleNamespace(project_root=Path(models_dir),
+                                  runtime=None, connector=SpyBackend(), certification_store=None,
+                                  resolved_stage="DEV")
+        yield binding, {}, lambda local, delta, **kw: local()
 
-    monkeypatch.setattr(skifer, "SkiferEngine", Chatty)
-    monkeypatch.setattr(semantic_module, "SemanticEngine", Chatty)
-    monkeypatch.setattr(certification_module, "default_certification_store", lambda e: None)
-    monkeypatch.setattr(service_module, "build_candidate_service",
-                        lambda semantic: make_service(store, models_dir))
+    monkeypatch.setattr(cli, "open_cli_binding", chatty_binding)
+    monkeypatch.setattr(cli._CandidateProject, "candidates", lambda self: store)
     parsed = argparse.Namespace(candidates_command="show", candidate_id=candidate.candidate_id,
                                 json=True, config=None, models_dir=models_dir)
     assert run_candidates_arbitration(parsed) == CANDIDATES_EXIT_OK
     out = capsys.readouterr()
     assert json.loads(out.out)["candidate_id"] == candidate.candidate_id
     assert "session initialized" in out.err
+
+def test_candidates_reference_without_engine(project, portable_command):
+    def invoke(*args):
+        result = portable_command(*args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    config = project / "config.yaml"
+    bootstrap = invoke("candidates", "reference", "bootstrap", "--config", str(config))
+    rows = invoke("candidates", "reference", "list", "--json")
+    assert bootstrap["written"] == len(rows) > 0
+    assert {row["expected"]["metric"] for row in rows} == {"total_revenue", "order_count"}
+    assert invoke("knowledge", "sync", "--json")["added"] == 6
+    # The test process supplies an offline LLM. Retrieval and scoring use the real index.
+    with (project / "support/sitecustomize.py").open("a") as provider:
+        provider.write("""
+from skifer.semantic import llm_provider
+class OfflineLLM:
+    def complete(self, *args, **kwargs):
+        return "{}"
+llm_provider.get_llm_provider = lambda: OfflineLLM()
+""")
+    report = invoke("candidates", "evaluate", "--json")
+    assert report["question_count"]["A"] == len(rows)
+    assert report["metrics"]["A.recall@5"] == 1
+    assert list((project / ".skifer_evaluations").glob("*.json"))
+
+
+def test_level1_refusal_leaves_candidate_and_catalog_unchanged(world):
+    from skifer.core.spark_connector import SparkConnector
+    from skifer.services.binding import Binding
+
+    store, knowledge, directory = world
+    candidate = seed(store)
+    backend = SpyBackend()
+    binding = Binding(SparkConnector(backend, catalog="main"), object())
+    semantic = SpySemantic(backend, env=LOOSE)
+    semantic.models_dir = str(directory)
+    semantic.core.db = "main"
+    observed_store, observed_index = SpyStore(store), SpyStore(knowledge)
+    before = knowledge.list_nodes(), knowledge.list_edges()
+    code = run_candidates_command(args(), semantic=semantic, store=observed_store,
+                                  knowledge_store=observed_index, binding=binding)
+    assert code == CANDIDATES_EXIT_ERROR
+    assert store.get_candidate(candidate.candidate_id) == candidate
+    assert backend.executed == observed_store.writes == observed_index.writes == []
+    assert store.list_events(metric_id=candidate.candidate_id) == []
+    assert (knowledge.list_nodes(), knowledge.list_edges()) == before
+
+
+def test_candidates_duckdb_lifecycle(project, portable_command, monkeypatch):
+    from contextlib import closing
+    import os
+    from pathlib import Path
+    import yaml
+    from tests.fakes.duckdb_connector import DuckDBConnector
+    from skifer.knowledge.models import Node
+
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([
+        os.environ["PYTHONPATH"], str(Path(__file__).parent / "fakes"),
+    ]))
+    (project / "support/local_provider.py").write_text("""
+from skifer.services.binding import Binding
+from duckdb_connector import DuckDBConnector
+def create():
+    db = DuckDBConnector("facts.duckdb")
+    return Binding(db, object(), owned=[db.close])
+""")
+    config = project / "config.yaml"
+    settings = yaml.safe_load(config.read_text())
+    settings["environments"]["dev"].update(LOOSE, candidates_decider_identity="plain")
+    config.write_text(yaml.safe_dump(settings))
+    with closing(DuckDBConnector("facts.duckdb")) as db:
+        db.connection.execute("CREATE TABLE orders AS SELECT 'FR' AS country, 42 AS amount")
+    schema = country_schema(tables=[{"name": "main.orders", "alias": "o"}])
+    with closing(SqliteCandidateStore()) as store, closing(SqliteKnowledgeStore()) as knowledge:
+        candidate = seed(store, schema)
+        knowledge.upsert_nodes([Node.build(kind="table", fqn="main.orders", label="orders",
+                                           source="pipeline")])
+    def command(*args):
+        result = portable_command("candidates", *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    cid = candidate.candidate_id
+    assert command("list", "--json")[0]["candidate_id"] == cid
+    row, = command("validate", "--json")["candidates"]
+    assert row["new_state"] == "promoted" and row["notes"] == [
+        "metric view skipped: metric views only exist in Unity Catalog (catalog: null)"]
+    with closing(DuckDBConnector("facts.duckdb")) as db:
+        assert db.connection.execute("SELECT * FROM semantic_candidates.revenue_by_country").fetchall() == [
+            ("FR", 42)]
+    assert command("show", cid, "--json")["stability_score"] == 1
+    assert {e["new_state"] for e in command("history", cid, "--json")} == {"validated", "promoted"}
+    drafts = command("promote", cid, "--reason", "ready")
+    assert Path(drafts["pipeline_draft"]).exists() and Path(drafts["semantic_draft"]).exists()
+    assert command("review", cid, "--reason", "usage")["state"] == "under_review"
+    assert command("demote", cid, "--reason", "superseded")["state"] == "demoted"
+    with closing(DuckDBConnector("facts.duckdb")) as db:
+        assert not db.table_exists("semantic_candidates.revenue_by_country")
+    with closing(SqliteCandidateStore()) as store:
+        second = make_candidate(schema=country_schema(
+            tables=[{"name": "main.orders", "alias": "o"}],
+            aggregate={"group_by": ["country"], "measures": [["amount", "other", "sum"]]}),
+            metric_name="other", residues=RESIDUE)
+        store.upsert_candidate(second)
+    review = portable_command("candidates", "validate", "--json")
+    assert review.returncode == 2 and json.loads(review.stdout)["candidates"][0]["new_state"] == "needs_review"
+    assert command("approve", second.candidate_id, "--reason", "waived")["state"] == "promoted"
+    with closing(SqliteCandidateStore()) as store:
+        third = make_candidate()
+        store.upsert_candidate(third)
+    assert command("reject", third.candidate_id, "--reason", "duplicate")["state"] == "rejected"
+    drift = command("drift", "--json")
+    assert drift["environment"] == "DEV" and drift["signals"]
+    parity = portable_command("analyze", "parity", drafts["pipeline_draft"], "--target-layer",
+                              "disposable", "--against", "main.orders")
+    assert parity.returncode == 1 and "requires a Spark runtime" in parity.stderr
+
+
+def test_legacy_validate_with_uc_uses_delta_and_publishes_all_objects(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from skifer.candidates.store import default_candidate_store
+    from skifer.knowledge.store import default_knowledge_store
+    from skifer.services import execution
+
+    config = tmp_path / "config.yaml"
+    config.write_text("environments: {prod: {catalog: main}}")
+    settings = {**LOOSE, "catalog": "main", "semantic_metric_views_schema": "semantic"}
+    backend = SpyBackend()
+    runtime = Mock(backend=backend, db="main", is_local=False, env="PROD", schema_suffix="",
+                   config={"environments": {"prod": settings}}, tracer=None, _tracer=None)
+    runtime.context = runtime._context = SimpleNamespace(env_config=lambda: settings)
+    runtime._get_backend.return_value = backend
+    factory = Mock(return_value=runtime)
+    monkeypatch.setattr(execution, "_default_engine_factory", factory)
+    monkeypatch.delenv("SKIFER_PROVIDER", raising=False)
+    store = default_candidate_store(runtime)
+    candidate = seed(store)
+    graph = sales_graph()
+    knowledge = default_knowledge_store(runtime)
+    knowledge.upsert_nodes([graph.get(node_id) for node_id in graph._nodes])
+    knowledge.upsert_edges(graph.edges())
+    code = run_candidates_command(args(config=str(config), models_dir=str(tmp_path)), clock=lambda: NOW)
+    output = capsys.readouterr()
+    assert code == 0, output.err
+    factory.assert_called_once_with(str(config), None)
+    row, = json.loads(output.out)["candidates"]
+    assert row["new_state"] == "promoted" and row["notes"] == []
+    assert store.get_candidate(candidate.candidate_id).published_metric_view.endswith("_metrics")
+    assert len(backend.executed[-5:]) == 5 and "WITH METRICS" in backend.executed[-3]
+    assert all("SET TAGS" in sql for sql in backend.executed[-2:])

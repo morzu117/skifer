@@ -148,6 +148,22 @@ engine.run_process_and_split(
 
 ## Schema dictionary reference
 
+In a notebook, pass inline YAML to `parse_schema` and use the resulting dictionary
+directly with the engine:
+
+```python
+from skifer import parse_schema
+
+schema = parse_schema("""
+tables:
+  - name: silver.orders
+    alias: orders
+select_final:
+  - [order_id, order_id]
+""", params=engine.default_params)
+engine.run_process_to_table(schema_dict=schema, target_layer="gold", target_table_name="order_ids")
+```
+
 The schema dict drives the entire pipeline. All keys are optional except `tables`.
 
 ```python
@@ -243,6 +259,37 @@ column; it also prints the load-time refusal for a misspelled filter operator.
 For the complete rule-to-result path, `examples/05_rules_join_aggregate/` joins
 two CSV sources, runs the registered `classify_order` Python rule, and prints both
 the classified rows and the grouped totals left by `having total_amount > 500`.
+
+### Declarative filter for `load_generic_explode_union`
+
+The built-in exploding loader accepts the same three filter forms and operator
+aliases as `tables[].filter`. It combines predicates with AND and applies them
+to the source DataFrame before any array is exploded:
+
+```yaml
+tables:
+  - name: exploded_lines
+    source_type: loader
+    function_name: load_generic_explode_union
+    arguments:
+      source_fqn: bronze.raw_orders
+      filter:
+        - "region:eq:EMEA"
+        - {column: status, operator: not_equals, value: CANCELLED}
+      union_config:
+        common_cols: [order_id]
+        branches:
+          - explode_col: cart.items
+            item_alias: item
+            mappings: {product_sku: item.sku, line_amount: item.price}
+```
+
+The mapping form (`filter: {region: {equals: EMEA}}`) is equivalent. `filter`
+and the legacy SQL `filter_expr` are mutually exclusive. Authoring is strict by
+default, so `filter_expr` and a declarative `sql` operator are refused before the
+loader reads anything. The operator may temporarily set boolean
+`allow_raw_sql: true` on the active environment; migrate to the declarative
+`filter` replacement as described in [Strict authoring and migration](strict_authoring.md).
 
 ---
 
@@ -660,6 +707,21 @@ aggregate:
     - [amount, total_amount, sum]
 ```
 
+Prefer the structured schedule forms for new pipelines:
+
+```yaml
+schedule: {every: 6, unit: hours}
+# or
+schedule: {cron: "0 0 6 * * ?", timezone: Europe/Paris}
+```
+
+They render canonically, so a structured schedule and the equivalent legacy
+string have the same definition hash and do not recreate an unchanged view.
+Because the repository does not document Databricks accepting `EVERY 1 HOURS`,
+Skifer renders `{every: 1, unit: hours}` as `EVERY 1 HOUR`. Legacy schedule
+strings remain accepted with their exact rendering and hash until the strict
+authoring default changes in Plan 50.7.
+
 Run it exactly like any other pipeline:
 
 ```python
@@ -960,12 +1022,12 @@ from pyspark.sql import functions as F
 @RuleRegistry.register_rule(name="flag_vip_orders")
 def flag_vip_orders(df):
     """Tags orders above 1000€ as VIP."""
-    return df.withColumn("is_vip", F.col("amount_ttc") > 1000)
+    return {"is_vip": F.col("amount_ttc") > 1000}
 
 @RuleRegistry.register_rule(name="add_month")
 def add_month(df):
     """Extracts the order month from order_date."""
-    return df.withColumn("order_month", F.date_format("order_date", "yyyy-MM"))
+    return {"order_month": F.date_format("order_date", "yyyy-MM")}
 ```
 
 Rules are plain PySpark functions — they can be unit-tested independently of the engine.

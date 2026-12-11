@@ -1,0 +1,11 @@
+customer_id,segment,country
+C01,gold,FR
+C02,silver,DE
+C03,gold,US
+C04,silver,FR
+C05,platinum,JP
+C06,silver,GB
+C07,bronze,ES
+C08,bronze,IT
+C09,gold,CA
+C10,bronze,NL

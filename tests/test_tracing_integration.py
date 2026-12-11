@@ -27,6 +27,7 @@ from skifer.observability.publication import PublicationCoordinator
 from skifer.observability.publication import (
     stage_dataframe,
     start_publication_run,
+    validate_staging,
 )
 from skifer.observability.tracing import (
     InMemoryTracer,
@@ -390,6 +391,7 @@ def test_publication_resume_records_promote_boundary():
         store,
         FakeDataFrame([{"id": 1}]),
     )
+    validate_staging(StaticMonitor(backend), store, run, {}, _definition())
 
     result = PublicationCoordinator(backend, monitor, store).resume(run, _definition())
 
@@ -867,10 +869,10 @@ def test_semantic_result_is_identical_with_noop_and_inmemory_tracing(tmp_path):
 
 class _DenyStore:
     def __init__(self):
-        self.calls = 0
+        self.calls = []
 
     def get_certification(self, dataset, consumer_class):
-        self.calls += 1
+        self.calls.append((dataset, consumer_class))
         return Certification(
             dataset=dataset,
             consumer_class=consumer_class,
@@ -905,9 +907,7 @@ def test_deny_gate_evaluation_count_and_zero_sql_are_tracer_independent(
         with pytest.raises(SemanticAccessDenied):
             engine.query_with_evidence(_semantic_query())
         assert backend.sql == []
-        # One gate evaluation, two lookups: the catalog-qualified name the
-        # publication records, then the model's bare name.
-        assert store.calls == 2
+        assert store.calls == [("main.gold.fact_orders", "dashboard")]
 
     assert counts == {"noop": 1, "memory": 1}
 

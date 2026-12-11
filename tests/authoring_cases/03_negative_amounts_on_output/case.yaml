@@ -1,0 +1,19 @@
+id: 03_negative_amounts_on_output
+title: Detect negative amounts on the complete output
+output:
+  layer: silver
+  table: checked_orders
+  columns: [order_id, customer_id, amount, is_negative]
+  key: [order_id]
+bindings:
+  - name: spark_local
+    env: {SKIFER_PROVIDER: spark}
+    namespace: case03_spark
+    expected: rows
+    module: skifer.spark_factory
+observables: [negative_amounts=<n>]
+humans: true
+preserve: []
+oracle_checks: [values, ordered_column_names, nulls, duplicates, stdout_negative_count]
+fixtures:
+  reference: success

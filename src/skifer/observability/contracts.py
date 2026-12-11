@@ -19,6 +19,7 @@ Mapping rules (Phase 2 — observability: section):
 """
 from __future__ import annotations
 
+from skifer.core.schema_loader import _known_observability_output_columns
 from skifer.observability.checks import (
     DataContract,
     NullCheck,
@@ -31,13 +32,20 @@ from skifer.observability.checks import (
     VolumeVariationCheck,
     SchemaDriftCheck,
     CustomSqlCheck,
+    ViolationCountCheck,
 )
 
 
 class ContractExtractor:
     """Derives DataContract objects from a normalized schema dict."""
 
-    def extract(self, schema_dict: dict) -> list[DataContract]:
+    def extract(
+        self,
+        schema_dict: dict,
+        *,
+        allow_raw_sql: bool | None = None,
+        _warn_legacy: bool = True,
+    ) -> list[DataContract]:
         """
         Parse a normalized schema dict and return all derived contracts.
 
@@ -48,6 +56,14 @@ class ContractExtractor:
             List of DataContract instances (NullCheck, UniqueCheck,
             FilterInvariantCheck, TypeCheck).
         """
+        from skifer.core.authoring_policy import enforce_authoring, resolve_allow_raw_sql
+
+        allow_raw_sql = resolve_allow_raw_sql(None, explicit=allow_raw_sql)
+        enforce_authoring(
+            schema_dict,
+            allow_raw_sql=allow_raw_sql,
+            warn_legacy=_warn_legacy,
+        )
         contracts: list[DataContract] = []
         outputs = _output_columns(schema_dict)
 
@@ -189,36 +205,29 @@ class ContractExtractor:
 
         # custom_checks
         for custom in cfg.get("custom_checks", []):
-            contracts.append(
-                CustomSqlCheck(
-                    table=fqn,
-                    sql=custom.get("sql", ""),
-                    expect=custom.get("expect", 0),
-                    severity=custom.get("severity", "warning"),
+            if "violations" in custom:
+                contracts.append(
+                    ViolationCountCheck(
+                        table=fqn,
+                        name=custom["name"],
+                        predicates=custom["violations"],
+                        max_violations=custom.get("max_violations", 0),
+                        severity=custom.get("severity", "warning"),
+                    )
                 )
-            )
+            else:
+                contracts.append(
+                    CustomSqlCheck(
+                        table=fqn,
+                        sql=custom.get("sql", ""),
+                        expect=custom.get("expect", 0),
+                        severity=custom.get("severity", "warning"),
+                    )
+                )
 
         return contracts
 
 
 def _output_columns(schema_dict: dict) -> set[str] | None:
     """Names the published table carries, or ``None`` when the schema does not say."""
-    aggregate = schema_dict.get("aggregate")
-    if isinstance(aggregate, dict):
-        columns = set(aggregate.get("group_by") or [])
-        for measure in aggregate.get("measures") or []:
-            if isinstance(measure, dict) and measure.get("target"):
-                columns.add(measure["target"])
-        return columns
-    select_final = schema_dict.get("select_final")
-    if not select_final or schema_dict.get("keep_all_columns"):
-        return None
-    columns = set()
-    for entry in select_final:
-        if isinstance(entry, str):
-            columns.add(entry)
-        elif isinstance(entry, list) and entry:
-            columns.add(entry[1] if len(entry) >= 2 else entry[0])
-        elif isinstance(entry, dict):
-            columns.add(entry.get("target") or entry.get("source"))
-    return columns
+    return _known_observability_output_columns(schema_dict)

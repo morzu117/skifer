@@ -11,7 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from typing import TYPE_CHECKING
+
 from skifer.core.constants import DEFAULT_CONTRACT_STATUS
+
+if TYPE_CHECKING:
+    from skifer.core.op_catalog import CalcNode
 
 VALID_JOIN_TYPES: frozenset[str] = frozenset(
     {"left", "right", "inner", "full", "cross", "left_anti", "left_semi"}
@@ -55,7 +60,18 @@ class ParsedOp:
     name: str
     args: tuple[str, ...] = field(default_factory=tuple)
 
+    calc: CalcNode | None = field(default=None, init=False)
+    boolean: bool | None = field(default=None, init=False)
+
     def __post_init__(self):
+        if self.name == "calc":
+            from skifer.core.op_catalog import parse_calc
+
+            object.__setattr__(self, "calc", parse_calc(",".join(self.args)))
+        if self.name == "bool":
+            from skifer.core.op_catalog import parse_bool
+
+            object.__setattr__(self, "boolean", parse_bool(",".join(self.args)))
         # Ensure args is always a tuple even if a list was passed
         object.__setattr__(self, "args", tuple(self.args))
 
@@ -622,6 +638,8 @@ def _parse_op(op_str: str) -> ParsedOp:
         return ParsedOp(str(op_str), ())
     parts = op_str.split(":", 1)
     name = parts[0].strip()
+    if name.lower() in ("calc", "bool"):
+        name = name.lower()
     if len(parts) == 1:
         return ParsedOp(name, ())
     # Some ops have multiple args separated by comma (split:sep,idx; substring:start,len)

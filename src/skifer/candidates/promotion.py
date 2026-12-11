@@ -168,10 +168,10 @@ def metric_definition(schema_dict: dict) -> tuple[dict, tuple[str, ...]]:
     return definition, tuple(sorted(set(converted) - measures))
 
 
-def level1_sql(candidate: MetricCandidate) -> str:
+def level1_sql(candidate: MetricCandidate, *, dialect: str = "databricks") -> str:
     """The SELECT published at level 1 — and, by construction, at level 2."""
     definition, _ = metric_definition(candidate.schema_dict)
-    return compile_select(parse_to_ir(definition), allow_raw_sql=False)
+    return compile_select(parse_to_ir(definition), allow_raw_sql=False, dialect=dialect)
 
 
 def candidates_schema(schema: str) -> str:
@@ -246,7 +246,13 @@ def tag_ddl(object_fqn: str) -> str:
     )
 
 
-def level1_ddl(candidate: MetricCandidate, catalog: str | None, schema: str) -> tuple[str, ...]:
+def _dialect(binding, backend):
+    connector = binding.connector if binding is not None else backend
+    return getattr(getattr(connector, "capabilities", None), "dialect", "databricks")
+
+
+def level1_ddl(candidate: MetricCandidate, catalog: str | None, schema: str, *,
+               dialect: str = "databricks") -> tuple[str, ...]:
     """Every level 1 statement, in order: schema, view, [metric view], tags.
 
     All of them are built before any runs, so a ``MetricViewTranslationError``
@@ -257,6 +263,13 @@ def level1_ddl(candidate: MetricCandidate, catalog: str | None, schema: str) -> 
         f"`{part}`" for part in ([catalog] if catalog else []) + [candidates_schema(schema)]
     )
     view = level1_view_fqn(candidate, catalog, schema)
+    if not catalog and dialect in {"duckdb", "snowflake"}:
+        sql = level1_sql(candidate, dialect=dialect)
+        comment = sql_literal(f"skifer candidate {candidate.candidate_id} sql_hash={hash_sql(sql)}")
+        namespace = '"' + candidates_schema(schema).replace('"', '""') + '"'
+        target = f'{namespace}."{candidate.metric_name}"'
+        return (f"CREATE SCHEMA IF NOT EXISTS {namespace}", f"CREATE OR REPLACE VIEW {target} AS {sql}",
+                f"COMMENT ON VIEW {target} IS {comment}")
     statements = [f"CREATE SCHEMA IF NOT EXISTS {target_schema}", level1_view_ddl(
         candidate, catalog, schema)]
     if not catalog:
@@ -269,15 +282,66 @@ def level1_ddl(candidate: MetricCandidate, catalog: str | None, schema: str) -> 
     return tuple(statements)
 
 
+def require_level1(binding, catalog, backend):
+    """Check all requested objects before measuring stability or publishing anything."""
+    connector = binding.connector if binding is not None else backend
+    if binding is None and not hasattr(connector, "capabilities"):
+        return  # Historical Spark backend supplied directly by a Python caller.
+    dialect = getattr(getattr(connector, "capabilities", None), "dialect", None)
+    missing = []
+    if not callable(getattr(connector, "create_or_replace_view", None)):
+        missing.append("ordinary view publication")
+    if dialect not in {"duckdb", "snowflake", "databricks"}:
+        missing.append(f"candidate schema and view DDL for dialect {dialect!r}")
+    if catalog:
+        required = {"tags"}
+        if LEVEL1_PUBLISHES_METRIC_VIEW:
+            required.add("metric views")
+        services = binding.unity_catalog_services if binding is not None else frozenset()
+        missing.extend(sorted(required - services))
+        if dialect != "databricks":
+            missing.append("databricks dialect for Unity Catalog tags/metric views")
+    if missing:
+        from skifer.core.pipeline import PublicationRefused
+
+        raise PublicationRefused("Level 1 requires " + ", ".join(missing))
+    if catalog and LEVEL1_PUBLISHES_METRIC_VIEW:
+        _require_metric_views("metric_view_ddl")
+
+
+class Level1ExecutionError(RuntimeError):
+    """The backend failed after acknowledging a known prefix of the DDL."""
+
+    def __init__(self, error_type, completed, total):
+        self.error_type = error_type
+        super().__init__(f"{error_type} on level 1 statement {completed + 1}/{total}; "
+                         f"{completed} preceding statements completed. Inspect the catalog before retrying.")
+
+
+def _execute_level1(statements, backend, candidate, store, clock):
+    for completed, statement in enumerate(statements):
+        try:
+            backend.execute_sql(statement)
+        except Exception as exc:
+            if store is None:
+                raise
+            error_type = type(exc).__name__
+            store.append_run(CandidateRun(
+                run_id=uuid.uuid4().hex, candidate_id=candidate.candidate_id, executed_at=clock(),
+                purpose="promotion", error_type=error_type,
+            ))
+            raise Level1ExecutionError(error_type, completed, len(statements)) from exc
+
+
 def promote_level1(
     candidate: MetricCandidate, *, backend: Any, catalog: str | None, schema: str,
-    dry_run: bool = False,
+    dry_run: bool = False, binding=None, store=None, clock=None,
 ) -> tuple[str, ...]:
     """Emit the level 1 DDL through ``backend.execute_sql``; ``dry_run`` only returns it."""
-    statements = level1_ddl(candidate, catalog, schema)
+    require_level1(binding, catalog, backend)
+    statements = level1_ddl(candidate, catalog, schema, dialect=_dialect(binding, backend))
     if not dry_run:
-        for statement in statements:
-            backend.execute_sql(statement)
+        _execute_level1(statements, backend, candidate, store, clock)
     return statements
 
 
@@ -324,6 +388,7 @@ def apply_report(
     clock: Callable[[], datetime],
     knowledge_store: Any = None,
     dry_run: bool = False,
+    binding=None,
 ) -> PromotionResult:
     """Turn a ``ValidationReport`` into transitions, level 1 DDL and index entries.
 
@@ -336,23 +401,29 @@ def apply_report(
     candidate = store.get_candidate(report.candidate_id)
     if candidate is None:
         raise KeyError(f"Unknown candidate {report.candidate_id!r}.")
+    if report.outcome == "validated":
+        require_level1(binding, catalog, backend)
     measured = report.criterion("stability").reasons[0] if hasattr(report, "criterion") else {}
     if measured.get("code") == "min_stability" and not dry_run:
-        # The score is the candidate's, whatever the outcome: arbitration shows it.
+        # A publishable score is persisted with the successful transition.
         candidate = replace(candidate, stability_score=float(measured["observed"]))
-        store.upsert_candidate(candidate)
+        if report.outcome != "validated":
+            store.upsert_candidate(candidate)
     state = candidate.state
     if report.outcome == "pending":
         return PromotionResult(candidate.candidate_id, state, state)
     if report.outcome == "needs_review":
         return _needs_review(candidate, store, clock, report, report.to_dict(), dry_run=dry_run)
 
-    _require_metric_views("MetricViewTranslationError")
-    from skifer.semantic.metric_views import MetricViewTranslationError
+    translation_errors = ()
+    if catalog and LEVEL1_PUBLISHES_METRIC_VIEW:
+        _require_metric_views("MetricViewTranslationError")
+        from skifer.semantic.metric_views import MetricViewTranslationError
 
+        translation_errors = (MetricViewTranslationError,)
     try:
-        statements = level1_ddl(candidate, catalog, schema)
-    except MetricViewTranslationError as exc:
+        statements = level1_ddl(candidate, catalog, schema, dialect=_dialect(binding, backend))
+    except translation_errors as exc:
         evidence = {"reason": "metric_view_translation", "message": str(exc),
                     "report": report.to_dict()}
         return _needs_review(candidate, store, clock, report, evidence, dry_run=dry_run)
@@ -360,15 +431,10 @@ def apply_report(
     if dry_run:
         return PromotionResult(candidate.candidate_id, state, "promoted", statements, notes)
     try:
-        for statement in statements:
-            backend.execute_sql(statement)
-    except Exception as exc:
-        store.append_run(CandidateRun(
-            run_id=uuid.uuid4().hex, candidate_id=candidate.candidate_id, executed_at=clock(),
-            purpose="promotion", error_type=type(exc).__name__,
-        ))
-        return PromotionResult(candidate.candidate_id, state, state, statements, notes,
-                               error_type=type(exc).__name__)
+        _execute_level1(statements, backend, candidate, store, clock)
+    except Level1ExecutionError as exc:
+        return PromotionResult(candidate.candidate_id, state, state, statements, (*notes, str(exc)),
+                               error_type=exc.error_type)
 
     now = clock()
     steps = [("validated", {"outcome": "validated"})] if state == "candidate" else []

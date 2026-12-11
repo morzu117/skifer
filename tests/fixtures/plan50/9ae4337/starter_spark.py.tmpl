@@ -1,0 +1,22 @@
+"""Open the historical Spark runtime with this project's configuration."""
+
+from pathlib import Path
+
+from skifer.services.binding import open_spark_binding
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+
+def open_binding():
+    return open_spark_binding(PROJECT_ROOT / "config.yaml")
+
+
+if __name__ == "__main__":
+    from skifer import open_project
+
+    with open_project(PROJECT_ROOT, provider="spark") as project:
+        project.run_from_yaml(
+            "schemas/bronze/orders.yaml", target_layer="bronze",
+            params={"orders_file": str(PROJECT_ROOT / "starter_data/orders.csv")},
+        )
