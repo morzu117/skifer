@@ -139,6 +139,8 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         manifest_metrics = list(model_metrics[model_entry["key"]])
         semantic_metrics = [item["name"] for item in semantic_model.get("metrics", [])]
         semantic_dimensions = [item["name"] for item in semantic_model.get("dimensions", [])]
+        if semantic_model.get("metadata", {}).get("delivered_by") != "atlas-export/v1":
+            _error(errors, "R8", f"Atlas delivery marker missing: {model_entry['key']}")
         output_metrics = [item[1] for item in output.get("measures", [])]
         if definition_valid and (
             output.get("type") != "aggregate"
@@ -399,6 +401,10 @@ def _r8_missing(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["metrics"][0].pop("additivity"))
 
 
+def _r8_delivered_marker_missing(root, manifest):
+    _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0].pop("metadata"))
+
+
 def _r8_divergent(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["metrics"][0].__setitem__("additivity", "non_additive"))
 
@@ -573,6 +579,7 @@ MUTATIONS = [
     pytest.param("R7", _r7_model, id="R7-semantic-calendar-divergent"),
     pytest.param("R7", _r7_unknown_model_calendar, id="R7-unknown-model-calendar"),
     pytest.param("R8", _r8_missing, id="R8-semantic-additivity-missing"),
+    pytest.param("R8", _r8_delivered_marker_missing, id="R8-delivered-marker-missing"),
     pytest.param("R8", _r8_divergent, id="R8-semantic-additivity-divergent"),
     pytest.param("R9", _r9_non_additive, id="R9-combine-non-additive"),
     pytest.param("R9", _r9_entity_dimension, id="R9-combine-entity-non-additive"),

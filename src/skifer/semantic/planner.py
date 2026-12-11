@@ -14,6 +14,7 @@ from .domain import (
     METRIC_ADDITIVITY,
     RELATIONSHIP_CARDINALITIES,
     RELATIONSHIP_JOIN_TYPES,
+    parse_entities,
     parse_grain,
 )
 from .domain_graph import DomainEdge, DomainGraph
@@ -389,6 +390,53 @@ class SemanticPlanner:
                     f"'{metric_ref.model_key}' alone, or materialise it at the "
                     "target grain."
                 )
+            if additivity == "non_additive":
+                grain = parse_grain(model)
+                entities = {entity.name: entity for entity in parse_entities(model)}
+                dimensions_by_name = {
+                    item.get("name"): item
+                    for item in model.get("dimensions", [])
+                    if isinstance(item, dict)
+                }
+                dimensions_by_sql = {
+                    item.get("sql"): item
+                    for item in model.get("dimensions", [])
+                    if isinstance(item, dict)
+                }
+                required_dimensions: list[str] = []
+                for entity_name in grain:
+                    entity = entities.get(entity_name)
+                    if entity is None:
+                        required_dimensions.append(entity_name)
+                        continue
+                    for key_column in entity.key_columns:
+                        dimension = dimensions_by_name.get(key_column) or dimensions_by_sql.get(key_column)
+                        required_dimensions.append(
+                            str(dimension.get("name")) if dimension is not None else key_column
+                        )
+                missing = [
+                    name
+                    for name in required_dimensions
+                    if (metric_ref.model_key, name) not in grouped
+                    and (metric_ref.model_key, name) not in equality_filtered
+                ]
+                if not grain:
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive but model "
+                        f"'{metric_ref.model_key}' declares no grain, so no query can be "
+                        "proven to stay at it; declare grain: and entities: on the model, "
+                        "or materialise the metric at the target grain."
+                    )
+                if missing:
+                    missing_text = ", ".join(missing)
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive: re-aggregating it above "
+                        f"the declared grain of model '{metric_ref.model_key}' is refused; "
+                        f"group by or pin with eq: {missing_text}. Materialise the metric at "
+                        "the target grain, or declare it semi_additive with "
+                        "non_additive_dimensions if it is additive across the other dimensions."
+                    )
+                continue
             if additivity != "semi_additive":
                 continue
 

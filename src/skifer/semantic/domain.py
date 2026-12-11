@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 ENTITY_ROLES = frozenset({"primary", "foreign", "unique"})
 METRIC_ADDITIVITY = frozenset({"additive", "semi_additive", "non_additive"})
+ATLAS_DELIVERED_BY = "atlas-export/v1"
 RELATIONSHIP_CARDINALITIES = frozenset(
     {"one_to_one", "many_to_one", "one_to_many", "many_to_many", "unknown"}
 )
@@ -67,6 +68,20 @@ def parse_entities(model: dict[str, Any]) -> tuple[EntityDef, ...]:
             )
         )
     return tuple(parsed)
+
+
+def atlas_additivity_errors(model: dict[str, Any]) -> tuple[str, ...]:
+    """Return missing-additivity errors for an Atlas-delivered model."""
+    metadata = model.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("delivered_by") != ATLAS_DELIVERED_BY:
+        return ()
+    model_name = str(model.get("key") or model.get("name") or "")
+    return tuple(
+        f"Model '{model_name}', metric '{metric.get('name') or index}': déclarer "
+        "additivity: additive | semi_additive | non_additive, arbitré dans Atlas."
+        for index, metric in enumerate(model.get("metrics") or [])
+        if isinstance(metric, dict) and "additivity" not in metric
+    )
 
 
 def parse_relationships(model: dict[str, Any]) -> tuple[RelationshipDef, ...]:

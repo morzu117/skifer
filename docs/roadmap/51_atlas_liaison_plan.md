@@ -470,4 +470,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | skifer-atlas#270 | Question 1 → D4 et 51.9 ; question 2 → 51.6 et 51.9 ; question 3 → 51.4, et dès maintenant par la lecture du run de l'issue sur skifer 4.2.0 |
 | 51.3 | Livré : schéma atlas-export/v1, fixture, R1–R13 vérifiées par mutation, non appliquées par le moteur |
 | 51.5 | Livré : format calendrier unique à grains déclarés, fuseau exigé et manifeste pointant le fichier moteur |
-| 51.0 – 51.2, 51.4, 51.6 – 51.17 | Non commencés |
+| 51.7 | Livré : additivité explicite des modèles marqués Atlas et refus de `non_additive` au-dessus du grain déclaré, avec ou sans jointure |
+| 51.0 – 51.2, 51.4, 51.6, 51.8 – 51.17 | Non commencés |

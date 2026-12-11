@@ -15,3 +15,8 @@ models:
     sql: amount
     type: sum
     additivity: non_additive
+  grain: observation
+  entities:
+  - name: observation
+    type: primary
+    key: [month, entity]

@@ -164,6 +164,58 @@ def test_effectifs_without_pinned_month_is_refused_before_sql(atlas_runtime):
     assert len(backend.sql) == before
 
 
+def test_daily_distincts_cannot_be_summed_to_month_above_declared_grain(atlas_runtime):
+    engine, backend = atlas_runtime
+    backend.connection.execute("""
+        CREATE TABLE main.atlas_usage (
+            day DATE, entite VARCHAR, daily_distinct_users INTEGER
+        );
+        INSERT INTO main.atlas_usage VALUES
+            ('2026-01-01', 'A', 2), ('2026-01-02', 'A', 2);
+    """)
+    usage = {
+        "name": "usage", "key": "usage", "table": "main.atlas_usage",
+        "grain": ["day", "entite"],
+        "dimensions": [
+            {"name": "day", "sql": "day", "type": "date"},
+            {"name": "entite", "sql": "entite", "type": "string"},
+        ],
+        "metrics": [{
+            "name": "daily_distinct_users", "sql": "daily_distinct_users",
+            "type": "sum", "additivity": "non_additive",
+        }],
+        "entities": [
+            {"name": "day", "type": "primary", "key": "day"},
+            {"name": "entite", "type": "foreign", "key": "entite"},
+        ],
+    }
+    engine._cache["usage"] = usage
+    engine._catalog["usage"] = {
+        "key": "usage", "dimensions": ["day", "entite"],
+        "metrics": ["daily_distinct_users"], "entities": ["day", "entite"],
+        "related_models": [],
+    }
+    before = len(backend.sql)
+
+    with pytest.raises(SemanticQueryError) as exc_info:
+        engine.query(SemanticQuery(
+            "usage", metrics=["daily_distinct_users"], group_by=["entite"],
+            date_from="2026-01-01", date_to="2026-01-31",
+        ))
+
+    assert str(exc_info.value) == (
+        "Metric 'daily_distinct_users' is non_additive: re-aggregating it above the "
+        "declared grain of model 'usage' is refused; group by or pin with eq: day. "
+        "Materialise the metric at the target grain, or declare it semi_additive with "
+        "non_additive_dimensions if it is additive across the other dimensions."
+    )
+    assert len(backend.sql) == before
+    assert sorted(engine.query(SemanticQuery(
+        "usage", metrics=["daily_distinct_users"], group_by=["day", "entite"],
+        date_from="2026-01-01", date_to="2026-01-31",
+    ))) == [(date(2026, 1, 1), "A", 2), (date(2026, 1, 2), "A", 2)]
+
+
 def test_combined_atlas_validation_rejects_mutated_remote_entity():
     combined = {"models": [m for key in MODEL_KEYS for m in _payload(key)["models"]]}
     assert SemanticValidator().validate_yaml(combined).ok

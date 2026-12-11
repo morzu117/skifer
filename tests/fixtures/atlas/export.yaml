@@ -13,7 +13,7 @@ provenance:
 artifacts:
 - {path: kpi/revenu-net-d1.yaml, role: definition, sha256: 694f9904a315bca864a517d844aa8a199fa080bc38a94b785f3dcabfaa08db96}
 - {path: views/revenu_net.sql, role: view, sha256: 1be81f05f5bd297be3ea9c2b60ee3f7d223908d9cc2b3f3c8bcf5cbb77210d8d}
-- {path: models/revenu_net.yaml, role: semantic_model, sha256: 3b0f6fe4d665292f6b0691de4b9a950ebfa13e8ab9fa5107c2224f5497df83e9}
+- {path: models/revenu_net.yaml, role: semantic_model, sha256: 24e4693187d9546f1677e6ad11e49108fd951958a1b2d7e2b880e29c394b4ef5}
 - {path: bridge.yaml, role: pipeline, sha256: 72421d9b5c4fb4764f9191cb0f5120095991c87915af8daf10674820ac9c7b1c}
 - {path: calendars/fiscal_nordis.yaml, role: calendar, sha256: 0e83a4ec040ca1a3f56c7549e22457304579ea299e062852aba73aca7477e8bb}
 build: {path: view, input_dialect: duckdb}

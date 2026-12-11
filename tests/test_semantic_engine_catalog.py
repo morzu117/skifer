@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 
 from skifer.semantic.semantic import SemanticEngine
+from skifer.semantic.resolver import SemanticQuery
 
 
 # ---------------------------------------------------------------------------
@@ -162,6 +163,25 @@ def test_get_model_lazy_loads_yaml(mock_core, catalog_dir):
     assert model["table"] == "gold.fact_orders"
     assert len(model["dimensions"]) == 1
     assert len(model["metrics"]) == 1
+
+
+def test_atlas_delivered_model_missing_additivity_is_not_cached(mock_core, catalog_dir):
+    model_path = os.path.join(catalog_dir, "kpi_orders_erp.yaml")
+    payload = yaml.safe_load(open(model_path, encoding="utf-8"))
+    payload["models"][0]["metadata"] = {"delivered_by": "atlas-export/v1"}
+    with open(model_path, "w", encoding="utf-8") as stream:
+        yaml.safe_dump(payload, stream)
+    engine = SemanticEngine(mock_core, models_dir=catalog_dir)
+
+    with pytest.raises(ValueError) as exc_info:
+        engine.query(SemanticQuery("kpi_orders_erp", metrics=["gross_revenue"]))
+
+    assert str(exc_info.value) == (
+        "Model 'kpi_orders_erp', metric 'gross_revenue': déclarer additivity: additive | "
+        "semi_additive | non_additive, arbitré dans Atlas."
+    )
+    assert engine._cache == {}
+    mock_core.spark.sql.assert_not_called()
 
 
 def test_init_and_catalog_summaries_do_not_open_full_model_yaml(mock_core, tmp_path, monkeypatch):

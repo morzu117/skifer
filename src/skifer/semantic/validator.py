@@ -20,6 +20,8 @@ from .calendar import parse_calendar
 from .domain import (
     ENTITY_ROLES,
     METRIC_ADDITIVITY,
+    ATLAS_DELIVERED_BY,
+    atlas_additivity_errors,
     RELATIONSHIP_CARDINALITIES,
     RELATIONSHIP_JOIN_TYPES,
     parse_entities,
@@ -117,6 +119,15 @@ class SemanticValidator:
         self._check_metrics(
             model.get("metrics", []), model.get("dimensions", []), result
         )
+        for error in atlas_additivity_errors(model):
+            result.add_error(error)
+        metadata = model.get("metadata")
+        delivered_by = metadata.get("delivered_by") if isinstance(metadata, dict) else None
+        if delivered_by is not None and delivered_by != ATLAS_DELIVERED_BY:
+            result.add_warning(
+                f"Model '{model.get('key') or model.get('name')}': unknown delivered_by "
+                f"'{delivered_by}'."
+            )
         self._check_row_policy(model, result)
         self._check_domain(model, result)
         self._check_model_calendar_reference(model, result)

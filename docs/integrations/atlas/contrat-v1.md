@@ -35,7 +35,8 @@ inconnue est une erreur de schéma.
   leur calendrier.
 - `models` relie chaque modèle sémantique à sa définition par `kpi`, à sa vue éventuelle, son pont, sa
   relation, sa dimension temporelle et son unique calendrier. `date_columns`
-  déclare le fuseau de chaque colonne de date qui joint ce calendrier.
+  déclare le fuseau de chaque colonne de date qui joint ce calendrier. Chaque
+  modèle listé porte `metadata.delivered_by: atlas-export/v1`.
 - `completeness` porte dès v1 le dénominateur
   `expected_entities_x_periods`, le nombre de lignes attendu par couple, un seuil
   et un délai ISO restreint aux jours ou aux heures.
@@ -63,7 +64,7 @@ règles applicables aux exécutions du moteur.
 | R5 | Le fichier de calendrier se charge par `parse_calendar`; toute erreur de chargement est classée R5. Cela couvre notamment les bornes incluses ordonnées et contiguës ainsi que les noms et valeurs uniques par grain, indépendamment de la validité de la définition. | `[R5-gap]`, `[R5-overlap]` et `test_periods_are_checked_when_definition_is_invalid` | oui — par `parse_calendar` (51.5) |
 | R6 | Dimensions entité et temps présentes dans le modèle et dans le grain du pont. | `[R6-entity-removed-from-bridge-grain]` | non — vérifiée sur la fixture (51.3) |
 | R7 | Un calendrier déclaré par modèle, cohérent avec le YAML sémantique et les entités attendues. | `[R7-semantic-calendar-divergent]`, `[R7-unknown-model-calendar]` | non — vérifiée sur la fixture (51.3); calendrier appliqué en 51.5 |
-| R8 | Métrique présente, `additivity` explicite et identique, mêmes dimensions non additives. | `[R8-semantic-additivity-missing]`, `[R8-semantic-additivity-divergent]` | non — vérifiée sur la fixture (51.3); D2 appliquée en 51.7 |
+| R8 | Modèle marqué `metadata.delivered_by: atlas-export/v1`; métrique présente, `additivity` explicite et identique, mêmes dimensions non additives. | `[R8-delivered-marker-missing]`, `[R8-semantic-additivity-missing]`, `[R8-semantic-additivity-divergent]` | **oui (51.7)** — `additivity` exigée au chargement d'un modèle marqué |
 | R9 | `combine_results` refuse une métrique `non_additive`, une non-additivité sur la dimension entité, ou des calendriers d'entités différents. Une métrique `semi_additive` uniquement sur le temps reste permise. | `[R9-combine-non-additive]`, `[R9-combine-entity-non-additive]`, `[R9-combine-different-calendars]` | non — vérifiée sur la fixture (51.3); appliquée en 51.8 |
 | R10 | Dès que les devises des entités diffèrent, une conversion est exigée, quel que soit le mode multi-entités; la devise cible doit rester cohérente. | `[R10-mixed-currencies-without-conversion]` | non — vérifiée sur la fixture (51.3); appliquée en 51.8 |
 | R11 | Dans une vue, toute colonne de date comparée à une relation calendrier, où que soit la comparaison (`ON`, `WHERE`, `HAVING` ou sous-requête; comparaison simple ou `BETWEEN`), est qualifiée, déclarée et porte le même fuseau que cette colonne dans le nœud `source` et que le calendrier. Une relation calendrier sans `JOIN … ON` est refusée. | `[R11-date-column-missing]`, `[R11-timezone-divergent]`, `[R11-calendar-timezone-divergent]`, `[R11-between-undeclared]`, `[R11-date-comparison-in-where]`, `[R11-unqualified-column]`, `[R11-implicit-calendar-join]`, `[R11-definition-timezone-missing]` | en partie — le moteur refuse une requête de période sur une dimension sans fuseau ou d'un autre fuseau (51.5); l'analyse de la vue reste vérifiée sur la fixture |
@@ -82,11 +83,11 @@ pas créer une fausse obligation de fuseau. Une référence au calendrier hors d
 son `ON`, par exemple `SELECT p.mois_fiscal`, est légitime en elle-même.
 R11 ne s'applique pas au chemin `pipeline`, puisqu'aucune vue SQL n'y est relue.
 
-Une partie de l'additivité est déjà protégée hors de ce contrat :
+L'additivité est aussi protégée hors de ce contrat :
 `SemanticValidator` refuse une métrique `semi_additive` sans liste non vide
 `non_additive_dimensions`, et le planner exige que ces dimensions soient groupées
-ou épinglées. En revanche, l'obligation Atlas d'une `additivity` explicite est
-bien reportée à 51.7. Les champs de complétude sont présents mais ne seront
+ou épinglées. Depuis 51.7, un modèle marqué Atlas sans `additivity` explicite est
+refusé au chargement. Les champs de complétude sont présents mais ne seront
 appliqués qu'en 51.9 et 51.16.
 
 ## Limites

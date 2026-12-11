@@ -3,6 +3,7 @@ models:
   key: revenu_net
   table: main.atlas_revenu_net
   description: Revenu net par mois fiscal et entité, fixture reconstruite.
+  metadata: {delivered_by: atlas-export/v1}
   dimensions:
   - name: mois_fiscal
     sql: mois_fiscal

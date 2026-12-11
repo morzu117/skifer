@@ -81,6 +81,26 @@ Plan 51.5 does not interpret a dimension such as `mois_fiscal` that directly
 stores a period `value`: filtering it would require equality with that value,
 which remains out of scope.
 
+### Metric additivity
+
+Metrics may declare `additivity: additive | semi_additive | non_additive`.
+Hand-authored and legacy models still default to `additive` when the field is
+absent. A model marked with `metadata.delivered_by: atlas-export/v1`, however,
+must declare additivity on every metric: validation reports an error and lazy
+loading refuses the model before caching it, compiling SQL, creating a view,
+building evidence, or publishing a metric view. Unknown `delivered_by` values
+produce a warning so the format can be extended without tightening
+`semantic-model/v1`.
+
+A `non_additive` metric cannot cross a join. Even without a join, it may only be
+queried at its declared grain. For every entity named by `grain`, each entity
+key column must map to a dimension (first by dimension name, then by its `sql`)
+and that dimension must be grouped or pinned by an `eq` filter. Missing grain,
+an undeclared grain entity, or an unmapped key fails closed. The refusal names
+the metric, model, missing grain dimensions, and migration: group or pin at the
+grain, materialise at the target grain, or use `semi_additive` with explicit
+`non_additive_dimensions` when that is the correct business meaning.
+
 ### Methods
 
 #### `list_models()`

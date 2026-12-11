@@ -67,6 +67,7 @@ def _models():
             "table": "gold.orders",
             "grain": ["order"],
             "dimensions": [
+                {"name": "order_id", "sql": "order_id", "type": "string"},
                 {"name": "order_date", "sql": "order_date", "type": "date"},
                 {"name": "status", "sql": "status", "type": "string"},
             ],
@@ -375,15 +376,83 @@ def test_non_additive_metric_is_refused_across_join():
     )
 
 
-def test_non_additive_metric_is_allowed_without_join():
+def test_non_additive_metric_is_refused_above_grain_without_join():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+
+    # D3 (Plan 51.7): grouping by status re-aggregates above the declared order grain.
+    with pytest.raises(SemanticQueryError) as exc_info:
+        SemanticPlanner(FakeSemanticEngine(models)).plan(
+            SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["status"])
+        )
+
+    assert str(exc_info.value) == (
+        "Metric 'revenue' is non_additive: re-aggregating it above the declared grain "
+        "of model 'orders' is refused; group by or pin with eq: order_id. Materialise "
+        "the metric at the target grain, or declare it semi_additive with "
+        "non_additive_dimensions if it is additive across the other dimensions."
+    )
+
+
+def test_non_additive_metric_is_allowed_at_declared_grain():
     models = _models()
     models["orders"]["metrics"][0]["additivity"] = "non_additive"
 
     plan = SemanticPlanner(FakeSemanticEngine(models)).plan(
-        SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["status"])
+        SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["order_id"])
     )
 
     assert plan.joins == ()
+
+
+def test_non_additive_metric_grain_is_pinned_by_equality_filter():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+
+    plan = SemanticPlanner(FakeSemanticEngine(models)).plan(
+        SemanticQuery(
+            model_name="orders",
+            metrics=["revenue"],
+            filters=[{"column": "order_id", "operator": "eq", "value": "o-1"}],
+        )
+    )
+
+    assert plan.joins == ()
+
+
+def test_non_additive_metric_grain_key_matches_a_dimension_by_sql():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+    models["orders"]["dimensions"][0]["name"] = "order_ref"
+
+    # The grain key column order_id is exposed only as dimension order_ref (same sql).
+    plan = SemanticPlanner(FakeSemanticEngine(models)).plan(
+        SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["order_ref"])
+    )
+    assert plan.joins == ()
+
+    with pytest.raises(SemanticQueryError, match="group by or pin with eq: order_ref\\."):
+        SemanticPlanner(FakeSemanticEngine(models)).plan(
+            SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["status"])
+        )
+
+
+def test_non_additive_metric_without_declared_grain_fails_closed():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+    del models["orders"]["grain"]
+
+    # Even grouping by the primary key is refused: without grain: nothing proves it.
+    with pytest.raises(SemanticQueryError) as exc_info:
+        SemanticPlanner(FakeSemanticEngine(models)).plan(
+            SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["order_id"])
+        )
+
+    assert str(exc_info.value) == (
+        "Metric 'revenue' is non_additive but model 'orders' declares no grain, so no "
+        "query can be proven to stay at it; declare grain: and entities: on the model, "
+        "or materialise the metric at the target grain."
+    )
 
 
 def _fiscal_calendar():

@@ -65,6 +65,30 @@ assert 'jsonschema' not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
+def test_atlas_delivered_model_requires_explicit_additivity_without_schema_tightening():
+    model = yaml.safe_load((CORPUS / "positive_non_additive.yaml").read_text())["models"][0]
+    model["metadata"] = {"delivered_by": "atlas-export/v1"}
+    model["metrics"][0].pop("additivity")
+
+    result = SemanticValidator().validate(model)
+
+    assert result.errors == [
+        "Model 'revenue', metric 'revenue': déclarer additivity: additive | "
+        "semi_additive | non_additive, arbitré dans Atlas."
+    ]
+    jsonschema.Draft7Validator(generate_semantic_json_schema()).validate({"models": [model]})
+
+
+def test_unknown_delivered_by_is_extensible_warning():
+    model = yaml.safe_load((CORPUS / "positive_non_additive.yaml").read_text())["models"][0]
+    model["metadata"] = {"delivered_by": "future-export/v2"}
+
+    result = SemanticValidator().validate(model)
+
+    assert result.ok
+    assert "Model 'revenue': unknown delivered_by 'future-export/v2'." in result.warnings
+
+
 
 def semantic_mutations(payload):
     """Single deterministic edits at every node, including metadata/unknown fields."""

@@ -90,7 +90,7 @@ et de [`QueryResolver`](https://github.com/morzu117/skifer/blob/main/src/skifer/
 | `additive` | Le revenu de la vue se somme à 395 et se répartit via le référentiel sans fanout (Nord 215, Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
 | Grain et jointure | Un parcours `one_to_many` qui multiplie le grain de la métrique est refusé. | `test_semantic_planner.py::test_one_to_many_fanout_is_refused_with_mandatory_message` |
 | `semi_additive` | Le mois dans `group_by` permet la requête (26 en janvier, 30 en février) ; sans mois épinglé, refus avant SQL. | `test_atlas_contract.py::test_effectifs_two_snapshots_pinned_by_group_by`, `test_effectifs_without_pinned_month_is_refused_before_sql` |
-| `non_additive` | Refus avec jointure, acceptation sans jointure. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_allowed_without_join` |
+| `non_additive` | Refus au-dessus du grain déclaré, avec ou sans jointure ; accepté au grain ou si chaque dimension du grain est épinglée par `eq` ; refusé sans grain déclaré. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_refused_above_grain_without_join`, `test_non_additive_metric_is_allowed_at_declared_grain`, `test_non_additive_metric_grain_is_pinned_by_equality_filter`, `test_non_additive_metric_grain_key_matches_a_dimension_by_sql`, `test_non_additive_metric_without_declared_grain_fails_closed` |
 
 Le planner reconnaît aussi l'épinglage par `eq` :
 `test_semantic_planner.py::test_semi_additive_metric_is_pinned_by_equality_filter`.

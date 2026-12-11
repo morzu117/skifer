@@ -294,7 +294,13 @@ class SemanticEngine:
                 raise ValueError(
                     f"❌ Le fichier '{entry['file']}' ne contient aucun modèle."
                 )
-            self._cache[model_key] = models_in_file[0]
+            model = models_in_file[0]
+            from .domain import atlas_additivity_errors
+
+            errors = atlas_additivity_errors(model)
+            if errors:
+                raise ValueError(errors[0])
+            self._cache[model_key] = model
 
         return self._cache[model_key]
 
