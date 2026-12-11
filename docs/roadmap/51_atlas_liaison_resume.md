@@ -14,7 +14,7 @@ Trois branches empilées, toutes poussées, **aucune PR ouverte** :
 |---|---|---|
 | `feat/plan51-51.3-export-schema` (depuis `main` @ `6793c9c`) | 51.3 — schéma `atlas-export/v1`, R1–R13 vérifiées par mutation | **Clos.** `4888aaa`, re-dev `94930dc`, `616e97b`. Gate 6308 passés / 87 sautés. |
 | `feat/plan51-51.5-calendar` (sur 51.3) | 51.5 — un seul format de calendrier (D1) | **Clos.** `235cc21`, re-dev `41ce80e`. Gate 6341 / 87. |
-| `feat/plan51-51.7-additivity` (sur 51.5) | 51.7 — `additivity` explicite (D2), `non_additive` au grain (D3) | **WIP non relu.** Commit `wip(plan51-51.7)` : implémentation complète de l'agent de dev, gate complet **interrompu à ~44 % (vert jusque-là)** par le changement de machine. Tests ciblés sémantique/Atlas : 389 passés (les 2 erreurs vues sans `JAVA_HOME` sont les tests Spark). |
+| `feat/plan51-51.7-additivity` (sur 51.5) | 51.7 — `additivity` explicite (D2), `non_additive` au grain (D3) | **Clos** (repris le 11 déc. sur la nouvelle machine). `e12ee5c` (WIP amendé, plus tests grain par `sql` et sans grain), relecture `claude-sonnet-5` ACCEPT_WITH_FIXES, re-dev 1 : une entité de grain non déclarée ou une clé sans dimension est refusée au lieu de retomber sur une dimension homonyme. |
 
 Chaque point a suivi : brief → dev (Codex) → relecture `claude -p` sans outil → tri vérifié
 dans le code → re-dev. Une seule PR pour la pile est envisageable, ou une par point : décision
@@ -68,6 +68,11 @@ utilisateur.
   dépôt n'utilise `non_additive` (mesure du risque §14).
 
 ## 4. Points ouverts
+
+- **Hors périmètre de 51.7, à trancher** : `publish_metric_views` traduit une métrique `non_additive`
+  sans la refuser ; une metric view laisse Genie la ré-agréger au-dessus du grain, ce que D3
+  refuse dans le planner. Même famille que le refus existant de `semi_additive` dans
+  `metric_views._reject_unsupported`.
 
 - **Conception (à trancher, 51.6 / 51.9)** : dans la fixture, `mois_fiscal` porte la `value`
   d'une période, pas une date de ligne. Filtrer ce modèle par période demanderait une égalité

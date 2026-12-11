@@ -404,16 +404,31 @@ class SemanticPlanner:
                     if isinstance(item, dict)
                 }
                 required_dimensions: list[str] = []
+                unresolved: list[str] = []
                 for entity_name in grain:
                     entity = entities.get(entity_name)
                     if entity is None:
-                        required_dimensions.append(entity_name)
+                        # Never fall back to a dimension named like the entity:
+                        # a homonym would satisfy the check without proving the grain.
+                        unresolved.append(f"entity '{entity_name}' is not declared")
                         continue
                     for key_column in entity.key_columns:
                         dimension = dimensions_by_name.get(key_column) or dimensions_by_sql.get(key_column)
-                        required_dimensions.append(
-                            str(dimension.get("name")) if dimension is not None else key_column
-                        )
+                        if dimension is None:
+                            unresolved.append(
+                                f"key column '{key_column}' of entity '{entity_name}' "
+                                "is exposed by no dimension"
+                            )
+                            continue
+                        required_dimensions.append(str(dimension.get("name")))
+                if grain and unresolved:
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive but the declared grain "
+                        f"of model '{metric_ref.model_key}' cannot be resolved to dimensions: "
+                        f"{'; '.join(unresolved)}. Declare the grain entities with their keys "
+                        "and expose each key as a dimension, or materialise the metric at the "
+                        "target grain."
+                    )
                 missing = [
                     name
                     for name in required_dimensions

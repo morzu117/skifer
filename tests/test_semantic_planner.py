@@ -437,6 +437,43 @@ def test_non_additive_metric_grain_key_matches_a_dimension_by_sql():
         )
 
 
+def test_non_additive_metric_grain_entity_never_falls_back_to_homonym_dimension():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+    models["orders"]["grain"] = ["order_line"]
+    # A dimension named like the undeclared grain entity must not satisfy the check.
+    models["orders"]["dimensions"].append(
+        {"name": "order_line", "sql": "line_category", "type": "string"}
+    )
+
+    with pytest.raises(SemanticQueryError) as exc_info:
+        SemanticPlanner(FakeSemanticEngine(models)).plan(
+            SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["order_line"])
+        )
+
+    assert str(exc_info.value) == (
+        "Metric 'revenue' is non_additive but the declared grain of model 'orders' "
+        "cannot be resolved to dimensions: entity 'order_line' is not declared. Declare "
+        "the grain entities with their keys and expose each key as a dimension, or "
+        "materialise the metric at the target grain."
+    )
+
+
+def test_non_additive_metric_grain_key_without_dimension_fails_closed():
+    models = _models()
+    models["orders"]["metrics"][0]["additivity"] = "non_additive"
+    models["orders"]["dimensions"] = [
+        item for item in models["orders"]["dimensions"] if item["name"] != "order_id"
+    ]
+
+    with pytest.raises(SemanticQueryError, match=(
+        "key column 'order_id' of entity 'order' is exposed by no dimension"
+    )):
+        SemanticPlanner(FakeSemanticEngine(models)).plan(
+            SemanticQuery(model_name="orders", metrics=["revenue"], group_by=["status"])
+        )
+
+
 def test_non_additive_metric_without_declared_grain_fails_closed():
     models = _models()
     models["orders"]["metrics"][0]["additivity"] = "non_additive"

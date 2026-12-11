@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - (Plan 51.7) Atlas-delivered semantic models require explicit metric additivity at load time. `non_additive` metrics are now refused above their declared grain even without a join; migrate by grouping at the grain, pinning every grain dimension with `eq`, or materialising the metric at the target grain.
+- (Plan 51.7, re-dev 1) A `non_additive` metric whose declared grain names an undeclared entity, or a key column exposed by no dimension, is refused with its own message instead of matching a homonym dimension.
 - (Plan 51.5) Atlas calendar manifests now point to one hashed engine calendar file; declared-grain calendars enforce complete contiguous periods and the timezone of the dimension actually bounded (including joined models), with timestamp period bounds rendered on the date part, while historical calendar and semantic-model v1 acceptance remain compatible.
 - Plan 49.10 (part A, re-dev 1) — The certified publication kit probes uncommitted replacement visibility, recovery and independent writer conflicts. Spark requires external writer serialization, checks validation ownership and enforces the original predecessor on replay.
 - Plan 50.16 (re-dev 1) — Script lint checks SQL clues to avoid flagging prose and recognizes concatenations and bytes literals.
