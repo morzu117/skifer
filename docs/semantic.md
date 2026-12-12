@@ -92,6 +92,22 @@ building evidence, or publishing a metric view. Unknown `delivered_by` values
 produce a warning so the format can be extended without tightening
 `semantic-model/v1`.
 
+For an Atlas model, set `metadata.atlas_manifest` to a path relative to the
+model file, for example `../export.yaml`. Validation checks the path syntax.
+On first load, the engine opens the manifest and checks the model key and file,
+metric membership in both directions, additivity and non-additive dimensions (R8).
+For `combine_results`, the metric must be additive across the entity dimension
+and the entities must share a calendar (R9). In either mode, a currency metric
+must match the common entity currency or declare a conversion to its own
+currency (R10). The Atlas view performs the declared conversion.
+
+With `union_rows`, group by `scope.entity_dimension` on the metric's model
+or pin that dimension with an `eq` filter. Both queries and semantic views
+require this before SQL compilation. Use these governed entry points for Atlas
+metrics and for `non_additive` metrics. Unity Catalog metric view publication
+refuses both because Genie could aggregate them above the permitted grain.
+Completeness checks for `combine_results` totals belong to 51.8 B.
+
 A `non_additive` metric cannot cross a join. Even without a join, it may only be
 queried at its declared grain. For every entity named by `grain`, each entity
 key column must map to a dimension (first by dimension name, then by its `sql`)

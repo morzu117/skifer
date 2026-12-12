@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import re
 
 from .calendar import parse_calendar
+from .atlas_manifest import manifest_link
 from .domain import (
     ENTITY_ROLES,
     METRIC_ADDITIVITY,
@@ -123,6 +124,11 @@ class SemanticValidator:
             result.add_error(error)
         metadata = model.get("metadata")
         delivered_by = metadata.get("delivered_by") if isinstance(metadata, dict) else None
+        if delivered_by == ATLAS_DELIVERED_BY:
+            try:
+                manifest_link(model)
+            except ValueError as exc:
+                result.add_error(str(exc))
         if delivered_by is not None and delivered_by != ATLAS_DELIVERED_BY:
             result.add_warning(
                 f"Model '{model.get('key') or model.get('name')}': unknown delivered_by "

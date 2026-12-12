@@ -68,6 +68,8 @@ assert 'jsonschema' not in sys.modules
 def test_atlas_delivered_model_requires_explicit_additivity_without_schema_tightening():
     model = yaml.safe_load((CORPUS / "positive_non_additive.yaml").read_text())["models"][0]
     model["metadata"] = {"delivered_by": "atlas-export/v1"}
+    # Supply the 51.8 link to isolate the original D2 validation error.
+    model["metadata"]["atlas_manifest"] = "../export.yaml"
     model["metrics"][0].pop("additivity")
 
     result = SemanticValidator().validate(model)
@@ -147,3 +149,19 @@ def test_differential_mutations_have_no_false_rejection(case):
             errors = list(schema.iter_errors(changed))
             assert not errors, (case["file"], path, mutation, [e.message for e in errors])
     assert generated > 0 and accepted > 0
+
+
+@pytest.mark.parametrize("link", [None, "", 42, False, [], "/tmp/export.yaml", "C:/export", "a\\b",
+                                  "a:b", "a//b", "a/", "./a", "a/./b", "a\n"])
+def test_atlas_manifest_link_validated_without_file_access(link):
+    model = yaml.safe_load((CORPUS / "positive_non_additive.yaml").read_text())["models"][0]
+    model["metadata"] = {"delivered_by": "atlas-export/v1"}
+    if link is not None:
+        model["metadata"]["atlas_manifest"] = link
+    result = SemanticValidator().validate(model)
+    assert len(result.errors) == 1
+    assert "R8: declare metadata.atlas_manifest" in result.errors[0]
+    model["metadata"]["atlas_manifest"] = "../../unopened/export.yaml"
+    assert SemanticValidator().validate(model).ok
+    model["metadata"] = {"atlas_manifest": link}
+    assert SemanticValidator().validate(model).ok

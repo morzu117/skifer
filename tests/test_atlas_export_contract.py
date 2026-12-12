@@ -14,6 +14,7 @@ from sqlglot import exp, parse_one
 import yaml
 
 from skifer.core.capability_matrix import capability
+from skifer.semantic.atlas_manifest import multi_entity_errors, parse_model_entry, parse_scope, valid_relative_path
 from skifer.semantic.calendar import parse_calendar
 
 from tests.test_atlas_contract import atlas_runtime  # noqa: F401
@@ -119,7 +120,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             _error(errors, "R2", f"definition identity mismatch: {declared['path']}")
 
     entity_dimension = manifest["scope"]["entity_dimension"]
-    entity_calendars = {item["calendar"] for item in manifest["scope"]["expected_entities"]}
+    scope = parse_scope(manifest["scope"])
 
     for model_entry in models.values():
         model_document = _load(root / model_entry["model"])
@@ -141,6 +142,11 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         semantic_dimensions = [item["name"] for item in semantic_model.get("dimensions", [])]
         if semantic_model.get("metadata", {}).get("delivered_by") != "atlas-export/v1":
             _error(errors, "R8", f"Atlas delivery marker missing: {model_entry['key']}")
+        else:
+            link = semantic_model["metadata"].get("atlas_manifest")
+            if (not valid_relative_path(link, allow_parent=True)
+                    or ((root / model_entry["model"]).parent / link).resolve() != (root / "export.yaml").resolve()):
+                _error(errors, "R8", f"Atlas manifest link mismatch: {model_entry['key']}")
         output_metrics = [item[1] for item in output.get("measures", [])]
         if definition_valid and (
             output.get("type") != "aggregate"
@@ -201,21 +207,9 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R8", f"additivity mismatch: {metric['name']}")
 
-            if metric["multi_entity"] == "combine_results" and (
-                metric["additivity"] == "non_additive"
-                or entity_dimension in metric.get("non_additive_dimensions", [])
-                or len(entity_calendars) != 1
-            ):
-                _error(errors, "R9", f"unsafe combine_results: {metric['name']}")
-
-            currencies = {item["currency"] for item in manifest["scope"]["expected_entities"]}
-            conversion = metric.get("currency_conversion")
-            if metric["unit"] == "currency" and (
-                (len(currencies) > 1 and conversion is None)
-                or (conversion is None and currencies != {metric.get("currency")})
-                or (conversion is not None and conversion["to"] != metric.get("currency"))
-            ):
-                _error(errors, "R10", f"currency mismatch: {metric['name']}")
+        # R13 owns duplicates; R9/R10 inspect the same first occurrences as R8.
+        entry = parse_model_entry({**model_entry, "metrics": list(model_metrics[model_entry["key"]].values())})
+        errors.extend(multi_entity_errors(scope, entry))
 
         if manifest["build"]["path"] == "view" and definition_valid:
             sql = (root / model_entry["view"]).read_text(encoding="utf-8")
@@ -405,6 +399,11 @@ def _r8_delivered_marker_missing(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0].pop("metadata"))
 
 
+def _r8_manifest_link_wrong(root, manifest):
+    _mutate_file(root, manifest, "models/revenu_net.yaml",
+                 lambda d: d["models"][0]["metadata"].update(atlas_manifest="../other.yaml"))
+
+
 def _r8_divergent(root, manifest):
     _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["metrics"][0].__setitem__("additivity", "non_additive"))
 
@@ -580,6 +579,7 @@ MUTATIONS = [
     pytest.param("R7", _r7_unknown_model_calendar, id="R7-unknown-model-calendar"),
     pytest.param("R8", _r8_missing, id="R8-semantic-additivity-missing"),
     pytest.param("R8", _r8_delivered_marker_missing, id="R8-delivered-marker-missing"),
+    pytest.param("R8", _r8_manifest_link_wrong, id="R8-manifest-link-wrong"),
     pytest.param("R8", _r8_divergent, id="R8-semantic-additivity-divergent"),
     pytest.param("R9", _r9_non_additive, id="R9-combine-non-additive"),
     pytest.param("R9", _r9_entity_dimension, id="R9-combine-entity-non-additive"),

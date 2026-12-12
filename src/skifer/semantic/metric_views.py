@@ -26,6 +26,7 @@ import yaml
 from skifer import _raise_if_distribution_missing
 
 try:
+    from skifer.semantic.domain import is_atlas_model
     from skifer.semantic.resolver import QueryResolver, SemanticQueryError
 except ModuleNotFoundError as exc:
     _raise_if_distribution_missing(__name__, exc)
@@ -152,7 +153,21 @@ def _member(model: dict, name: str, expr: str, comment: str | None) -> dict:
     return member
 
 
+def _reject_unsafe_reaggregation(model: dict) -> None:
+    for metric in model.get("metrics", []):
+        if is_atlas_model(model):
+            reason = "une metric view ne peut pas appliquer le mode multi-entités déclaré par Atlas."
+        elif metric.get("additivity") == "non_additive":
+            reason = "non_additive non traduite — une metric view permettrait de réagréger au-dessus du grain."
+        else:
+            continue
+        raise MetricViewTranslationError(
+            f"[metric_view] Modèle '{model.get('key')}', métrique '{metric.get('name')}' : {reason}"
+        )
+
+
 def _reject_unsupported(model: dict) -> None:
+    _reject_unsafe_reaggregation(model)
     if model.get("relationships"):
         raise MetricViewTranslationError(
             f"[metric_view] Modèle '{model.get('key')}' : les relationships ne sont pas "

@@ -624,3 +624,11 @@ def test_metric_on_the_one_side_of_many_to_one_is_refused():
                 group_by=["status"],
             )
         )
+
+
+def test_atlas_model_without_manifest_lookup_fails_closed():
+    models = _models()
+    models["orders"]["metadata"] = {"delivered_by": "atlas-export/v1", "atlas_manifest": "../export.yaml"}
+    models["orders"]["metrics"][0]["additivity"] = "additive"
+    with pytest.raises(SemanticQueryError, match="Metric 'revenue' in model 'orders' requires a validated Atlas"):
+        SemanticPlanner(FakeSemanticEngine(models)).plan(SemanticQuery("orders", metrics=["revenue"]))

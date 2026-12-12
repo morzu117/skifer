@@ -45,6 +45,8 @@ from .access_policy import (
     SemanticAccessDenied,
     evaluate,
 )
+from .atlas_manifest import AtlasManifest, AtlasModel, AtlasScope, checked_entry, load_manifest, manifest_link
+from .domain import is_atlas_model
 from .calendar import CalendarDef, parse_calendar
 from .dependencies import BoundModel
 from .dependencies import SemanticDependency, resolve_dependencies
@@ -140,6 +142,8 @@ class SemanticEngine:
         self.certification_warning_count = 0
         self._catalog: dict[str, dict] = self._load_catalog()
         self._cache: dict[str, dict] = {}  # cache des YAML complets chargés
+        self._atlas_manifests: dict[Path, AtlasManifest] = {}
+        self._atlas_entries: dict[str, tuple[AtlasModel, AtlasScope]] = {}
         self._calendar_cache: dict[str, CalendarDef] = {}
 
         print(
@@ -259,6 +263,8 @@ class SemanticEngine:
         """Recharge le catalogue depuis le disque (après un SemanticBuilder.build())."""
         self._catalog = self._load_catalog()
         self._cache.clear()
+        self._atlas_manifests.clear()
+        self._atlas_entries.clear()
         self._calendar_cache.clear()
         print(
             f"🔄 [SemanticEngine] Catalogue rechargé — "
@@ -300,9 +306,31 @@ class SemanticEngine:
             errors = atlas_additivity_errors(model)
             if errors:
                 raise ValueError(errors[0])
+            if is_atlas_model(model):
+                link = manifest_link(model)
+                try:
+                    model_file = Path(file_path).resolve()
+                    manifest_path = (model_file.parent / link).resolve()
+                    manifest = self._atlas_manifests.get(manifest_path)
+                    if manifest is None:
+                        manifest = load_manifest(manifest_path)
+                    atlas_entry = checked_entry(manifest, manifest_path.parent, model, model_key, model_file)
+                except (OSError, RuntimeError):
+                    raise ValueError(f"Model '{model_key}', R8: repair the manifest link '{link}'.") from None
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Model '{model_key}', Atlas manifest '{link}': {exc}. "
+                        "Correct the atlas-export/v1 declaration."
+                    ) from None
+                self._atlas_manifests[manifest_path] = manifest
+                self._atlas_entries[model_key] = atlas_entry, manifest.scope
             self._cache[model_key] = model
 
         return self._cache[model_key]
+
+    def _atlas_model_entry(self, model_key: str) -> tuple[AtlasModel, AtlasScope] | None:
+        self._get_model(model_key)
+        return self._atlas_entries.get(model_key)
 
     def _get_calendar(self, calendar_key: str) -> CalendarDef:
         """Load ``calendars/<key>.yaml`` only when a period query needs it."""
@@ -958,6 +986,7 @@ class SemanticEngine:
         from skifer import _raise_if_distribution_missing
 
         try:
+            from .metric_views import _reject_unsafe_reaggregation
             from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
         except ModuleNotFoundError as exc:
             _raise_if_distribution_missing("SemanticEngine.publish_metric_views", exc)
@@ -972,14 +1001,22 @@ class SemanticEngine:
         dropped: list[str] = []
         ddl_statements: list[str] = []
 
-        if keys and not dry_run:
+        eligible = []
+        for key in keys:
+            model = self._get_model(key)
+            try:
+                _reject_unsafe_reaggregation(model)
+            except MetricViewTranslationError as exc:
+                refused.append({"model": key, "reason": str(exc)})
+                continue
+            eligible.append((key, model))
+
+        if eligible and not dry_run:
             self.core._get_backend().execute_sql(
                 f"CREATE SCHEMA IF NOT EXISTS `{catalog_fqn}`.`{schema}`"
             )
 
-        for key in keys:
-            model = self._get_model(key)
-
+        for key, model in eligible:
             try:
                 self.enforce_certification_gate(key, model, consumer_context)
             except SemanticAccessDenied as exc:

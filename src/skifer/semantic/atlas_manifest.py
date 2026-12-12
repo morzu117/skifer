@@ -1,0 +1,229 @@
+"""Spark-free projection of the atlas-export/v1 fields used by semantic queries."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+
+import yaml
+
+from .domain import ATLAS_DELIVERED_BY, METRIC_ADDITIVITY
+
+
+@dataclass(frozen=True)
+class AtlasEntity:
+    id: str
+    currency: str
+    calendar: str
+
+
+@dataclass(frozen=True)
+class AtlasScope:
+    entity_dimension: str
+    expected_entities: tuple[AtlasEntity, ...]
+
+
+@dataclass(frozen=True)
+class AtlasMetric:
+    name: str
+    unit: str
+    currency: str | None
+    additivity: str
+    non_additive_dimensions: tuple[str, ...]
+    multi_entity: str
+    conversion_to: str | None
+
+
+@dataclass(frozen=True)
+class AtlasModel:
+    key: str
+    model: str
+    metrics: tuple[AtlasMetric, ...]
+
+
+@dataclass(frozen=True)
+class AtlasManifest:
+    scope: AtlasScope
+    models: tuple[AtlasModel, ...]
+
+
+def valid_relative_path(value: object, *, allow_parent: bool = False) -> bool:
+    if not isinstance(value, str) or re.search(r"[\\:\x00-\x1f]", value):
+        return False
+    forbidden = {"", "."} if allow_parent else {"", ".", ".."}
+    return all(part not in forbidden for part in value.split("/"))
+
+
+def manifest_link(model: dict) -> str:
+    link = model["metadata"].get("atlas_manifest")
+    if not valid_relative_path(link, allow_parent=True):
+        raise ValueError(
+            f"Model '{model.get('key') or model.get('name')}', R8: "
+            "declare metadata.atlas_manifest as a relative path from the model file."
+        )
+    return link
+
+
+def _object(value, field, required, optional=()):
+    if not isinstance(value, dict):
+        raise ValueError(f"{field} must be an object")
+    missing = set(required) - value.keys()
+    if missing:
+        raise ValueError(f"{field} requires {', '.join(sorted(missing))}")
+    if value.keys() - set(required).union(optional):
+        raise ValueError(f"{field} contains undeclared atlas-export/v1 fields")
+    return value
+
+
+def _items(value, field):
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{field} must be a non-empty list")
+    return value
+
+
+def _string(value, field, pattern=None):
+    if not isinstance(value, str) or (pattern and not re.fullmatch(pattern, value)):
+        raise ValueError(f"invalid {field}")
+    return value
+
+
+def _choice(value, field, choices):
+    if not isinstance(value, str) or value not in choices:
+        raise ValueError(f"invalid {field}")
+    return value
+
+
+_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
+_CURRENCY = r"[A-Z]{3}"
+
+
+def parse_scope(value) -> AtlasScope:
+    scope = _object(value, "scope", ("entity_dimension", "expected_entities"), ("application",))
+    entities = []
+    for item in _items(scope["expected_entities"], "scope.expected_entities"):
+        entity = _object(item, "expected entity", ("id", "currency", "calendar"))
+        entities.append(AtlasEntity(
+            _string(entity["id"], "entity id"),
+            _string(entity["currency"], "entity currency", _CURRENCY),
+            _string(entity["calendar"], "entity calendar", _IDENTIFIER),
+        ))
+    return AtlasScope(_string(scope["entity_dimension"], "entity_dimension", _IDENTIFIER), tuple(entities))
+
+
+def _parse_metric(value) -> AtlasMetric:
+    name = _string(value.get("name") if isinstance(value, dict) else None, "metric name", _IDENTIFIER)
+    field = f"metric '{name}'"
+    metric = _object(value, field, ("name", "unit", "additivity", "multi_entity"),
+                     ("currency", "currency_conversion", "non_additive_dimensions", "last_value"))
+    unit = _choice(metric["unit"], f"{field} unit", ("currency", "count", "ratio", "quantity"))
+    currency = None
+    if "currency" in metric or unit == "currency":
+        currency = _string(metric.get("currency"), f"{field} currency", _CURRENCY)
+    additivity = _choice(metric["additivity"], f"{field} additivity", METRIC_ADDITIVITY)
+    if ("non_additive_dimensions" in metric) != (additivity == "semi_additive"):
+        raise ValueError(f"{field}: declare non_additive_dimensions only and always for semi_additive")
+    dimensions = ()
+    if "non_additive_dimensions" in metric:
+        dimensions = tuple(
+            _string(dim, f"{field} non_additive_dimension", _IDENTIFIER)
+            for dim in _items(metric["non_additive_dimensions"], f"{field} non_additive_dimensions")
+        )
+        if len(set(dimensions)) != len(dimensions):
+            raise ValueError(f"{field}: duplicate non_additive_dimensions")
+    mode = _choice(metric["multi_entity"], f"{field} multi_entity", ("combine_results", "union_rows"))
+    to = None
+    if "currency_conversion" in metric:
+        conversion = _object(metric["currency_conversion"], f"{field} currency_conversion",
+                             ("to", "rate_relation", "rate_date"))
+        to = _string(conversion["to"], f"{field} conversion to", _CURRENCY)
+        _string(conversion["rate_relation"], f"{field} rate_relation")
+        _choice(conversion["rate_date"], f"{field} rate_date", ("period_end", "transaction_date"))
+    return AtlasMetric(name, unit, currency, additivity, dimensions, mode, to)
+
+
+def parse_model_entry(value) -> AtlasModel:
+    entry = _object(value, "model", ("key", "model", "metrics"), (
+        "kpi", "pipeline", "view", "relation", "time_dimension", "calendar", "date_columns", "completeness",
+    ))
+    if not valid_relative_path(entry["model"]):
+        raise ValueError("models[].model must be a safe relative path")
+    return AtlasModel(
+        _string(entry["key"], "model key", _IDENTIFIER), entry["model"],
+        tuple(_parse_metric(item) for item in _items(entry["metrics"], "model metrics")),
+    )
+
+
+def load_manifest(path: Path) -> AtlasManifest:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            value = yaml.safe_load(stream)
+    except (OSError, yaml.YAMLError, RecursionError, ValueError):
+        raise ValueError("R8: unreadable or malformed YAML") from None
+    try:
+        return _parse_manifest(value)
+    except ValueError as exc:
+        raise ValueError(f"R8: {exc}") from None
+
+
+def _parse_manifest(value) -> AtlasManifest:
+    manifest = _object(value, "manifest", ("format", "scope", "models"),
+                       ("provenance", "artifacts", "build", "targets", "calendars"))
+    if manifest["format"] != ATLAS_DELIVERED_BY:
+        raise ValueError(f"expected format {ATLAS_DELIVERED_BY}")
+    return AtlasManifest(
+        parse_scope(manifest["scope"]),
+        tuple(parse_model_entry(entry) for entry in _items(manifest["models"], "models")),
+    )
+
+
+def multi_entity_errors(scope: AtlasScope, model: AtlasModel) -> list[tuple[str, str]]:
+    """R9 and R10, shared by the runtime and the full export contract checker."""
+    calendars = {entity.calendar for entity in scope.expected_entities}
+    currencies = {entity.currency for entity in scope.expected_entities}
+    errors = []
+    for metric in model.metrics:
+        if metric.multi_entity == "combine_results" and (
+            metric.additivity == "non_additive"
+            or scope.entity_dimension in metric.non_additive_dimensions
+            or len(calendars) != 1
+        ):
+            errors.append(("R9", f"unsafe combine_results: {metric.name}"))
+        if metric.unit == "currency" and (
+            (metric.conversion_to is None and currencies != {metric.currency})
+            or (metric.conversion_to is not None and metric.conversion_to != metric.currency)
+        ):
+            errors.append(("R10", f"currency mismatch: {metric.name}"))
+    return errors
+
+
+def checked_entry(manifest: AtlasManifest, manifest_dir: Path, model: dict, key: str, file: Path) -> AtlasModel:
+    entries = [entry for entry in manifest.models if entry.key == key]
+    if (model.get("key") != key or len(entries) != 1
+            or (manifest_dir / entries[0].model).resolve() != file):
+        raise ValueError(f"R8: list model '{key}' with its matching key and file in the manifest")
+    entry = entries[0]
+    metrics = {}
+    for metric in entry.metrics:
+        if metric.name in metrics:
+            raise ValueError(f"R8: declare manifest metric '{metric.name}' only once")
+        metrics[metric.name] = metric
+    model_metrics = model.get("metrics", [])
+    if not isinstance(model_metrics, list):
+        raise ValueError("R8: declare the model metrics as a list")
+    for item in model_metrics:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            raise ValueError("R8: declare each model metric with its manifest name")
+        name = item["name"]
+        metric = metrics.pop(name, None)
+        dimensions = item.get("non_additive_dimensions", [])
+        if (metric is None or item.get("additivity") != metric.additivity
+                or not isinstance(dimensions, list) or not all(isinstance(d, str) for d in dimensions)
+                or set(dimensions) != set(metric.non_additive_dimensions)):
+            raise ValueError(f"R8: align metric '{name}', its additivity and non_additive_dimensions in both files")
+    if metrics:
+        raise ValueError(f"R8: declare manifest metric '{next(iter(metrics))}' in the model")
+    for rule, reason in multi_entity_errors(manifest.scope, entry):
+        remedy = ("declare union_rows or align additivity and entity calendars" if rule == "R9"
+                  else "align entity currencies or declare a conversion to the metric currency")
+        raise ValueError(f"{rule} {reason}; {remedy}")
+    return entry

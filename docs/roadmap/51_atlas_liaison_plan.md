@@ -487,4 +487,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.3 | Livré : schéma atlas-export/v1, fixture, R1–R13 vérifiées par mutation, non appliquées par le moteur |
 | 51.5 | Livré : format calendrier unique à grains déclarés, fuseau exigé et manifeste pointant le fichier moteur |
 | 51.7 | Livré : additivité explicite des modèles marqués Atlas et refus de `non_additive` au-dessus du grain déclaré, avec ou sans jointure |
-| 51.0 – 51.2, 51.4, 51.6, 51.8 – 51.17 | Non commencés |
+| 51.8 A | Livrée : manifeste chargé à la demande, R8–R10 avant cache, `union_rows` par entité et refus de publication en metric view des métriques Atlas ou `non_additive` |
+| 51.0 – 51.2, 51.4, 51.6, 51.8 B/C, 51.9 – 51.17 | Non commencés |

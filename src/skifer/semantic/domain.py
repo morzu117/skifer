@@ -70,10 +70,14 @@ def parse_entities(model: dict[str, Any]) -> tuple[EntityDef, ...]:
     return tuple(parsed)
 
 
+def is_atlas_model(model: dict) -> bool:
+    metadata = model.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("delivered_by") == ATLAS_DELIVERED_BY
+
+
 def atlas_additivity_errors(model: dict[str, Any]) -> tuple[str, ...]:
     """Return missing-additivity errors for an Atlas-delivered model."""
-    metadata = model.get("metadata")
-    if not isinstance(metadata, dict) or metadata.get("delivered_by") != ATLAS_DELIVERED_BY:
+    if not is_atlas_model(model):
         return ()
     model_name = str(model.get("key") or model.get("name") or "")
     return tuple(

@@ -55,6 +55,7 @@ models:
   - name: revenu_net
     key: revenu_net
     table: main.atlas_revenu_net
+    metadata: {delivered_by: atlas-export/v1, atlas_manifest: ../export.yaml}
     dimensions:
       - {name: mois_fiscal, sql: mois_fiscal, type: date}
       - {name: entite, sql: entite, type: string}
@@ -87,7 +88,7 @@ et de [`QueryResolver`](https://github.com/morzu117/skifer/blob/main/src/skifer/
 
 | Déclaration | Comportement prouvé | Test nommé |
 |---|---|---|
-| `additive` | Le revenu de la vue se somme à 395 et se répartit via le référentiel sans fanout (Nord 215, Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
+| `additive` et `union_rows` | Le revenu reste par entité après jointure au référentiel (A/Nord 215, B/Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
 | Grain et jointure | Un parcours `one_to_many` qui multiplie le grain de la métrique est refusé. | `test_semantic_planner.py::test_one_to_many_fanout_is_refused_with_mandatory_message` |
 | `semi_additive` | Le mois dans `group_by` permet la requête (26 en janvier, 30 en février) ; sans mois épinglé, refus avant SQL. | `test_atlas_contract.py::test_effectifs_two_snapshots_pinned_by_group_by`, `test_effectifs_without_pinned_month_is_refused_before_sql` |
 | `non_additive` | Refus au-dessus du grain déclaré, avec ou sans jointure ; accepté au grain ou si chaque dimension du grain est épinglée par `eq` ; refusé sans grain déclaré ou si le grain ne se résout pas en dimensions. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_refused_above_grain_without_join`, `test_non_additive_metric_is_allowed_at_declared_grain`, `test_non_additive_metric_grain_is_pinned_by_equality_filter`, `test_non_additive_metric_grain_key_matches_a_dimension_by_sql`, `test_non_additive_metric_without_declared_grain_fails_closed`, `test_non_additive_metric_grain_entity_never_falls_back_to_homonym_dimension`, `test_non_additive_metric_grain_key_without_dimension_fails_closed` |
@@ -100,8 +101,15 @@ refuse le tiret dans une valeur de filtre telle que `2026-02-01`, avant DuckDB.
 épingle cette limite préexistante. La fixture exécute la sélection de février avec
 `group_by=["mois_snapshot"]` et des bornes `date_from` / `date_to` explicites.
 
-Ces tests bornent les garanties décrites ici. L’épinglage par un filtre `in` ou
-par une plage seule (sans `group_by`) n’est pas testé dans cette fixture.
+Le moteur lit le manifeste au premier chargement du modèle. Il contrôle le lien
+réciproque, les métriques et leur additivité (R8), les conditions de combinaison
+(R9) et la devise des montants (R10). La vue Atlas réalise la conversion déclarée.
+En `union_rows`, grouper par la dimension entité du modèle ou la fixer par `eq`
+(par exemple `entite = A`, revenu 215). Un filtre `in` ou un groupement par une
+dimension homonyme du référentiel entraîne un refus avant SQL. Ces règles
+s’appliquent aussi à `create_view`. Pour interroger ces métriques ou une métrique
+`non_additive` dans Genie, utiliser une requête ou une vue sémantique gouvernée.
+La publication en metric view est refusée.
 
 Une somme de revenus par mois et entité peut se sommer à nouveau si ces groupes
 sont disjoints et conservent la même définition métier. Une moyenne de moyennes,

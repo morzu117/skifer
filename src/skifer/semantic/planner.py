@@ -14,6 +14,7 @@ from .domain import (
     METRIC_ADDITIVITY,
     RELATIONSHIP_CARDINALITIES,
     RELATIONSHIP_JOIN_TYPES,
+    is_atlas_model,
     parse_entities,
     parse_grain,
 )
@@ -374,8 +375,11 @@ class SemanticPlanner:
             and filter_def.get("operator") == "eq"
         }
 
+        atlas_metrics = []
         for metric_ref in metrics:
             model = self.semantic._get_model(metric_ref.model_key)
+            if is_atlas_model(model):
+                atlas_metrics.append((metric_ref, model))
             metric = self._member_definition(model, "metrics", metric_ref.name)
             additivity = metric.get("additivity", "additive")
             if additivity not in METRIC_ADDITIVITY:
@@ -478,6 +482,32 @@ class SemanticPlanner:
                         f"Metric '{metric_ref.name}' is semi_additive and cannot be "
                         f"aggregated across dimension '{dimension_name}'; add it to "
                         "group_by or pin it with an equality filter."
+                    )
+
+        for ref, model in atlas_metrics:
+            lookup = getattr(self.semantic, "_atlas_model_entry", None)
+            binding = lookup(ref.model_key) if callable(lookup) else None
+            if binding is None:
+                raise SemanticQueryError(
+                    f"Metric '{ref.name}' in model '{ref.model_key}' requires a validated Atlas manifest; "
+                    "load the model with an Atlas-aware semantic engine."
+                )
+            entry, scope = binding
+            metric = next((item for item in entry.metrics if item.name == ref.name), None)
+            if metric is None:
+                raise SemanticQueryError(f"Declare metric '{ref.name}' in the Atlas manifest for '{ref.model_key}'.")
+            if metric.multi_entity == "union_rows":
+                dim = scope.entity_dimension
+                if not any(item.get("name") == dim for item in model.get("dimensions", [])):
+                    raise SemanticQueryError(
+                        f"Metric '{ref.name}' in model '{ref.model_key}' declares union_rows: "
+                        f"expose entity dimension '{dim}' on this model."
+                    )
+                pin = (ref.model_key, dim)
+                if pin not in grouped and pin not in equality_filtered:
+                    raise SemanticQueryError(
+                        f"Metric '{ref.name}' in model '{ref.model_key}': group by {dim} or pin it with eq; "
+                        "Atlas declares this metric union_rows: results stay per entity."
                     )
 
     @staticmethod
