@@ -249,6 +249,22 @@ def test_combine_guard_in_both_resolve_paths(combined, compiler, groups, rows):
     assert 'COUNT(DISTINCT m0."entite") = 2 AND COUNT(*) = COUNT(m0."revenu_net")' in backend.sql[-1]
 
 
+def test_combine_guard_kept_for_a_qualified_metric_reference(combined):
+    _, engine, backend = combined
+    query = SemanticQuery("revenu_net", metrics=["revenu_net.revenu_net"])
+    assert engine.query(query) == [(Decimal("395.00"),)]
+    assert 'COUNT(DISTINCT m0."entite") = 2 AND COUNT(*) = COUNT(m0."revenu_net")' in backend.sql[-1]
+
+
+def test_combine_filter_on_joined_homonym_entity_is_not_a_pin(combined):
+    # Filtering the joined model's homonymous dimension does not pin the metric's own
+    # entity: the guard still expects every entity, so the partial total is NULL.
+    _, engine, backend = combined
+    query = _revenue(filters=[{"column": "entites.entite", "operator": "eq", "value": "A"}])
+    assert engine.query(query) == [(None,)]
+    assert 'COUNT(DISTINCT m0."entite") = 2' in backend.sql[-1]
+
+
 def test_combine_null_amount_with_both_entities_present(combined):
     _, engine, backend = combined
     backend.connection.execute("UPDATE fact_facturation SET montant_ttc = NULL WHERE facture_id = '4'")
@@ -258,7 +274,6 @@ def test_combine_null_amount_with_both_entities_present(combined):
 @pytest.mark.parametrize(("values", "count", "amount"), [
     (["A", "A"], 1, Decimal("215.00")),
     (["B", "A", "B"], 2, Decimal("395.00")),
-    ([], 0, None),
 ])
 def test_combine_counts_distinct_requested_entities(combined, values, count, amount):
     _, engine, backend = combined
@@ -273,6 +288,8 @@ def test_combine_counts_distinct_requested_entities(combined, values, count, amo
 
 @pytest.mark.parametrize(("filters", "message"), [
     ([{"column": "entite", "operator": "in", "value": ["A", "X"]}], "Unknown entity"),
+    # Review 51.8 B: an empty selection is refused rather than compiled to an always-false predicate.
+    ([{"column": "entite", "operator": "in", "value": []}], "at least one entity"),
     ([{"column": "entite", "operator": "neq", "value": "A"}], "eq or in"),
     ([{"column": "entite", "operator": "like", "value": "A%"}], "eq or in"),
     ([{"column": "entite", "operator": "is_null"}], "eq or in"),
@@ -318,6 +335,8 @@ def test_combine_counts_raw_column_and_guards_each_metric_separately(combined):
     query = SemanticQuery("revenu_net", metrics=["revenu_net", "observations"])
     assert engine.query(query) == [(Decimal("215.00"), 3)]
     assert 'COUNT(DISTINCT m0."entite") = 2 THEN COUNT(*) END AS observations' in backend.sql[-1]
+    # The completeness check counts the raw column, never the inline-filtered expression.
+    assert 'COUNT(*) = COUNT(m0."revenu_net") THEN' in backend.sql[-1]
     backend.connection.execute("UPDATE fact_facturation SET montant_ttc = NULL WHERE facture_id = '4'")
     assert engine.query(query) == [(None, 3)]
 

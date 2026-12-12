@@ -331,7 +331,7 @@ class QueryResolver:
             expression = self._qualified_column(
                 aliases[ref.model_key], dimension["sql"], "filter dimension"
             )
-            where_clauses.append(self._build_filter_clause(expression, filter_def, plan.entity_scopes))
+            where_clauses.append(self._build_filter_clause(expression, filter_def))
 
         if plan.date_from or plan.date_to:
             if date_ref is not None:
@@ -476,7 +476,7 @@ class QueryResolver:
         for f in query.filters:
             col = f["column"]
             dim = dim_dict[col]
-            clause = self._build_filter_clause(dim["sql"], f, entity_scopes)
+            clause = self._build_filter_clause(dim["sql"], f)
             where_clauses.append(clause)
 
         # date_from / date_to — dimension de type date
@@ -770,9 +770,7 @@ class QueryResolver:
         for part in parts:
             cls._assert_safe_identifier(part.strip("`"), "table identifier")
 
-    def _build_filter_clause(
-        self, col_sql: str, f: dict, entity_scopes: tuple[PlannedEntityScope, ...] = (),
-    ) -> str:
+    def _build_filter_clause(self, col_sql: str, f: dict) -> str:
         """Construit une clause WHERE depuis un filtre SemanticQuery."""
         op = f.get("operator", "eq")
         value = f.get("value")
@@ -782,9 +780,6 @@ class QueryResolver:
             return f"{col_sql} {template}"
 
         if op == "in":
-            # An empty entity selection has N=0; IN () is invalid on the targets.
-            if value == [] and any(scope.expected_count == 0 for scope in entity_scopes):
-                return "1 = 0"
             if isinstance(value, list):
                 members = value
             else:

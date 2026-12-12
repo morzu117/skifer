@@ -554,6 +554,11 @@ class SemanticPlanner:
 
         values = filters[0].get("value")
         members = values if isinstance(values, list) else [values]
+        if not members:
+            raise SemanticQueryError(
+                f"Atlas combine_results metric '{ref.reference}' needs at least one entity "
+                f"in its in filter on '{scope.entity_dimension}'."
+            )
         expected = {entity.id for entity in scope.expected_entities}
         if any(not isinstance(value, str) or value not in expected for value in members):
             raise SemanticQueryError(
