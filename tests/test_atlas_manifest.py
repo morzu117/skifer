@@ -78,6 +78,9 @@ def test_unreadable_manifest_has_no_effect(export, content):
     (("models", 0, "metrics", 0, "non_additive_dimensions"), ["entite"]),
     (("models", 0, "metrics", 0, "currency_conversion"), None),
     (("models", 0, "metrics", 0, "currency_conversion"), {"to": "EUR"}),
+    (("models", 0, "metrics", 0, "last_value"), "latest"),
+    (("models", 0, "metrics", 0, "last_value"), {"relation": "r", "order_by": "d", "as_of": "today"}),
+    (("models", 0, "metrics", 0, "last_value"), {"relation": "r", "order_by": "d"}),
 ])
 def test_unexpected_shape_or_wrong_model_identity_has_no_effect(export, path, new):
     root, _, _ = export
@@ -168,6 +171,19 @@ def test_manifest_shared_by_resolved_path_and_invalidated_on_reload(export):
     _write_yaml(root / "export.yaml", manifest)
     assert engine._atlas_model_entry("second")[0] == second
     assert backend.sql == []
+
+
+def test_cached_manifest_objects_are_frozen(export):
+    # The cache shares one scope between models: a mutation must be impossible, not just avoided.
+    from dataclasses import FrozenInstanceError
+
+    _, engine, _ = export
+    entry, scope = engine._atlas_model_entry("revenu_net")
+    with pytest.raises(FrozenInstanceError):
+        scope.entity_dimension = "other"
+    with pytest.raises(FrozenInstanceError):
+        entry.metrics[0].multi_entity = "combine_results"
+    assert isinstance(scope.expected_entities, tuple) and isinstance(entry.metrics, tuple)
 
 
 def test_manifest_import_is_spark_free():

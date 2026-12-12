@@ -138,6 +138,12 @@ def _parse_metric(value) -> AtlasMetric:
         to = _string(conversion["to"], f"{field} conversion to", _CURRENCY)
         _string(conversion["rate_relation"], f"{field} rate_relation")
         _choice(conversion["rate_date"], f"{field} rate_date", ("period_end", "transaction_date"))
+    if "last_value" in metric:
+        # Not read by the engine yet (D4, 51.9), but the closed shape is still enforced.
+        last_value = _object(metric["last_value"], f"{field} last_value", ("relation", "order_by", "as_of"))
+        _string(last_value["relation"], f"{field} last_value relation")
+        _string(last_value["order_by"], f"{field} last_value order_by", _IDENTIFIER)
+        _choice(last_value["as_of"], f"{field} last_value as_of", ("period_end",))
     return AtlasMetric(name, unit, currency, additivity, dimensions, mode, to)
 
 
