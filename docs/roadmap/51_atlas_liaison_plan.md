@@ -275,6 +275,22 @@ dont les entrées ne sont pas lisibles là où elle se construit, est refusée. 
 **Terminé quand** chaque refus est testé par l'absence d'effet, et qu'une sortie Groupe correcte
 passe sur un montage à un fournisseur.
 
+**Précisions arbitrées le 12 décembre 2026** (Julien, recommandations retenues) :
+- *Source* : le moteur lit le manifeste. Un modèle marqué `delivered_by: atlas-export/v1` porte
+  `metadata.atlas_manifest` (chemin relatif au fichier du modèle) ; le manifeste doit lister ce
+  modèle. Chargement paresseux, sans Spark ; R8, R9 et R10 sont appliquées au chargement du
+  modèle, qui est refusé avant cache et avant SQL. `semantic-model/v1` ne change pas.
+- *Sens à la requête* : `union_rows` exige que la dimension entité soit groupée ou épinglée par
+  `eq`, sinon refus avant SQL. `combine_results` permet la somme entre entités ; une entité
+  attendue absente, ou un montant NULL, rend le total NULL, jamais une somme partielle. Le moteur
+  ne convertit pas les devises : la conversion déclarée est appliquée dans la vue d'Atlas.
+- *Montages* : déclarés par l'opérateur dans `config.yaml` (bloc `group_output` de
+  l'environnement), liste fermée `single_provider` | `consolidation_copy` | `federation` ; seul
+  `single_provider` est exécuté et testé de bout en bout, les deux autres sont refusés comme non
+  qualifiés.
+- *Découpage* : 51.8 A (manifeste et refus), 51.8 B (garde « manquant n'est pas zéro » dans le
+  SQL compilé), 51.8 C (sortie Groupe, montages et D6).
+
 ### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
 
 **Spécification.** Selon D4 : la sortie du nœud de dédoublonnage devient une relation nommée du
