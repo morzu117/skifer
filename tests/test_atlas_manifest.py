@@ -4,10 +4,12 @@ from copy import deepcopy
 from decimal import Decimal
 import subprocess
 import sys
+from unittest.mock import patch
 
 import pytest
 
-from skifer.semantic.resolver import SemanticQuery, SemanticQueryError
+from skifer.semantic.planner import SemanticPlanner
+from skifer.semantic.resolver import QueryResolver, SemanticQuery, SemanticQueryError
 from skifer.semantic.semantic import SemanticEngine
 from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 from tests.test_atlas_export_contract import (
@@ -202,8 +204,9 @@ def test_time_only_semi_additivity_can_combine_entities(export):
     _r9_semantics(root, manifest, "semi_additive", ["mois_fiscal"])
     _write_yaml(root / "export.yaml", manifest)
     rows = engine.query(SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["mois_fiscal"]))
+    # 51.8 B: February lacks B. Its former partial sum of 75 must now be NULL.
     assert sorted((month.isoformat(), amount) for month, amount in rows) == [
-        ("2026-01-01", Decimal("320.00")), ("2026-02-01", Decimal("75.00")),
+        ("2026-01-01", Decimal("320.00")), ("2026-02-01", None),
     ]
 
 
@@ -218,3 +221,138 @@ def test_additivity_refusal_precedes_union_rows(export):
     with pytest.raises(SemanticQueryError, match="non_additive: re-aggregating it above the declared grain"):
         engine.query(SemanticQuery("revenu_net", metrics=["revenu_net"]))
     assert backend.sql == []
+
+
+@pytest.fixture
+def combined(export):
+    root, _, _ = export
+    manifest = _manifest()
+    manifest["models"][0]["metrics"][0]["multi_entity"] = "combine_results"
+    _write_yaml(root / "export.yaml", manifest)
+    return export
+
+
+def _revenue(**kwargs):
+    return SemanticQuery("revenu_net", metrics=["revenu_net"], **kwargs)
+
+
+@pytest.mark.parametrize(("compiler", "groups", "rows"), [
+    ("_build_sql", [], [(Decimal("395.00"),)]),
+    # A homonymous dimension on the joined model cannot pin the metric's entity.
+    ("compile_plan", ["entites.entite"], [("A", None), ("B", None)]),
+])
+def test_combine_guard_in_both_resolve_paths(combined, compiler, groups, rows):
+    _, engine, backend = combined
+    with patch.object(QueryResolver, compiler, autospec=True, side_effect=getattr(QueryResolver, compiler)) as build:
+        assert sorted(engine.query(_revenue(group_by=groups))) == rows
+    build.assert_called_once()
+    assert 'COUNT(DISTINCT m0."entite") = 2 AND COUNT(*) = COUNT(m0."revenu_net")' in backend.sql[-1]
+
+
+def test_combine_null_amount_with_both_entities_present(combined):
+    _, engine, backend = combined
+    backend.connection.execute("UPDATE fact_facturation SET montant_ttc = NULL WHERE facture_id = '4'")
+    assert engine.query(_revenue()) == [(None,)]
+
+
+@pytest.mark.parametrize(("values", "count", "amount"), [
+    (["A", "A"], 1, Decimal("215.00")),
+    (["B", "A", "B"], 2, Decimal("395.00")),
+    ([], 0, None),
+])
+def test_combine_counts_distinct_requested_entities(combined, values, count, amount):
+    _, engine, backend = combined
+    query = _revenue(filters=[{"column": "entite", "operator": "in", "value": values}])
+    plan = SemanticPlanner(engine).plan(query)
+    assert isinstance(plan.entity_scopes, tuple)
+    scope, = plan.entity_scopes
+    assert (scope.metric, scope.across_entities, scope.expected_count) == (plan.metrics[0], True, count)
+    assert engine.query(query) == [(amount,)]
+    assert f'COUNT(DISTINCT m0."entite") = {count} ' in backend.sql[-1]
+
+
+@pytest.mark.parametrize(("filters", "message"), [
+    ([{"column": "entite", "operator": "in", "value": ["A", "X"]}], "Unknown entity"),
+    ([{"column": "entite", "operator": "neq", "value": "A"}], "eq or in"),
+    ([{"column": "entite", "operator": "like", "value": "A%"}], "eq or in"),
+    ([{"column": "entite", "operator": "is_null"}], "eq or in"),
+    ([{"column": "entite", "operator": "eq", "value": "A"},
+      {"column": "revenu_net.entite", "operator": "in", "value": ["A"]}], "only one entity filter"),
+])
+@pytest.mark.parametrize("groups", [[], ["entite"]])
+def test_combine_invalid_scope_refused_before_sql(combined, filters, message, groups):
+    _, engine, backend = combined
+    with pytest.raises(SemanticQueryError, match=message):
+        engine.query(_revenue(filters=filters, group_by=groups))
+    assert backend.sql == []
+
+
+@pytest.mark.parametrize(("constraints", "rows"), [
+    ({"group_by": ["entite"]}, [("A", Decimal("215.00")), ("B", Decimal("180.00"))]),
+    ({"filters": [{"column": "entite", "operator": "eq", "value": "B"}]}, [(Decimal("180.00"),)]),
+])
+def test_combine_per_entity_query_has_no_guard(combined, constraints, rows):
+    _, engine, backend = combined
+    assert sorted(engine.query(_revenue(**constraints))) == rows
+    assert "CASE WHEN" not in backend.sql[-1]
+
+
+def test_combine_counts_raw_column_and_guards_each_metric_separately(combined):
+    root, engine, backend = combined
+    path = root / "models/revenu_net.yaml"
+    model = _load(path)
+    metrics = model["models"][0]["metrics"]
+    metrics[0]["filters"] = [{"sql": "entite = 'A'"}]
+    metrics.append({"name": "observations", "sql": "*", "type": "count", "additivity": "additive"})
+    _write_yaml(path, model)
+    manifest = _load(root / "export.yaml")
+    manifest["models"][0]["metrics"].append({
+        "name": "observations", "unit": "count", "additivity": "additive", "multi_entity": "combine_results",
+    })
+    _write_yaml(root / "export.yaml", manifest)
+    catalog_path = root / "models/semantic_catalog.yaml"
+    catalog = _load(catalog_path)
+    catalog["models"][0]["metrics"].append("observations")
+    _write_yaml(catalog_path, catalog)
+    engine.reload_catalog()
+    query = SemanticQuery("revenu_net", metrics=["revenu_net", "observations"])
+    assert engine.query(query) == [(Decimal("215.00"), 3)]
+    assert 'COUNT(DISTINCT m0."entite") = 2 THEN COUNT(*) END AS observations' in backend.sql[-1]
+    backend.connection.execute("UPDATE fact_facturation SET montant_ttc = NULL WHERE facture_id = '4'")
+    assert engine.query(query) == [(None, 3)]
+
+
+@pytest.mark.parametrize(("dialect", "guard"), [
+    ("duckdb", 'COUNT(DISTINCT m0."entite") = 2 AND COUNT(*) = COUNT(m0."revenu_net")'),
+    ("databricks", "COUNT(DISTINCT m0.`entite`) = 2 AND COUNT(*) = COUNT(m0.`revenu_net`)"),
+    ("fabric", "COUNT_BIG(DISTINCT [m0].[entite]) = 2 AND COUNT_BIG(*) = COUNT_BIG([m0].[revenu_net])"),
+])
+def test_combine_guard_in_rendered_sql(combined, dialect, guard):
+    _, engine, _ = combined
+    resolver = QueryResolver(SemanticPlanner(engine), dialect=dialect)
+    resolved = resolver.resolve(_revenue(), engine._get_model("revenu_net"), None)
+    assert f"CASE WHEN {guard} THEN SUM(" in resolved.full_sql
+
+
+def test_combine_view_uses_same_select_as_query(combined):
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    root, engine, backend = combined
+    query = _revenue(group_by=["mois_fiscal"])
+    rows = sorted(engine.query(query))
+    select_sql = backend.sql[-1]
+    assert "CASE WHEN COUNT(DISTINCT" in select_sql
+    connector = DuckDBConnector(connection=backend.connection)
+    backend.connection.execute("CREATE SCHEMA semantic_views")
+    publisher = SemanticEngine.from_backend(connector, models_dir=str(root / "models"), dialect="duckdb")
+    with patch.object(connector, "create_or_replace_view", wraps=connector.create_or_replace_view) as publish:
+        fqn = publisher.create_view(query, view_name="revenu_mensuel")
+    publish.assert_called_once_with(fqn, select_sql)
+    assert backend.connection.execute(f"SELECT * FROM {fqn} ORDER BY mois_fiscal").fetchall() == rows
+    assert rows[-1][1] is None
+
+
+def test_non_atlas_entity_count_keeps_exact_sql(atlas_runtime):
+    engine, backend = atlas_runtime
+    assert engine.query(SemanticQuery("entites", metrics=["nombre_entites"])) == [(2,)]
+    assert backend.sql == ['SELECT COUNT(entite) AS nombre_entites FROM "main"."atlas_entites"']

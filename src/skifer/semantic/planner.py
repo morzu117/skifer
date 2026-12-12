@@ -9,6 +9,7 @@ from typing import Any, Literal
 
 from skifer.semantic.resolver import SemanticQueryError
 from .access_policy import CertificationDecision, SemanticAccessDenied
+from .atlas_manifest import AtlasScope
 from .calendar import parse_iso_date, resolve_period
 from .domain import (
     METRIC_ADDITIVITY,
@@ -72,6 +73,16 @@ class PlannedRowFilter:
 
 
 @dataclass(frozen=True)
+class PlannedEntityScope:
+    """Entity coverage required by one Atlas combine_results metric."""
+
+    metric: MetricRef
+    entity_column: str
+    expected_count: int
+    across_entities: bool
+
+
+@dataclass(frozen=True)
 class SemanticPlan:
     """Resolved model ownership and join path for one named query."""
 
@@ -88,6 +99,7 @@ class SemanticPlan:
     calendar_version: str | None = None
     calendar_timezone: str | None = None
     row_filters: tuple[PlannedRowFilter, ...] = ()
+    entity_scopes: tuple[PlannedEntityScope, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -195,7 +207,7 @@ class SemanticPlanner:
 
         planned_joins = tuple(joins)
         self._check_fanout(metrics, planned_joins, root_model)
-        self._check_metric_additivity(query, metrics, dimensions, planned_joins)
+        entity_scopes = self._check_metric_additivity(query, metrics, dimensions, planned_joins)
         row_filters = tuple(
             row_filter
             for model_key in required_models
@@ -223,6 +235,7 @@ class SemanticPlanner:
             calendar_version=calendar_version,
             calendar_timezone=calendar_timezone,
             row_filters=row_filters,
+            entity_scopes=entity_scopes,
         )
 
     @staticmethod
@@ -359,7 +372,7 @@ class SemanticPlanner:
         metrics: tuple[MetricRef, ...],
         dimensions: tuple[DimensionRef, ...],
         joins: tuple[PlannedJoin, ...],
-    ) -> None:
+    ) -> tuple[PlannedEntityScope, ...]:
         dimension_refs = {ref.reference: ref for ref in dimensions}
         grouped = {
             (dimension_refs[reference].model_key, dimension_refs[reference].name)
@@ -484,6 +497,7 @@ class SemanticPlanner:
                         "group_by or pin it with an equality filter."
                     )
 
+        entity_scopes = []
         for ref, model in atlas_metrics:
             lookup = getattr(self.semantic, "_atlas_model_entry", None)
             binding = lookup(ref.model_key) if callable(lookup) else None
@@ -509,6 +523,44 @@ class SemanticPlanner:
                         f"Metric '{ref.name}' in model '{ref.model_key}': group by {dim} or pin it with eq; "
                         "Atlas declares this metric union_rows: results stay per entity."
                     )
+            elif metric.multi_entity == "combine_results":
+                dim = scope.entity_dimension
+                entity_column = self._member_definition(model, "dimensions", dim)["sql"]
+                references = {
+                    item.reference for item in dimensions
+                    if item.model_key == ref.model_key and item.name == dim
+                }
+                filters = [item for item in query.filters if item.get("column") in references]
+                entity_scopes.append(self._plan_entity_scope(
+                    ref, scope, entity_column, filters, grouped=(ref.model_key, dim) in grouped,
+                ))
+        return tuple(entity_scopes)
+
+    @staticmethod
+    def _plan_entity_scope(
+        ref: MetricRef, scope: AtlasScope, entity_column: str, filters: list[dict], *, grouped: bool,
+    ) -> PlannedEntityScope:
+        if not filters:
+            return PlannedEntityScope(ref, entity_column, len(scope.expected_entities), not grouped)
+
+        operator = filters[0].get("operator", "eq")
+        if len(filters) != 1 or operator not in ("eq", "in"):
+            raise SemanticQueryError(
+                f"Atlas combine_results metric '{ref.reference}' accepts only one "
+                f"entity filter on '{scope.entity_dimension}', with operator eq or in."
+            )
+        if operator == "eq":
+            return PlannedEntityScope(ref, entity_column, 1, False)
+
+        values = filters[0].get("value")
+        members = values if isinstance(values, list) else [values]
+        expected = {entity.id for entity in scope.expected_entities}
+        if any(not isinstance(value, str) or value not in expected for value in members):
+            raise SemanticQueryError(
+                f"Unknown entity in filter on '{scope.entity_dimension}' for Atlas metric '{ref.reference}'; "
+                "use entity ids declared in scope.expected_entities."
+            )
+        return PlannedEntityScope(ref, entity_column, len(set(members)), not grouped)
 
     @staticmethod
     def _member_definition(model: dict, block: str, name: str) -> dict:

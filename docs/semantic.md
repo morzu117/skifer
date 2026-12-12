@@ -106,7 +106,19 @@ or pin that dimension with an `eq` filter. Both queries and semantic views
 require this before SQL compilation. Use these governed entry points for Atlas
 metrics and for `non_additive` metrics. Unity Catalog metric view publication
 refuses both because Genie could aggregate them above the permitted grain.
-Completeness checks for `combine_results` totals belong to 51.8 B.
+
+With `combine_results`, each group must contain all expected entities for a
+cross-entity total. For example, if A and B are expected, a month containing
+only A returns `NULL`. A group also returns `NULL` if any row has a null raw
+metric value, even when the aggregate has an inline filter. For `COUNT(*)`,
+only entity coverage is checked. Queries and semantic views use the same guard.
+
+By default the expected entities come from `scope.expected_entities`. A single
+`in` filter on the owning model's entity dimension narrows that set to the
+distinct requested IDs. An unknown ID in that filter, a different operator
+apart from `eq`, or multiple filters on the entity dimension raises an error
+before SQL execution. Grouping by that dimension or pinning it with `eq`
+computes a per-entity aggregate without the cross-entity guard.
 
 A `non_additive` metric cannot cross a join. Even without a join, it may only be
 queried at its declared grain. For every entity named by `grain`, each entity

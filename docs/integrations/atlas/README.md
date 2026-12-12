@@ -111,6 +111,20 @@ s’appliquent aussi à `create_view`. Pour interroger ces métriques ou une mé
 `non_additive` dans Genie, utiliser une requête ou une vue sémantique gouvernée.
 La publication en metric view est refusée.
 
+En `combine_results`, chaque total entre entités porte sur le périmètre de
+`scope.expected_entities`. Un seul filtre `in` sur la dimension entité du modèle
+de la métrique restreint ce périmètre aux identifiants distincts demandés.
+Un identifiant inconnu dans cette liste, plusieurs filtres sur cette dimension
+ou un opérateur autre que `in` ou `eq` entraînent un refus avant SQL.
+Grouper par cette dimension ou la fixer par `eq` conserve le calcul par entité.
+
+Pour un total entre entités, la requête et la vue sémantique vérifient dans
+chaque groupe le nombre d’entités distinctes et la présence du montant brut
+sur chaque ligne, avant tout filtre interne à la métrique. Pour `COUNT(*)`,
+seul le nombre d’entités est contrôlé. Dans la fixture, si le revenu est déclaré
+`combine_results`, janvier donne 320 pour A et B. En février, B est absente :
+le total vaut `NULL`. Un montant `NULL` produit aussi un total `NULL`.
+
 Une somme de revenus par mois et entité peut se sommer à nouveau si ces groupes
 sont disjoints et conservent la même définition métier. Une moyenne de moyennes,
 un ratio ou un distinct count ne deviennent pas réagrégeables parce que la forme

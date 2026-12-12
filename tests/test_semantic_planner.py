@@ -135,6 +135,8 @@ def test_unqualified_root_name_resolves_without_a_join():
     assert plan.metrics[0].model_key == "orders"
     assert plan.dimensions[0].model_key == "orders"
     assert plan.joins == ()
+    # 51.8 B: planning a non-Atlas metric must not attach an entity scope.
+    assert plan.entity_scopes == ()
 
 
 def test_two_model_plan_resolves_owner_and_ordered_join_keys():

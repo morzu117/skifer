@@ -15,11 +15,15 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from skifer.core.dialect import TARGETS, DialectError, render
 
 from .calendar import parse_iso_date
 from .dependencies import BoundModel
+
+if TYPE_CHECKING:
+    from .planner import PlannedEntityScope
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +201,7 @@ class QueryResolver:
             # This branch is intentionally the pre-6.4 implementation. Existing
             # single-model queries must remain byte-for-byte stable.
             self._validate(query, model)
-            return self._target_sql(self._build_sql(query, model, catalog_fqn))
+            return self._target_sql(self._build_sql(query, model, catalog_fqn, plan.entity_scopes))
         if isinstance(model, BoundModel):
             return self.compile_plan(query, plan, None, bound_root=model)
         return self.compile_plan(query, plan, catalog_fqn)
@@ -268,6 +272,7 @@ class QueryResolver:
                     )
         dimension_refs = {ref.reference: ref for ref in plan.dimensions}
         metric_refs = {ref.reference: ref for ref in plan.metrics}
+        scopes = {scope.metric.reference: scope for scope in plan.entity_scopes}
 
         group_by_exprs: list[str] = []
         select_dims: list[str] = []
@@ -286,7 +291,7 @@ class QueryResolver:
             ref = metric_refs[reference]
             metric = self._definition(models[ref.model_key], "metrics", ref.name)
             select_metrics.append(
-                self._build_metric_expr(metric, qualifier=aliases[ref.model_key])
+                self._build_metric_expr(metric, qualifier=aliases[ref.model_key], scope=scopes.get(reference))
             )
 
         root_alias = aliases[plan.root_model]
@@ -326,7 +331,7 @@ class QueryResolver:
             expression = self._qualified_column(
                 aliases[ref.model_key], dimension["sql"], "filter dimension"
             )
-            where_clauses.append(self._build_filter_clause(expression, filter_def))
+            where_clauses.append(self._build_filter_clause(expression, filter_def, plan.entity_scopes))
 
         if plan.date_from or plan.date_to:
             if date_ref is not None:
@@ -433,12 +438,16 @@ class QueryResolver:
         query: SemanticQuery,
         model: dict,
         catalog_fqn: str,
+        entity_scopes: tuple[PlannedEntityScope, ...] = (),
     ) -> ResolvedQuery:
         dim_dict = {d["name"]: d for d in model.get("dimensions", [])}
         met_dict = {m["name"]: m for m in model.get("metrics", [])}
 
         # FROM — table source
         table_fqn = self._resolve_table_fqn(model, catalog_fqn)
+        scopes = {scope.metric.reference: scope for scope in entity_scopes}
+        if any(scope.across_entities for scope in entity_scopes):
+            table_fqn = f"{table_fqn} AS m0"
 
         # GROUP BY — dimensions
         group_by_exprs: list[str] = []
@@ -453,7 +462,7 @@ class QueryResolver:
         select_metrics: list[str] = []
         for met_name in query.metrics:
             met = met_dict[met_name]
-            select_metrics.append(self._build_metric_expr(met))
+            select_metrics.append(self._build_metric_expr(met, scope=scopes.get(met_name)))
 
         select_exprs = select_dims + select_metrics
 
@@ -467,7 +476,7 @@ class QueryResolver:
         for f in query.filters:
             col = f["column"]
             dim = dim_dict[col]
-            clause = self._build_filter_clause(dim["sql"], f)
+            clause = self._build_filter_clause(dim["sql"], f, entity_scopes)
             where_clauses.append(clause)
 
         # date_from / date_to — dimension de type date
@@ -545,9 +554,20 @@ class QueryResolver:
         # FQN déjà complet
         return table_ref
 
-    def _build_metric_expr(self, met: dict, qualifier: str | None = None) -> str:
+    def _build_metric_expr(
+        self, met: dict, qualifier: str | None = None, *, scope: PlannedEntityScope | None = None,
+    ) -> str:
         """Construit l'expression SQL d'agrégation pour une métrique, avec son alias."""
-        return f"{self.aggregate_expression(met, qualifier)} AS {met['name']}"
+        aggregate = self.aggregate_expression(met, qualifier)
+        if scope is not None and scope.across_entities:
+            alias = qualifier or "m0"
+            entity = self._qualified_column(alias, scope.entity_column, "entity dimension")
+            complete = f"COUNT(DISTINCT {entity}) = {scope.expected_count}"
+            if met["sql"] != "*":
+                raw = self._qualified_column(alias, met["sql"], "metric")
+                complete += f" AND COUNT(*) = COUNT({raw})"
+            aggregate = f"CASE WHEN {complete} THEN {aggregate} END"
+        return f"{aggregate} AS {met['name']}"
 
     def aggregate_expression(self, met: dict, qualifier: str | None = None) -> str:
         """Construit l'expression d'agrégat d'une métrique, sans alias.
@@ -750,7 +770,9 @@ class QueryResolver:
         for part in parts:
             cls._assert_safe_identifier(part.strip("`"), "table identifier")
 
-    def _build_filter_clause(self, col_sql: str, f: dict) -> str:
+    def _build_filter_clause(
+        self, col_sql: str, f: dict, entity_scopes: tuple[PlannedEntityScope, ...] = (),
+    ) -> str:
         """Construit une clause WHERE depuis un filtre SemanticQuery."""
         op = f.get("operator", "eq")
         value = f.get("value")
@@ -760,6 +782,9 @@ class QueryResolver:
             return f"{col_sql} {template}"
 
         if op == "in":
+            # An empty entity selection has N=0; IN () is invalid on the targets.
+            if value == [] and any(scope.expected_count == 0 for scope in entity_scopes):
+                return "1 = 0"
             if isinstance(value, list):
                 members = value
             else:
