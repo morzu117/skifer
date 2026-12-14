@@ -6,6 +6,25 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
+## 0. Mise à jour du 14 décembre 2026 (second changement de machine) — lire d'abord
+
+51.7 est clos (ci-dessous). **51.8 est en cours** sur `feat/plan51-51.8-multi-entity` (empilée sur
+51.7, poussée, aucune PR). Arbitrages humains des 12 et 14 décembre : section 51.8 du plan
+(« Précisions arbitrées ») — ils font foi.
+
+| Partie | Commits | État |
+|---|---|---|
+| 51.8 A — le moteur lit le manifeste (`metadata.atlas_manifest`), R8–R10 au chargement, `union_rows` à la requête, metric views refusent les modèles Atlas et tout `non_additive` | `ec2f8eb` (Codex), re-dev `0073e78` | **Clos.** Relecture sonnet en 4 passes. Gate 6436 / 88. CI GitHub verte. |
+| 51.8 B — garde `combine_results` : `CASE WHEN COUNT(DISTINCT entité) = N AND COUNT(*) = COUNT(col) THEN agg END` | `baf91e4` (Codex), re-dev `6235f25` | **Clos.** Relecture sonnet en 2 passes. Gate 6464 / 88. CI GitHub dispatchée (run 49242696175), résultat non vu avant le changement de machine : à vérifier. |
+| 51.8 C — sortie Groupe (table par audience, `group_output` dans `config.yaml`, D6 par déclaration + refus) | aucun | **À lancer.** Le premier lancement de Codex s'est arrêté à raison avant d'écrire : `<name>__<audience>` n'était pas injectif. Règle tranchée (`4b4efc7`, plan §51.8) et ajoutée au brief ci-dessous (annexe A). |
+
+**Reprendre :** `git switch feat/plan51-51.8-multi-entity` ; vérifier la CI du run ci-dessus ; lancer
+l'agent de dev avec l'annexe A (`codex exec -m gpt-6.2-astra -c model_reasoning_effort="high"
+--dangerously-bypass-approvals-and-sandbox "<brief>" < /dev/null`, sous `caffeinate`), puis relecture
+`claude -p` sans outil (découper le diff : au-delà d'environ 13 Ko par passe, sonnet dépasse 0,50 $),
+tri vérifié dans le code, re-dev, gate complet, push, CI. Ensuite : PR(s) de la pile 51.3 → 51.8
+(décision utilisateur), 51.4 (accord de l'auteur de skifer-atlas#270 requis).
+
 ## 1. Où on en est
 
 Trois branches empilées, toutes poussées, **aucune PR ouverte** :
@@ -90,3 +109,58 @@ avec un JDK 17 (`JAVA_HOME`), ≈ 25 minutes. La venv doit contenir, comme la CI
 `skifer-duckdb` à `76aa8f6ed8242136abd0682604a497208261e55f` (installé `--no-deps`) et `pip`
 (`python -m ensurepip`) : sans eux, `test_evaluate_authoring.py` et `test_guide.py` échouent
 pour des raisons d'environnement, pas de code.
+
+## Annexe A — brief de dev 51.8 C (tel que lancé, avec la précision de l'orchestrateur)
+
+````markdown
+Tu es l'agent de dev du Plan 51, point 51.8 partie C, dans le dépôt skifer (répertoire courant, branche `feat/plan51-51.8-multi-entity`, qui contient déjà les parties A et B). Un seul commit local, message :
+`feat(plan51-51.8): Group output — one table per audience on a single provider, declared entitlement (part C)`
+avec en dernière ligne `Co-Authored-By: Codex <noreply@openai.com>`. Tu ne pousses pas. Tu ne conçois pas : une décision de conception manquante = arrêt et rapport.
+
+## À lire
+- `docs/roadmap/51_atlas_liaison_plan.md` : D5, D6 (§5), section 51.8 et ses deux blocs de précisions arbitrées (12 et 14 décembre) — ils font foi.
+- `git log --oneline main..HEAD` et les commits 51.8 A/B : `atlas_manifest.py`, `SemanticEngine._atlas_model_entry`, `SemanticPlan.entity_scopes`, le contrôle `union_rows`.
+- `SemanticEngine.create_view` (modèle de flux à suivre : gate de certification, résolution par le planner, refus d'une politique de lignes, recheck, schéma des vues), `_validated_view_schema`, `_env_config`.
+- `src/skifer/core/connector.py` (`CatalogContract.table_exists`, `PublicationContract.write_table`, `ConnectorCapabilities.writes`), `tests/fakes/duckdb_connector.py`, `tests/test_atlas_manifest.py` (fixtures `export`, `combined`).
+
+## Spécification
+C1 — Configuration, bloc de l'environnement actif dans `config.yaml` :
+```yaml
+group_output:
+  montage: single_provider        # single_provider | consolidation_copy | federation
+  audiences:
+    groupe_finance:
+      entities: [A, B]
+```
+Lecture fermée et fail-fast : clé inconnue, `montage` hors de la liste, audience non identifiant SQL simple, `entities` absente / vide / non liste de chaînes / avec doublons → erreur nommant la clé. Bloc absent → toute publication Groupe refusée (« declare group_output in config.yaml »). `consolidation_copy` et `federation` sont des valeurs **valides** mais refusées à la publication comme non qualifiées dans cette version (message distinct, test par valeur).
+
+C2 — `SemanticEngine.publish_group_output(semantic_query, *, name, audience, consumer_context=None, override=None) -> str` (FQN écrit). Tous les refus ont lieu **avant toute écriture et tout DDL** :
+1. `name` et `audience` identifiants sûrs ; la table cible est `<name>__<audience>` (identifiant sûr), dans le schéma des vues sémantiques résolu comme `create_view` (catalogue compris).
+2. C1 lu ; montage `single_provider` ; audience déclarée.
+3. Le modèle racine est livré par Atlas (`_atlas_model_entry` non `None`), sinon refus : une sortie Groupe exige un périmètre d'entités déclaré.
+4. Même gate de certification, même résolution par `SemanticPlanner` (donc `union_rows` et la garde `combine_results` s'appliquent), même refus d'une politique de lignes et même recheck que `create_view`.
+5. Entités de la sortie = entités attendues du `scope`, restreintes par le filtre de la requête sur la dimension entité (`eq` → une, `in` → ses valeurs ; les autres cas sont déjà refusés par le planner). L'audience doit les couvrir toutes, sinon refus nommant les entités manquantes dans l'ordre du manifeste (D6 : pas de « total Groupe » partiel sous le même libellé).
+6. Entrées lisibles là où la sortie se construit : le connecteur actif implémente `CatalogContract` et `PublicationContract`, déclare `overwrite` dans `capabilities.writes`, et `table_exists` est vrai pour **chaque** relation source du plan compilé (toutes les sources, jointures comprises) ; sinon refus nommant la relation.
+7. Écriture : `write_table(fqn, select_sql, "overwrite")` avec le SQL compilé (même SELECT que `query`, garde comprise). Le moteur n'émet aucun GRANT.
+
+C3 — Tests (DuckDB réel, sur la fixture Atlas) : une sortie correcte passe sur `single_provider` — la table `<name>__<audience>` existe et contient exactement les lignes attendues, pour une métrique `combine_results` (total, et NULL du mois incomplet) et pour une métrique `union_rows` groupée par entité. Chaque refus de C1 et C2 est testé **par l'absence d'effet** (aucune table créée, aucune instruction d'écriture ou DDL émise) : bloc absent, clé inconnue, montage non qualifié (×2), audience inconnue, nom ou audience non sûrs, modèle non Atlas, audience qui ne couvre pas toutes les entités (dont le cas d'un filtre `in` qui réduit la sortie à des entités couvertes → accepté), relation source absente, connecteur sans `write_table`/`table_exists` ou sans `overwrite`, politique de lignes, refus `union_rows` du planner. Aucun test existant affaibli.
+
+C4 — Documentation : `docs/integrations/atlas/README.md` (section « Sortie Groupe » : montages, audiences, ce que le moteur garantit et ce qu'il laisse à l'opérateur — le GRANT de la table de l'audience), `docs/semantic.md` (anglais), la référence de `config.yaml` là où les autres clés d'environnement sont documentées, `CHANGELOG.md` `[Unreleased]`, §17 du plan (51.8 livrée), et `docs/roadmap/51_atlas_liaison_resume.md` (§1 : 51.8 livrée sur `feat/plan51-51.8-multi-entity`). `mkdocs build --strict` vert.
+
+## Contraintes
+Insertion-only (justifie chaque ligne supprimée). `semantic-model/v1` inchangé. Aucun import Spark/jsonschema dans la couche sémantique ; `lint-imports` tenu. Pas de bump, ni CI, ni `pyproject.toml` racine ; `packaging/skifer/pyproject.toml` seulement si tu crées un module (préférer ne pas en créer).
+
+## Gate (en entier, avant de commiter)
+`source .venv/bin/activate && caffeinate -i pytest tests/ -x --tb=short -q -p no:cacheprovider && ruff check src/ && lint-imports && mkdocs build --strict`
+Échec sur un test non touché : rejoue sur la base sans ton diff, signale, ne contourne pas.
+
+## Rapport
+Tableau point (C1…C4) | fait / écart | preuve. Puis SHA, résultat du gate, lignes supprimées et pourquoi, décisions prises hors brief.
+
+## Précision de l'orchestrateur (suite à ton arrêt du 14 déc. : collision `<name>__<audience>`)
+Ton constat est retenu : la convention n'était pas injective (casse, et `__` dans les composants). Règle arrêtée, à appliquer en C1 (noms d'audiences dans `config.yaml`) et en C2.1 (`name`, `audience`) :
+- chaque composant doit correspondre à `^[a-z](?:[a-z0-9]|_(?!_))*(?<![_])$` — minuscules, chiffres, underscores simples, ni `__`, ni underscore en tête ou en fin ;
+- dès lors `<name>__<audience>` est injectif et insensible à la casse des plateformes ; ajoute un test qui prouve l'injectivité sur tes deux exemples (`revenu` + `eu__finance` refusé, `revenu__eu` + `finance` refusé, `Finance` refusé) et un test de refus au chargement de la config pour une audience non conforme ;
+- documente la règle et sa raison (une table par audience ne doit jamais pouvoir être écrasée par la publication d'une autre audience).
+Le reste du brief est inchangé. Reprends depuis le HEAD actuel (`1c8224b`).
+````
