@@ -709,3 +709,9 @@ def test_guard_qualifies_physical_columns_on_the_metric_owner():
         "CASE WHEN COUNT(DISTINCT m1.`entity_id`) = 2 AND COUNT(*) = COUNT(m1.`amount`) "
         "THEN SUM(m1.`amount`) END AS revenue"
     )
+
+
+def test_resolved_filters_identify_their_owner(resolver, model):
+    query = SemanticQuery(model["key"], metrics=["gross_revenue"], filters=[{"column": "region", "value": "Nord"}])
+    resolved = resolver.resolve(query, model, None)
+    assert resolved.filter_dimensions == {"region": ("kpi_orders.erp", "region")}

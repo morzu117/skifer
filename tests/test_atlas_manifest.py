@@ -375,3 +375,214 @@ def test_non_atlas_entity_count_keeps_exact_sql(atlas_runtime):
     engine, backend = atlas_runtime
     assert engine.query(SemanticQuery("entites", metrics=["nombre_entites"])) == [(2,)]
     assert backend.sql == ['SELECT COUNT(entite) AS nombre_entites FROM "main"."atlas_entites"']
+
+
+def _group_config():
+    return {"montage": "single_provider", "audiences": {
+        "finance": {"entities": ["A", "B"]}, "local_a": {"entities": ["A"]},
+    }}
+
+
+@pytest.fixture
+def group_provider(export):
+    from tests.fakes.duckdb_connector import DuckDBConnector
+
+    root, _, backend = export
+    connector = DuckDBConnector(connection=backend.connection)
+    backend.connection.execute("CREATE SCHEMA reports_dev")
+    return root / "models", connector
+
+
+def _publisher(group_provider, **env):
+    models, connector = group_provider
+    runtime = SemanticEngine.from_backend(
+        connector, models_dir=str(models), catalog="memory",
+        config={"environments": {"DEV": {"semantic_views_schema": "reports", **env}}},
+    )
+    runtime.core.schema_suffix = "_dev"
+    return runtime
+
+
+def _publish(runtime, query, **kwargs):
+    return runtime.publish_group_output(query, **{"name": "revenu", "audience": "finance", **kwargs})
+
+
+def _assert_group_refusal(group_provider, action, error_type, message):
+    from contextlib import ExitStack
+
+    _, connector = group_provider
+    inventory = "SELECT table_catalog, table_schema, table_name FROM information_schema.tables ORDER BY ALL"
+    before = connector.connection.sql(inventory).fetchall()
+    with ExitStack() as stack:
+        spies = [
+            stack.enter_context(patch.object(connector, method, wraps=getattr(connector, method)))
+            for method in ("write_table", "create_or_replace_view", "execute_sql_with_metadata", "_execute_command")
+            if callable(getattr(connector, method, None))
+        ]
+        with pytest.raises(error_type, match=message):
+            action()
+        for spy in spies:
+            spy.assert_not_called()
+    assert connector.connection.sql(inventory).fetchall() == before
+
+
+@pytest.mark.parametrize(("block", "message"), [
+    (None, "group_output"), ([], "group_output"), ({}, "montage"),
+    ({**_group_config(), "unexpected": True}, "unexpected"),
+    ({**_group_config(), "montage": "other"}, "montage"),
+    ({"montage": "single_provider"}, "audiences"),
+    ({**_group_config(), "audiences": []}, "audiences"),
+    *[({**_group_config(), "audiences": {"finance": declaration}}, message)
+      for declaration, message in [
+          ([], "finance"), ({}, "entities"), ({"entities": []}, "entities"),
+          ({"entities": "A"}, "entities"), ({"entities": ["A", 2]}, "entities"),
+          ({"entities": ["A", "A"]}, "entities"), ({"entities": ["A"], "extra": True}, "extra"),
+      ]],
+    ({**_group_config(), "audiences": {"Finance": {"entities": ["A"]}}}, "Finance"),
+])
+def test_invalid_group_declaration_has_no_effect(group_provider, block, message):
+    _assert_group_refusal(group_provider, lambda: _publisher(group_provider, group_output=block), ValueError, message)
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({}, "declare group_output in config.yaml"),
+    *[({"group_output": {**_group_config(), "montage": m}}, f"{m}.*not qualified")
+      for m in ("consolidation_copy", "federation")],
+])
+def test_group_montage_refusals(group_provider, env, message):
+    runtime = _publisher(group_provider, **env)
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, message)
+
+
+@pytest.mark.parametrize(("name", "audience", "message"), [
+    ("revenu", "eu__finance", "Invalid audience"), ("revenu__eu", "finance", "Invalid name"),
+    ("revenu", "Finance", "Invalid audience"), ("Revenu", "finance", "Invalid name"),
+    ("rev.enu", "finance", "Invalid name"), ("revenu", "unknown", "Unknown.*audience"),
+])
+def test_group_names_are_injective(group_provider, name, audience, message):
+    runtime = _publisher(group_provider, group_output=_group_config())
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(), name=name, audience=audience),
+                          ValueError, message)
+
+
+def test_group_requires_atlas_root_and_obeys_union_rows(group_provider):
+    runtime = _publisher(group_provider, group_output=_group_config())
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, SemanticQuery("entites", metrics=["nombre_entites"])),
+                          ValueError, "Atlas root model")
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), SemanticQueryError, "union_rows")
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    (_revenue(), [(Decimal("395.00"),)]),
+    (_revenue(group_by=["mois_fiscal"]), [("2026-01-01", Decimal("320.00")), ("2026-02-01", None)]),
+])
+def test_group_combine_writes_the_governed_select(combined, group_provider, query, expected):
+    _, engine, raw = combined
+    _, connector = group_provider
+    engine.query(query)
+    runtime = _publisher(group_provider, group_output=_group_config())
+    with patch.object(connector, "write_table", wraps=connector.write_table) as write:
+        fqn = _publish(runtime, query)
+    assert fqn == "memory.reports_dev.revenu__finance"
+    write.assert_called_once_with(fqn, raw.sql[-1], "overwrite")
+    rows = connector.connection.sql(f"SELECT * FROM {fqn} ORDER BY ALL").fetchall()
+    if query.group_by:
+        rows = [(month.isoformat(), amount) for month, amount in rows]
+    assert rows == expected
+
+
+def test_group_union_rows_and_audiences_have_separate_tables(group_provider):
+    _, connector = group_provider
+    runtime = _publisher(group_provider, group_output=_group_config())
+    full = _publish(runtime, _revenue(group_by=["entite"]))
+    pinned = _publish(runtime, _revenue(filters=[{"column": "revenu_net.entite", "operator": "eq", "value": "A"}]), audience="local_a")
+    assert connector.connection.sql(f"SELECT * FROM {full} ORDER BY entite").fetchall() == [
+        ("A", Decimal("215.00")), ("B", Decimal("180.00")),
+    ]
+    assert connector.connection.sql(f"SELECT * FROM {pinned}").fetchall() == [(Decimal("215.00"),)]
+
+
+@pytest.mark.parametrize("column", ["entite", "revenu_net.entite"])
+def test_group_in_filter_narrows_entitlement(combined, group_provider, column):
+    _, connector = group_provider
+    runtime = _publisher(group_provider, group_output=_group_config())
+    query = _revenue(filters=[{"column": column, "operator": "in", "value": ["A", "A"]}])
+    fqn = _publish(runtime, query, audience="local_a")
+    assert connector.connection.sql(f"SELECT * FROM {fqn}").fetchall() == [(Decimal("215.00"),)]
+
+
+@pytest.mark.parametrize("filters", [[], [{"column": "entites.entite", "value": "A"}]])
+def test_group_missing_entities_in_manifest_order(combined, group_provider, filters):
+    config = _group_config()
+    config["audiences"]["other"] = {"entities": ["X"]}
+    runtime = _publisher(group_provider, group_output=config)
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(filters=filters), audience="other"),
+                          ValueError, "entities: A, B")
+
+
+@pytest.mark.parametrize("relation", ["main.atlas_revenu_net", "main.atlas_entites"])
+def test_group_checks_all_physical_sources(combined, group_provider, relation):
+    _, connector = group_provider
+    runtime = _publisher(group_provider, group_output=_group_config())
+    connector.connection.execute(f"DROP VIEW {relation}")
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(group_by=["entites.segment"])),
+                          ValueError, relation)
+
+
+@pytest.mark.parametrize("missing", ["write_table", "table_exists", "overwrite"])
+def test_group_requires_publication_and_catalog_contracts(combined, group_provider, monkeypatch, missing):
+    from skifer.core.connector import ConnectorCapabilities
+
+    _, connector = group_provider
+    if missing == "overwrite":
+        monkeypatch.setattr(connector, "capabilities", ConnectorCapabilities("duckdb", {"append"}))
+    else:
+        monkeypatch.setattr(connector, missing, None)
+    runtime = _publisher(group_provider, group_output=_group_config())
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, missing)
+
+
+def test_group_refuses_joined_row_policy(combined, group_provider):
+    from skifer.semantic.access_policy import ConsumerContext
+
+    models, _ = group_provider
+    path = models / "entites.yaml"
+    document = _load(path)
+    document["models"][0]["row_policy"] = {"column": "entite", "attribute": "user_id"}
+    _write_yaml(path, document)
+    runtime = _publisher(group_provider, group_output=_group_config())
+    query = _revenue(group_by=["entites.segment"])
+    context = ConsumerContext("reader", "dashboard", user_id="A")
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, query, consumer_context=context),
+                          ValueError, "row policy")
+
+
+@pytest.mark.parametrize("certify_root", [True, False])
+def test_group_certification_covers_preflight_and_joined_source(combined, group_provider, certify_root):
+    from skifer.semantic.access_policy import SemanticAccessDenied
+    from tests.test_semantic_certification_gate import MappingStore, StaticStore
+
+    root = "main.atlas_revenu_net"
+    store = MappingStore({root: StaticStore("CERTIFIED").get_certification(root)} if certify_root else {})
+    runtime = _publisher(group_provider, group_output=_group_config(), semantic_certification_policy="enforce")
+    runtime.certification_store = store
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(group_by=["entites.segment"])),
+                          SemanticAccessDenied, "MISSING")
+    assert [dataset for dataset, _ in store.calls] == ([root, root, "main.atlas_entites"] if certify_root else [root])
+
+
+@pytest.mark.parametrize(("field", "message"), [("schema", "target_schema"), ("catalog", "catalog")])
+def test_group_rejects_unsafe_target_namespace(combined, group_provider, field, message):
+    runtime = _publisher(group_provider, group_output=_group_config())
+    if field == "catalog":
+        runtime.core.db = "unsafe.catalog"
+    else:
+        runtime.core.config["environments"]["DEV"]["semantic_views_schema"] = "unsafe.schema"
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, message)
+
+
+@pytest.mark.parametrize(("operator", "value", "message"), [("neq", "A", "eq or in"), ("eq", "X", "declared entity")])
+def test_group_union_rows_refuses_unprovable_entity_selection(group_provider, operator, value, message):
+    runtime = _publisher(group_provider, group_output=_group_config())
+    query = _revenue(group_by=["entite"], filters=[{"column": "entite", "operator": operator, "value": value}])
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, query), ValueError, message)

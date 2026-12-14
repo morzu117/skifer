@@ -128,6 +128,8 @@ class ResolvedQuery:
     dialect: str = "databricks"
     policy_filters: tuple[dict, ...] = ()
     base_filters: tuple[tuple[str, str], ...] = ()
+    # Bind filters to their planned owners so joined homonyms cannot narrow an audience check.
+    filter_dimensions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +376,10 @@ class QueryResolver:
                 for model_key in plan.required_models
             ),
             model_keys=tuple(plan.required_models),
+            filter_dimensions={
+                column: (dimension_refs[column].model_key, dimension_refs[column].name)
+                for column in (item["column"] for item in query.filters)
+            },
             selected_expressions=selected,
             policy_filters=tuple(
                 {"model_key": item.model_key, "column": item.column,
@@ -509,6 +515,7 @@ class QueryResolver:
             full_sql=full_sql,
             sources=(str(model.get("table", "")) or model_key,),
             model_keys=(model_key,),
+            filter_dimensions={item["column"]: (model_key, item["column"]) for item in query.filters},
             selected_expressions=selected,
             base_filters=((model_key, str(base_filter)),) if base_filter else (),
         )

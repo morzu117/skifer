@@ -559,3 +559,13 @@ def test_knowledge_embedding_settings_are_validated(tmp_path):
     with pytest.raises(ValueError, match="knowledge_embedding_model"):
         ConfigurationManager(config_path=_write_env_config(
             tmp_path, knowledge_embedding_model="ada-002"))
+
+
+@pytest.mark.parametrize("audience", ["Finance", "eu__finance", "finance_", "_finance", "9finance", "a.b"])
+def test_group_output_rejects_bad_audience_at_config_load(tmp_path, audience):
+    config_file = _write_local_config(tmp_path, group_output={
+        "montage": "single_provider", "audiences": {audience: {"entities": ["A"]}},
+    })
+    with pytest.raises(ValueError, match="group_output.audiences") as error:
+        ConfigurationManager(config_path=str(config_file))
+    assert audience in str(error.value)

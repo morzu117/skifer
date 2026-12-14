@@ -498,4 +498,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.7 | Livré : additivité explicite des modèles marqués Atlas et refus de `non_additive` au-dessus du grain déclaré, avec ou sans jointure |
 | 51.8 A | Livrée : manifeste chargé à la demande, R8–R10 avant cache, `union_rows` par entité et refus de publication en metric view des métriques Atlas ou `non_additive` |
 | 51.8 B | Livrée : en requête et en vue, un total `combine_results` vaut NULL si une entité attendue manque au groupe ou si un montant brut est NULL. Un filtre `in` restreint le périmètre aux entités demandées. |
-| 51.0 – 51.2, 51.4, 51.6, 51.8 C, 51.9 – 51.17 | Non commencés |
+| 51.8 C | Livrée. Une table par audience sur `single_provider`, avec contrôle du périmètre déclaré et des relations sources avant écriture. Les trois parties de 51.8 sont livrées. |
+| 51.0 – 51.2, 51.4, 51.6, 51.9 – 51.17 | Non commencés |

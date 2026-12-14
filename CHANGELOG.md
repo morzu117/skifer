@@ -102,6 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- (Plan 51.8 C) `SemanticEngine.publish_group_output` publishes an Atlas query to one table per declared audience on a single provider. The engine checks entity entitlements and all source relations before overwrite. Operators grant read access to each audience table.
+
 - (Plan 51.3) Added the strict `atlas-export/v1` schema, reconstructed manifest and calendar fixture, with cross-file rules R1–R13 proven by isolated mutations, including timezone comparisons anywhere in a view and case-folded artifact-path uniqueness, plus documented integration guarantees.
 
 - Plan 49.10 (part B, D6) — `publish_certified` validates extracted pipeline checks before staging, records complete validation evidence and returns the promotion or quarantine outcome. Spark uses its historical monitor and connector publishers can use the portable null and volume checks. After staging, publication failures trigger idempotent cleanup and propagate the original exception. The publisher now validates the caller's certification store before reading the predecessor or staging the run.

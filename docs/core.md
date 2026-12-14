@@ -1076,9 +1076,23 @@ environments:
     db: my_catalog
     is_production: true
     semantic_views_schema: semantic_views
+    group_output:
+      montage: single_provider
+      audiences:
+        group_finance:
+          entities: [A, B]
 ```
 
 The engine tests catalog access at startup and selects the first accessible environment from `priority_check`.
+
+Atlas Group publication requires `group_output` in the active environment.
+The block accepts only `montage` and `audiences`. Use `single_provider` to
+publish. The other valid values, `consolidation_copy` and `federation`, are
+unqualified and refused at publication. Each audience accepts only `entities`,
+a non-empty list of distinct string IDs. Audience keys and output names begin
+with a lowercase ASCII letter and contain only lowercase letters, digits and
+single internal underscores. See [Group publication](semantic.md) for the API
+and the operator’s responsibility for table access.
 
 ### Sandbox mode
 

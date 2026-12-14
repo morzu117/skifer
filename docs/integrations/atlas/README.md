@@ -182,6 +182,45 @@ configurer sa politique de certification (`enforce` ou `supervised` selon le cas
 Une création de vue ou une validation statique ne constitue jamais un certificat.
 Voir [publication et certification](../../semantic.md) pour le gate et ses refus.
 
+## Sortie Groupe
+
+Dans le bloc de l’environnement actif de `config.yaml`, l’opérateur déclare le
+montage et les entités que chaque audience a le droit de lire.
+
+```yaml
+group_output:
+  montage: single_provider
+  audiences:
+    groupe_finance:
+      entities: [A, B]
+```
+
+```python
+q = SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
+fqn = semantic.publish_group_output(q, name="revenu", audience="groupe_finance")
+```
+
+Avec `single_provider`, le connecteur vérifie la présence de chaque relation du
+SELECT, jointures comprises, puis écrit `revenu__groupe_finance` en mode
+`overwrite` dans le schéma des vues sémantiques. Le FQN retourné inclut le
+catalogue et le suffixe sandbox lorsqu’ils sont configurés. Les montages
+`consolidation_copy` et `federation` sont déclarables et refusés à la publication
+dans cette version.
+
+Le modèle racine fournit le périmètre du manifeste. Un filtre `eq` ou `in` sur
+sa dimension entité peut restreindre ce périmètre. Si une entité de la sortie
+manque aux droits déclarés de l’audience, la publication entière est refusée.
+Les règles de certification, de jointure, de `union_rows` et de complétude
+`combine_results` s’appliquent au SELECT publié. Une politique de lignes liée
+au lecteur interdit sa matérialisation.
+
+Le nom et l’audience commencent par une lettre ASCII minuscule. La suite accepte
+les minuscules, les chiffres et les underscores simples internes. Le double
+underscore sépare les deux composants sans ambiguïté, même si le fournisseur
+ignore la casse. Une autre audience ne peut donc pas écraser cette table.
+L’opérateur accorde le droit de lecture de chaque table aux membres de son
+audience sur le fournisseur. Le moteur n’émet aucun `GRANT`.
+
 ## Responsabilités et revue
 
 | Atlas | Skifer |

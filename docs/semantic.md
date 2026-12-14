@@ -204,6 +204,31 @@ q.view_name = "my_view"
 semantic.create_view(q)
 ```
 
+#### `publish_group_output(semantic_query, *, name, audience, consumer_context=None, override=None)`
+
+For an Atlas root model, this method overwrites `<name>__<audience>` in the
+semantic views schema and returns its fully qualified name. Both components
+start with a lowercase ASCII letter and use only lowercase letters, digits and
+single internal underscores. This reserves the separator and prevents one
+audience from overwriting another's table on case-insensitive providers.
+
+```python
+query = SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
+fqn = semantic.publish_group_output(query, name="revenue", audience="group_finance")
+```
+
+Declare the audience in the active environment's `group_output` block.
+Publication checks its entitlement against the root manifest's expected
+entities after any `eq` or `in` filter on the root entity dimension. Missing
+entitlements refuse the whole write. The published SELECT retains the query’s
+multi-entity rules. The engine applies the certification gate before compilation
+and rechecks the compiled sources. A consumer row policy prevents publication.
+
+On `single_provider`, the active connector must implement both catalog and
+publication contracts, declare overwrite support and find every source relation.
+The operator grants access to the resulting audience table. See the
+[environment configuration](core.md#configuration-file).
+
 #### `get_llm_context()`
 
 Returns the compact catalog string sent to the LLM (~500 tokens).

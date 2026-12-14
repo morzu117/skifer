@@ -27,6 +27,12 @@ tri vérifié dans le code, re-dev, gate complet, push, CI. Ensuite : PR(s) de l
 
 ## 1. Où on en est
 
+**51.8 est livrée sur `feat/plan51-51.8-multi-entity`.** La partie C complète A
+et B par la publication d’une table par audience sur `single_provider`.
+Le contrôle couvre le périmètre d’entités et toutes les relations du SELECT.
+Le récit du changement de machine en §0 et le brief en annexe décrivent l’état
+antérieur à cette livraison.
+
 Trois branches empilées, toutes poussées, **aucune PR ouverte** :
 
 | Branche | Point | État |
