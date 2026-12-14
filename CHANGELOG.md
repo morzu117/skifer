@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- (Plan 51.4 A) Broadened `atlas-export/v1` to accept non-monetary KPIs without entity currencies, empty date-column lists for views without calendar date comparisons, and calendars without a grain or join relation for definitions without a temporal node. A single-entity KPI can append its entity dimension after the output grouping columns. Previously valid exports remain valid.
 - (Plan 51.8 B) Atlas `combine_results` totals in queries and semantic views return NULL when a group lacks an expected entity or any raw metric value is NULL. A single entity `in` filter selects the expected subset. Grouping by entity or pinning it with `eq` retains per-entity aggregation.
 - (Plan 51.8 A) Atlas models must link their export through `metadata.atlas_manifest`. The engine checks R8–R10 on load. Group by the entity dimension or pin it with `eq` when querying a `union_rows` metric.
 - (Plan 51.8 A) Metric view publication now refuses Atlas metrics and all `non_additive` metrics. Migrate consumers of existing metric views to governed semantic queries or semantic views at the permitted grain, then retire the old metric views.

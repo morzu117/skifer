@@ -148,11 +148,15 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                     or ((root / model_entry["model"]).parent / link).resolve() != (root / "export.yaml").resolve()):
                 _error(errors, "R8", f"Atlas manifest link mismatch: {model_entry['key']}")
         output_metrics = [item[1] for item in output.get("measures", [])]
+        expected_dimensions = output.get("group_by")
+        if (len(scope.expected_entities) == 1 and isinstance(expected_dimensions, list)
+                and entity_dimension not in expected_dimensions):
+            expected_dimensions = [*expected_dimensions, entity_dimension]
         if definition_valid and (
             output.get("type") != "aggregate"
             or output_metrics != manifest_metrics
             or output_metrics != semantic_metrics
-            or output.get("group_by") != semantic_dimensions
+            or expected_dimensions != semantic_dimensions
         ):
             _error(errors, "R2", f"aggregate output mismatch: {model_entry['key']}")
 
@@ -175,10 +179,12 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R3", f"named calendar mismatch: {model_entry['key']}")
 
-        if definition_valid and calendar is not None:
-            requested = calendar_entry["requested_grain"]
-            temporal = next((node for node in nodes.values() if node.get("type") == "temporal"), {})
-            if (
+        if definition_valid and calendar_entry is not None:
+            requested = calendar_entry.get("requested_grain")
+            temporal = next((node for node in nodes.values() if node.get("type") == "temporal"), None)
+            if (requested is None) != (temporal is None):
+                _error(errors, "R4", f"period request does not match the presence of a temporal node: {calendar_entry['key']}")
+            elif temporal is not None and calendar is not None and (
                 requested not in calendar.grains
                 or not any(period.grain == requested for period in calendar.periods)
                 or temporal.get("grain") != requested
@@ -227,7 +233,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             declared_dates = {
                 (item["relation"], item["column"]): item["timezone"] for item in model_entry["date_columns"]
             }
-            calendar_relations = {item["relation"] for item in calendar_entries.values()}
+            calendar_relations = {item["relation"] for item in calendar_entries.values() if "relation" in item}
             joined_dates: set[tuple[str, str]] = set()
             calendar_aliases = {alias for alias, relation in aliases.items() if relation in calendar_relations}
             joined_calendar_aliases: set[str] = set()
@@ -338,6 +344,14 @@ def _r2_unknown_kpi(root, manifest):
     manifest["models"][0]["kpi"] = "inconnu"
 
 
+def _remove_entity_from_group_by(root, manifest):
+    def mutate(document):
+        graph = document["graph"]
+        output = next(node for node in graph["nodes"] if node["id"] == graph["output"])
+        output["group_by"].remove(manifest["scope"]["entity_dimension"])
+    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+
+
 def _r3_version(root, manifest):
     _mutate_file(
         root,
@@ -359,6 +373,20 @@ def _r3_frozen_key(root, manifest):
 def _r4_grain(root, manifest):
     calendar = manifest["calendars"][0]
     calendar["requested_grain"] = "quarter"
+
+
+def _remove_period_request(manifest):
+    calendar = manifest["calendars"][0]
+    del calendar["requested_grain"], calendar["relation"]
+
+
+def _compute_month_without_period(root, manifest):
+    def mutate(document):
+        node = next(node for node in document["graph"]["nodes"] if node["type"] == "temporal")
+        node.update(type="compute", column=node.pop("target"), column_type="date",
+                    expr="CAST(DATE_TRUNC('month', date_facture) AS DATE)")
+        del node["operation"], node["grain"]
+    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
 
 
 def _r5_gap(root, manifest):
@@ -449,6 +477,17 @@ def _r9_calendars(root, manifest):
 
 def _r10_currency(root, manifest):
     manifest["scope"]["expected_entities"][1]["currency"] = "SEK"
+
+
+def _r10_missing_currency(root, manifest):
+    del manifest["scope"]["expected_entities"][1]["currency"]
+    manifest["models"][0]["metrics"][0]["currency_conversion"] = {
+        "to": "EUR", "rate_relation": "rates", "rate_date": "period_end",
+    }
+
+
+def _r11_empty_dates(root, manifest):
+    manifest["models"][0]["date_columns"] = []
 
 
 def _r11_missing(root, manifest):
@@ -569,6 +608,7 @@ MUTATIONS = [
     pytest.param("R2", _r2_measure, id="R2-measure-name"),
     pytest.param("R2", _r2_definition_hash, id="R2-definition-hash"),
     pytest.param("R2", _r2_unknown_kpi, id="R2-unknown-kpi"),
+    pytest.param("R2", _remove_entity_from_group_by, id="R2-two-entities-outside-group-by"),
     pytest.param("R3", _r3_version, id="R3-calendar-version"),
     pytest.param("R3", _r3_frozen_key, id="R3-frozen-hyphenated-calendar"),
     pytest.param("R4", _r4_grain, id="R4-requested-quarter"),
@@ -585,6 +625,8 @@ MUTATIONS = [
     pytest.param("R9", _r9_entity_dimension, id="R9-combine-entity-non-additive"),
     pytest.param("R9", _r9_calendars, id="R9-combine-different-calendars"),
     pytest.param("R10", _r10_currency, id="R10-mixed-currencies-without-conversion"),
+    pytest.param("R10", _r10_missing_currency, id="R10-entity-currency-missing"),
+    pytest.param("R11", _r11_empty_dates, id="R11-empty-date-columns"),
     pytest.param("R11", _r11_missing, id="R11-date-column-missing"),
     pytest.param("R11", _r11_timezone, id="R11-timezone-divergent"),
     pytest.param("R11", _r11_calendar_timezone, id="R11-calendar-timezone-divergent"),
@@ -607,6 +649,76 @@ MUTATIONS = [
 
 def test_export_fixture_passes():
     assert check_export(FIXTURE, _manifest()) == []
+
+
+def test_count_allows_entity_without_currency(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    metric = manifest["models"][0]["metrics"][0]
+    metric["unit"] = "count"
+    del metric["currency"], manifest["scope"]["expected_entities"][1]["currency"]
+    assert check_export(root, manifest) == []
+
+
+def test_missing_currency_names_entity_and_metric(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _r10_missing_currency(root, manifest)
+    assert check_export(root, manifest) == [("R10", "missing currency for entity 'B': revenu_net")]
+
+
+def _view_without_calendar(root, manifest):
+    _rewrite_view(root, manifest, lambda _: """CREATE VIEW main.atlas_revenu_net AS
+SELECT CAST(DATE_TRUNC('month', f.date_facture) AS DATE) AS mois_fiscal, f.entite,
+       SUM(f.montant_ttc - f.montant_taxes - f.avoirs) AS revenu_net
+FROM main.fact_facturation AS f WHERE f.statut = 'validée'
+GROUP BY mois_fiscal, f.entite""")
+
+
+def test_empty_date_columns_without_calendar_comparison(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _view_without_calendar(root, manifest)
+    _r11_empty_dates(root, manifest)
+    assert check_export(root, manifest) == []
+
+
+def test_calendar_without_period_request(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    _view_without_calendar(root, manifest)
+    _compute_month_without_period(root, manifest)
+    _remove_period_request(manifest)
+    assert check_export(root, manifest) == []
+
+
+@pytest.mark.parametrize("temporal", [True, False], ids=["missing-request", "unexpected-request"])
+def test_period_request_matches_temporal_node(tmp_path, temporal):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    if temporal:
+        _remove_period_request(manifest)
+    else:
+        _compute_month_without_period(root, manifest)
+    (rule, reason), = check_export(root, manifest)
+    assert rule == "R4" and manifest["calendars"][0]["key"] in reason
+
+
+def test_single_entity_appended_after_group_by(tmp_path):
+    root = _copy_fixture(tmp_path)
+    manifest = _manifest()
+    manifest["scope"]["expected_entities"].pop()
+    _remove_entity_from_group_by(root, manifest)
+    def single_entity_view(sql):
+        return (sql.replace("SELECT p.mois_fiscal, f.entite,", "SELECT p.mois_fiscal, 'A' AS entite,")
+                .replace("WHERE f.statut", "WHERE f.entite = 'A' AND f.statut")
+                .replace("GROUP BY p.mois_fiscal, f.entite", "GROUP BY p.mois_fiscal"))
+
+    _rewrite_view(root, manifest, single_entity_view)
+    assert check_export(root, manifest) == []
+
+    _mutate_file(root, manifest, "models/revenu_net.yaml", lambda d: d["models"][0]["dimensions"].reverse())
+    assert [rule for rule, _ in check_export(root, manifest)] == ["R2"]
 
 
 @pytest.mark.parametrize(("expected", "mutate"), MUTATIONS)
@@ -636,6 +748,8 @@ def test_mutation_sentinel_covers_every_rule():
         pytest.param(lambda m: m["models"][0].pop("kpi"), "required", ("models", 0), id="model-kpi-required"),
         pytest.param(lambda m: m["models"][0].__setitem__("calendar", ["fiscal_nordis"]), "type", ("models", 0, "calendar"), id="one-calendar-string"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("key", "fiscal-nordis"), "pattern", ("calendars", 0, "key"), id="calendar-key-identifier"),
+        pytest.param(lambda m: m["calendars"][0].pop("relation"), "dependencies", ("calendars", 0), id="grain-requires-relation"),
+        pytest.param(lambda m: m["calendars"][0].pop("requested_grain"), "dependencies", ("calendars", 0), id="relation-requires-grain"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("periods", []), "additionalProperties", ("calendars", 0), id="calendar-periods-live-in-file"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("version", "2026.1"), "additionalProperties", ("calendars", 0), id="calendar-version-lives-in-file"),
         pytest.param(lambda m: m["calendars"][0].__setitem__("timezone", "Europe/Paris"), "additionalProperties", ("calendars", 0), id="calendar-timezone-lives-in-file"),
