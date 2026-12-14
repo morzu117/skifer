@@ -44,35 +44,59 @@ calendrier lu à deux grains, une certification qui ne voit pas ce qu'une vue ca
 | La clé de calendrier d'Atlas (`fiscal-nordis`) n'est pas un identifiant SQL : le format du moteur la refuse. | `tests/fixtures/atlas/kpi/revenu-net.yaml`, `calendar.py` |
 | La preuve d'exécution porte un `sql_hash`, pas la provenance de la définition Atlas. | `docs/semantic.md` |
 | La fixture Atlas de 46.5 est **reconstruite** : elle attend un vrai graphe. | `tests/fixtures/atlas/README.md` |
-| Une fixture de bout en bout réelle a été fournie : moyenne de dernières valeurs par entité, compte distinct, valeurs justes et naïves, script qui échoue sur une valeur fausse. | skifer-atlas#270 |
+| Une fixture de bout en bout réelle (vrai graphe, données synthétiques) a été fournie : moyenne de dernières valeurs par entité, compte distinct, valeurs justes et naïves, script qui échoue sur une valeur fausse. | skifer-atlas#270 |
 
-### 2.2 Ce que les utilisateurs réels d'Atlas ont appris
+### 2.2 Ce que des utilisateurs d'Atlas, et un système voisin, ont appris
 
-Ces retours d'expérience sont anonymisés ; le détail n'est pas dans ce dépôt public.
+Ces retours d'expérience sont anonymisés ; le détail n'est pas dans ce dépôt public. Ils ont deux
+origines, distinguées ci-dessous : des utilisateurs d'Atlas, et un système voisin qui n'utilise
+**pas** Atlas. Corrigé le 14 décembre 2026 après relecture externe.
 
-- **Un corpus réel existe** : des KPI de production définis dans Atlas, de grande taille,
-  validés en CI. C'est le banc d'essai du gabarit du moteur (51.11), bien plus probant que les
-  4 KPI de démonstration. Il se mesure hors dépôt (§6).
-- **« Dernière valeur par entité » est le cas difficile.** Skifer ne sait pas la calculer ;
-  `semi_additive` bloque le piège sans donner la bonne valeur. Une dernière valeur exige aussi
-  une **condition de complétude** (les données récentes peuvent rester partielles quelques
-  jours) et une **règle « à date »** : sans elle, une dernière valeur peut dépendre de l'heure
-  à laquelle on la lit.
+**Chez un utilisateur d'Atlas**
+
+- **Un corpus réel existe** : des définitions Atlas de KPI de production, tenues à parité avec le
+  code qui les calcule ; Atlas n'y est pas le moteur d'exécution. Ce corpus, de grande taille et
+  validé en CI, est le banc d'essai du gabarit du moteur (51.11), bien plus probant que les 4 KPI
+  de démonstration. Il se mesure hors dépôt (§6). Deux biais à garder en lisant le tableau des
+  causes de 51.11 : il surreprésente fenêtres, rangs et `CASE`, et ses étapes procédurales y
+  arrivent comme tables sources.
+- **« Dernière valeur par entité » est le cas difficile**, et plus largement **la ligne de rang k
+  par entité dans un ordre déclaré** (première, dernière, avant-dernière…). Skifer ne sait pas la
+  calculer ; `semi_additive` bloque le piège sans donner la bonne valeur. Une telle ligne exige
+  aussi une **condition de complétude** (les données récentes peuvent rester partielles quelques
+  jours) et une **règle « à date »** : sans elle, la valeur peut dépendre de l'heure à laquelle
+  on la lit.
 - **La version du moteur fait partie du sens.** Un résultat peut changer avec la version d'une
   bibliothèque d'exécution : tout changement de version relance la parité.
-- **Des motifs déjà éprouvés**, à reprendre plutôt qu'à réinventer :
+- **Des motifs spécifiés et testés sur fixture synthétique** (il n'en existe pas de catalogue en
+  production), à reprendre plutôt qu'à réinventer :
   - un épinglage de chaque nœud sur le code qu'il reflète, qui échoue si ce code bouge ;
   - des harnais de parité ligne à ligne entre la définition et la production, avec des mutants
     qui doivent rendre la suite rouge ;
-  - des fixtures témoins qui doivent échouer avec le code et le nœud exacts ;
-  - des versions immuables (identifiant, schéma, unités, couverture, digest), épinglées par le
-    consommateur, jamais « latest » ;
-  - un grain et une clé déclarés par actif publié, clés en double refusées ;
-  - des montants groupés par devise, jamais convertis ni sommés entre devises en silence ; un
-    mois manquant n'est pas zéro.
-- **L'exécution à droits restreints a des précédents** : un accès en lecture seule, limité au
-  périmètre d'une demande, plutôt qu'une politique de lignes par lecteur. Aucun ne couvre
-  aujourd'hui une cible du périmètre de ce plan.
+  - des fixtures témoins qui doivent échouer avec le code et le nœud exacts.
+- **Un prototype d'intégration** a confirmé, sans être la source d'aucun chiffre de ce plan :
+  - **D3.** Sans jointure, le planner sommait un compte distinct journalier sur le mois : une
+    commande sur deux jours compte double. Le défaut est faible pour des commandes, qui
+    s'étalent rarement sur plusieurs jours, mais il pèse beaucoup plus sur des comptes ou des
+    utilisateurs distincts : ce n'est pas un cas rare (51.7).
+  - **Le fuseau (51.5).** Sur une colonne de type date, le fuseau n'est qu'une étiquette. Sur un
+    horodatage, Atlas refuse la conversion implicite sans nœud `to_date` ou `convert_timezone`,
+    ce qui est le bon comportement. Le fuseau est donc une **exigence** sur chaque colonne de date
+    qui joint un calendrier, et le moteur refuse au chargement.
+  - Atlas n'a aucune cible Postgres : il peut y définir un KPI, pas l'exécuter.
+  - Le périmètre (`scope`) ne change pas le grain de temps (§13).
+
+**Dans un système voisin qui n'utilise pas Atlas**
+
+- des versions immuables (identifiant, schéma, unités, couverture, digest), épinglées par le
+  consommateur, jamais « latest » ;
+- un grain et une clé déclarés par actif publié, clés en double refusées ;
+- des montants groupés par devise : aucune conversion n'existe, un ratio indéfini n'est pas zéro,
+  un mois manquant n'est pas zéro. Ce précédent soutient le **refus** de D5 (`combine_results`
+  entre devises), pas une conversion déclarée ;
+- une exécution à droits restreints : une lecture seule dont les lignes sont filtrées par une
+  autorisation explicite, par demande, de courte durée et révocable, plutôt qu'une politique de
+  lignes par lecteur. Elle ne couvre aujourd'hui aucune cible du périmètre de ce plan.
 
 ### 2.3 Ce qui reste à rejouer (lu, non exécuté)
 
@@ -147,12 +171,12 @@ rouvrent pas dans un brief ; D4 se réexamine seulement sur le chiffre mesuré e
 | **D1** | Format du calendrier | Adopter le format du moteur (`calendar.py`) et l'élargir de deux champs par période, `grain` et `value` (valeur écrite dans la dimension de temps). Imposer des clés de calendrier identifiants SQL côté Atlas. Le calendrier part comme table explicite, sans trou ni chevauchement par grain. | Un second format propre au contrat Atlas : deux interprétations à maintenir. | 51.5 |
 | **D2** | Métrique sans `additivity` | Refus pour tout modèle livré par Atlas (règle du manifeste). Le défaut `additive` reste pour les projets écrits à la main tant qu'une `v2` n'est pas décidée. | Inverser le défaut globalement : resserrement de `semantic-model/v1`. | 51.7 |
 | **D3** | `non_additive` sur un seul modèle | Refuser toute ré-agrégation au-dessus du grain déclaré, avec ou sans jointure. | Garder le refus à travers une jointure seulement : laisse passer la somme de distincts journaliers (#270). | 51.7 |
-| **D4** | Dernière valeur par entité (#270, question 1) | En v1 : la sortie du nœud de dédoublonnage devient une relation nommée du pont, et le contrat déclare la règle « à date » et la condition de complétude. Une agrégation native `last_value` seulement si un second cas réel la demande ; ce critère se mesure en 51.11 (nombre de KPI réels qui dépendent d'un nœud de dédoublonnage ou de dernière valeur) : à partir de deux, la décision se rouvre sur ce chiffre. | Agrégation native dès la v1 : nouveau sens à prouver sur chaque cible avant d'avoir un second cas. | 51.9 |
-| **D5** | Sortie multi-entités | Le mode (`combine_results` ou `union_rows`) se déclare par métrique dans Atlas. `combine_results` est refusé pour une métrique `non_additive` ou non sommable sur la dimension entité, et entre entités de calendriers différents. Des devises mêlées exigent une conversion déclarée. L'emplacement se choisit par client dans une liste fermée de montages testés (un fournisseur ; copie vers un fournisseur de consolidation ; fédération). | Du code propre à chaque client. | 51.8 |
-| **D6** | Qui lit une sortie Groupe | Une table par audience, lisible seulement par ceux qui ont droit à toutes les lignes ; refus pour les autres. | Une politique de lignes par lecteur : un « total Groupe » partiel sous le même libellé. | 51.8 |
+| **D4** | Dernière valeur par entité (#270, question 1) | En v1 : la sortie du nœud de dédoublonnage devient une relation nommée du pont, et le contrat déclare la règle « à date » et la condition de complétude. Une agrégation native `last_value` seulement si un second cas réel la demande ; ce critère se mesure en 51.11 (nombre de KPI réels qui dépendent d'un nœud de dédoublonnage ou de dernière valeur) : à partir de deux, la décision se rouvre sur ce chiffre. **Révisé le 14 décembre 2026 :** le seuil est atteint sur un corpus réel (aucun chiffre dans ce dépôt) ; D4 se rouvre et se réarbitre avant le brief de 51.9. Le besoin est la **ligne de rang k par entité dans un ordre déclaré** (première, dernière, avant-dernière…), la dernière valeur n'en étant qu'un cas ; 51.11 en compte les trois mécanismes. | Agrégation native dès la v1 : nouveau sens à prouver sur chaque cible avant d'avoir un second cas. | 51.9 |
+| **D5** | Sortie multi-entités | Le mode (`combine_results` ou `union_rows`) se déclare par métrique dans Atlas. `combine_results` est refusé pour une métrique `non_additive` ou non sommable sur la dimension entité, et entre entités de calendriers différents. Des devises mêlées exigent une conversion déclarée. L'emplacement se choisit par client dans une liste fermée de montages testés (un fournisseur ; copie vers un fournisseur de consolidation ; fédération). **Précisé le 14 décembre 2026 :** le montage « copie vers un fournisseur de consolidation » déclare ce qu'il copie, des lignes ou des agrégats ; une copie de lignes exige l'accord explicite du client, puisque l'exécution reste chez lui. | Du code propre à chaque client. | 51.8 |
+| **D6** | Qui lit une sortie Groupe | Une table par audience, lisible seulement par ceux qui ont droit à toutes les lignes ; refus pour les autres. **Précisé le 14 décembre 2026 (lecteur qui perd ses droits après publication) :** l'opérateur retire le droit de lecture sur la plateforme, puisque c'est lui qui l'a accordé (le moteur n'émet aucun `GRANT`, 51.8 C) ; le moteur revérifie les droits déclarés à chaque republication ; une révocation se déclare en retirant l'entité ou l'audience de `group_output` dans `config.yaml`, ce qui bloque toute publication suivante pour cette audience. Une revérification à la lecture est hors périmètre (§13). | Une politique de lignes par lecteur : un « total Groupe » partiel sous le même libellé. | 51.8 |
 | **D7** | Deux compilateurs | Geler le compilateur d'Atlas à ses cibles actuelles. Toute nouvelle cible d'Atlas (Fabric d'abord) passe par la compilation du moteur. Pour les graphes dans le gabarit, Atlas exécute le SQL compilé par le moteur et compare en continu avec le sien. Le compilateur BigQuery d'Atlas sert de référence quand le moteur ajoute GCP, puis s'efface. | Un jeu de parité figé : il n'attrape que les cas prévus. | 51.14 |
 | **D8** | Certificat sur le chemin `view` | Deux niveaux de certificat : `view` (le moteur ne voit pas l'amont de la vue) et `pipeline`. Le niveau est affiché au consommateur. | Même certificat pour les deux chemins : le chemin opaque gagnerait parce qu'il marche toujours. | 51.15 |
-| **D9** | Contrôle des chiffres d'Atlas sous politique de lignes | Le moteur publie avec le certificat un total de contrôle par entité ; Atlas compare ses propres lectures et marque « partiel » un résultat qui ne voit pas toutes les lignes. Le total révèle le volume de chaque entité : il n'est lisible que par ceux qui ont droit à la liste des entités ; les autres reçoivent un engagement (le hash du total), qu'Atlas compare au hash de ses propres lectures. | Laisser Atlas afficher un chiffre calculé sous les droits du lecteur sans le dire ; ou publier les totaux à tous. | 51.16, 51.17 |
+| **D9** | Contrôle des chiffres d'Atlas sous politique de lignes | Le moteur publie avec le certificat un total de contrôle par entité ; Atlas compare ses propres lectures et marque « partiel » un résultat qui ne voit pas toutes les lignes. Le total révèle le volume de chaque entité : il n'est lisible que par ceux qui ont droit à la liste des entités. **Corrigé le 14 décembre 2026 (sécurité) :** les autres lecteurs ne reçoivent **ni le total ni un hash du total** — un compte est un petit entier, son hash simple se retrouve en essayant 0, 1, 2… Le moteur compare pour le lecteur ses propres lectures aux totaux et ne rend que « complet » ou « partiel », sans aucun secret à gérer. Jamais un hash simple d'un compte. | Laisser Atlas afficher un chiffre calculé sous les droits du lecteur sans le dire ; ou publier les totaux à tous. | 51.16, 51.17 |
 
 ## 6. Règles communes à tous les briefs
 
@@ -332,10 +356,18 @@ passe sur un montage à un fournisseur.
   chiffres et underscores simples (ni `__`, ni underscore en tête ou en fin) : deux audiences ne
   peuvent jamais désigner la même table (constat de l'agent de dev, tranché par l'orchestrateur).
 
-### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
+### 51.9 ⚖ D4 — Ligne de rang k par entité, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
 
-**Spécification.** Selon D4 : la sortie du nœud de dédoublonnage devient une relation nommée du
-pont, avec son grain. Le contrat déclare la règle « à date » et la condition de complétude :
+**Révisé le 14 décembre 2026.** D4 se rouvre (seuil atteint, §5) : le besoin est la ligne de rang
+k par entité dans un ordre déclaré, pas seulement la dernière valeur. Le brief de 51.9 attend le
+réarbitrage de D4 ; le champ `last_value` du manifeste, qu'aucun moteur ne lit aujourd'hui,
+s'élargira alors (rang k, sens de l'ordre) sans retirer sa forme actuelle. La complétude a deux
+faces distinctes : le **comptage de lignes** attrape une ligne absente, pas une ligne présente
+dont la période n'est pas close ; le **délai** de 51.9 part donc de la **clôture de la période**
+(règle « à date »), et 51.16 ne traite que la complétude de lignes.
+
+**Spécification.** Selon D4 : la sortie du nœud qui choisit la ligne (dédoublonnage, rang
+fenêtré ou séquence fournie par la source) devient une relation nommée du pont, avec son grain. Le contrat déclare la règle « à date » et la condition de complétude :
 son dénominateur (les lignes attendues par entité et par période, rattachées aux entités
 attendues du manifeste, comme en 51.16), son seuil et son délai. Une période qui ne la remplit
 pas n'est pas publiée comme complète.
@@ -357,8 +389,14 @@ comparaison Atlas, et qu'aucun export ne produit de `row_policy`.
 **But.** Savoir combien de KPI réels entrent dans le gabarit du moteur, et pourquoi les autres
 n'y entrent pas. Corpus : les 4 KPI de démonstration et un corpus réel, mesuré hors
 dépôt (§6). Publier par cause les effectifs, le dénominateur et les motifs, sur le modèle de
-`50_rule_policy_measurement.md`. Compter aussi les KPI réels qui dépendent d'un nœud de
-dédoublonnage ou de dernière valeur : ce chiffre tranche la suite de D4.
+`50_rule_policy_measurement.md`. Compter aussi les KPI réels qui dépendent d'une ligne de rang k
+par entité, par **trois** mécanismes : un dédoublonnage explicite, un rang fenêtré par entité, une
+séquence fournie par la source. Ce chiffre tranche la suite de D4. Lire le tableau avec les deux
+biais du corpus (§2.2). **Précisé le 14 décembre 2026 :** le script de mesure vit dans
+`skifer-atlas` (plan Atlas 0048, `scripts/mesure_rang_k.py`), qui lit nativement les pages : il
+tourne seul sur les fichiers YAML, hors réseau, sans chemin codé en dur, et sa sortie par défaut
+est agrégée, sans nom de page. Un tiers peut le lancer sur ses pages privées et ne renvoyer que le
+tableau.
 **Terminé quand** le tableau des causes existe, rejouable par un script, sans aucune donnée ni
 nom de l'utilisateur dans le dépôt.
 
@@ -410,10 +448,13 @@ expire le certificat, et qu'une requête gouvernée sur une table expirée est r
 
 **Spécification.** À la certification, chaque entité attendue par le manifeste est présente
 dans la sortie ; sinon refus. Le moteur publie avec le certificat un total de contrôle par
-entité (nombre de lignes). Selon D9, le total n'est lisible que par ceux qui ont droit à la
-liste des entités ; les autres reçoivent son hash. Le format est fixé par ce point.
+entité (nombre de lignes) : c'est une complétude **de lignes**, la clôture de période relevant de
+51.9. Selon D9 (corrigé le 14 décembre 2026), le total n'est lisible que par ceux qui ont droit à
+la liste des entités ; pour les autres, le moteur compare et ne rend que « complet » ou
+« partiel », jamais le total ni un hash du total. Le format est fixé par ce point.
 **Terminé quand** une entité absente bloque la certification, qu'un lecteur autorisé lit les
-totaux sans droit sur les lignes, et qu'un lecteur non autorisé ne reçoit que les hashes.
+totaux sans droit sur les lignes, et qu'un lecteur non autorisé ne reçoit que « complet » ou
+« partiel », sans aucune valeur dont le total se déduise.
 
 ### 51.17 — Atlas compare la définition à la table servie (M, 6 à 9 h) · `skifer-atlas` · après 51.15, 51.16
 
@@ -461,6 +502,12 @@ ouvertes depuis le 7 et le 8 décembre 2026, sans relecture. Ce qu'en attend le 
 
 Relire et fusionner #72 et #73 en premier débloque donc le lot C sans attendre le reste.
 
+**La pile du Plan 51 (au 14 décembre 2026).** La pile des Plans 49 et 50 est fusionnée (#79).
+Côté `skifer`, les points 51.3, 51.5, 51.7 et 51.8 forment une seule PR (#84, décision du
+14 décembre) ; 51.4 et les corrections de la relecture externe s'empilent dessus, sur
+`feat/plan51-51.4-last-value`. Côté `skifer-atlas`, chaque point est une PR sur `main` : plan
+0047 (lot 0 : 51.0, 51.1, 51.2) et plan 0048 (script de 51.11).
+
 **Pourquoi cet ordre.** Les champs dont dépend l'exactitude (provenance, sommabilité, grain,
 calendrier, périmètre, devises) entrent dans le contrat dès la v1, même si le moteur ne les
 applique qu'ensuite : ajouter un champ obligatoire après des exports réels casserait tout ce qui
@@ -480,7 +527,15 @@ construction, qui n'a de valeur que sur des KPI réels.
   réelles est une affaire d'Atlas.
 - **Plusieurs calendriers dans un modèle** : refusé par construction (un modèle, un calendrier) ;
   une sortie Groupe multi-marchés se construit sur le calendrier du groupe par `union_rows`.
-- **Une agrégation native `last_value`** tant que D4 n'a pas un second cas réel.
+- **Une agrégation native `last_value`** tant que D4 n'a pas un second cas réel. *(14 décembre
+  2026 : le second cas existe, D4 se rouvre — voir §5 et 51.9.)*
+- **Une revérification des droits à la lecture d'une table Groupe** (D6) : elle supposerait que
+  la table soit servie à travers le moteur. Le moteur revérifie à chaque republication ; le
+  retrait d'un droit de lecture sur la plateforme reste à l'opérateur.
+- **Le périmètre ne change pas le grain de temps.** `granularity` remplace le `group_by`, mais ne
+  fait pas passer un nœud de période du jour au mois. Contournement connu : une compilation par
+  mois civil, exacte pour les distincts et les ratios, au prix d'une compilation par mois. Ce
+  n'est pas une règle de refus.
 - **Un export « dictionnaire »** généré à partir des définitions, que les consommateurs liraient
   à la place du YAML : par composant, le nœud, le hash d'expression, les bornes et le sens.
   Utile, éprouvé ailleurs, mais pas nécessaire à la v1 ; candidat d'un plan suivant.
