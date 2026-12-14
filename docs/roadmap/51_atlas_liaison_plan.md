@@ -296,6 +296,9 @@ passe sur un montage à un fournisseur.
   D6 : `group_output.audiences.<nom>.entities` déclare les entités autorisées ; la publication est
   refusée si l'audience ne couvre pas toutes les entités de la sortie. Le moteur n'émet aucun
   GRANT : l'opérateur accorde la lecture de la table de l'audience.
+  Pour que `<name>__<audience>` soit injectif, `name` et chaque audience sont en minuscules,
+  chiffres et underscores simples (ni `__`, ni underscore en tête ou en fin) : deux audiences ne
+  peuvent jamais désigner la même table (constat de l'agent de dev, tranché par l'orchestrateur).
 
 ### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
 
