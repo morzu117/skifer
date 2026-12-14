@@ -210,6 +210,8 @@ dans cette version.
 Le modèle racine fournit le périmètre du manifeste. Un filtre `eq` ou `in` sur
 sa dimension entité peut restreindre ce périmètre. Si une entité de la sortie
 manque aux droits déclarés de l’audience, la publication entière est refusée.
+Le refus nomme les entités non couvertes dans l’ordre du manifeste et le moteur
+n’écrit aucune table, ce qui évite de publier un total Groupe partiel sous le même nom.
 Les règles de certification, de jointure, de `union_rows` et de complétude
 `combine_results` s’appliquent au SELECT publié. Une politique de lignes liée
 au lecteur interdit sa matérialisation.

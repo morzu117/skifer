@@ -223,6 +223,8 @@ entities after any `eq` or `in` filter on the root entity dimension. Missing
 entitlements refuse the whole write. The published SELECT retains the query’s
 multi-entity rules. The engine applies the certification gate before compilation
 and rechecks the compiled sources. A consumer row policy prevents publication.
+If the audience lacks entitlement, the engine lists the uncovered entities in manifest
+order and writes no table, so a partial Group total cannot appear under the same name.
 
 On `single_provider`, the active connector must implement both catalog and
 publication contracts, declare overwrite support and find every source relation.

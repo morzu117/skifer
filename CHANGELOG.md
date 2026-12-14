@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 51.8 (part C, re-dev 1) — `SemanticEngine` now matches environment keys case-insensitively for certification and view creation. Previously, a key such as `PROD` could be ignored, silently defaulting certification to `off` and views to `semantic_views`. After upgrading, a policy declared under an uppercase or mixed-case key takes effect, so `enforce` can deny previously accepted queries. Views use the schema configured under that key.
+
 - Plan 49.9 — Null, volume and violation counts accept integral driver types and whole-valued decimals, returning a Python `int`.
 
 - Plan 49.9 — An empty aggregate response previously counted as zero for `NullCheck` and `VolumeCheck`. Both now report `ERROR` for malformed scalar results. An empty table still yields a valid zero count.

@@ -479,6 +479,27 @@ def test_env_config_case_insensitive_policy_lookup(models_dir, semantic_query):
     assert engine.core.backend.sql == []
 
 
+def test_uppercase_environment_enforces_certification_and_selects_view_schema(models_dir, semantic_query):
+    backend = FakeBackend()
+    store = StaticStore("UNCERTIFIED")
+    engine = SemanticEngine.from_backend(
+        backend, models_dir=models_dir, environment="prod", certification_store=store,
+        config={"environments": {"PROD": {
+            "semantic_certification_policy": "enforce", "semantic_views_schema": "reports",
+        }}},
+    )
+
+    with pytest.raises(SemanticAccessDenied) as denial:
+        engine.query(semantic_query)
+    assert denial.value.decision == CertificationDecision.DENY
+    assert backend.sql == []
+
+    store.status = "CERTIFIED"
+    fqn = engine.create_view(semantic_query, view_name="daily")
+    assert fqn == "`reports`.`daily`"
+    assert backend.sql[0].startswith(f"CREATE OR REPLACE VIEW {fqn} AS\n")
+
+
 def test_supervised_uncertified_requires_human(models_dir, semantic_query):
     engine = _engine("supervised", models_dir, store=StaticStore("UNCERTIFIED"))
 

@@ -1005,10 +1005,14 @@ class SemanticEngine:
         _, scope = entry
         expected = [entity.id for entity in scope.expected_entities]
         root_dimension = (semantic_query.model_name, scope.entity_dimension)
-        filters = [
-            item for item in semantic_query.filters
-            if resolved.filter_dimensions[item["column"]] == root_dimension
-        ]
+        filters = []
+        for item in semantic_query.filters:
+            column = item["column"]
+            dimension = resolved.filter_dimensions.get(column)
+            if dimension is None:
+                raise PublicationRefused(f"Unbound Group output filter: {column}")
+            if dimension == root_dimension:
+                filters.append(item)
         if filters:
             operator = filters[0].get("operator", "eq")
             if len(filters) != 1 or operator not in ("eq", "in"):

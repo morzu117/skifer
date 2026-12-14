@@ -1,6 +1,8 @@
 """Runtime checks over copies of the export, including the contract checker's mutations."""
 
-from copy import deepcopy
+from contextlib import contextmanager
+from copy import copy, deepcopy
+from dataclasses import replace
 from decimal import Decimal
 import subprocess
 import sys
@@ -8,6 +10,8 @@ from unittest.mock import patch
 
 import pytest
 
+from skifer.core.pipeline import PublicationRefused
+from skifer.semantic.access_policy import ConsumerContext, SemanticAccessDenied
 from skifer.semantic.planner import SemanticPlanner
 from skifer.semantic.resolver import QueryResolver, SemanticQuery, SemanticQueryError
 from skifer.semantic.semantic import SemanticEngine
@@ -407,6 +411,23 @@ def _publish(runtime, query, **kwargs):
     return runtime.publish_group_output(query, **{"name": "revenu", "audience": "finance", **kwargs})
 
 
+@contextmanager
+def _assert_single_group_write(connector):
+    # The real write uses the same connection and issues its own transactional DDL.
+    writer = copy(connector)
+    with (
+        patch.object(connector, "write_table", wraps=writer.write_table) as write,
+        patch.object(connector, "create_or_replace_view") as view,
+        patch.object(connector, "execute_sql_with_metadata") as execute,
+        patch.object(connector, "_execute_command") as command,
+    ):
+        yield write
+        write.assert_called_once()
+        view.assert_not_called()
+        execute.assert_not_called()
+        command.assert_not_called()
+
+
 def _assert_group_refusal(group_provider, action, error_type, message):
     from contextlib import ExitStack
 
@@ -481,7 +502,7 @@ def test_group_combine_writes_the_governed_select(combined, group_provider, quer
     _, connector = group_provider
     engine.query(query)
     runtime = _publisher(group_provider, group_output=_group_config())
-    with patch.object(connector, "write_table", wraps=connector.write_table) as write:
+    with _assert_single_group_write(connector) as write:
         fqn = _publish(runtime, query)
     assert fqn == "memory.reports_dev.revenu__finance"
     write.assert_called_once_with(fqn, raw.sql[-1], "overwrite")
@@ -494,8 +515,11 @@ def test_group_combine_writes_the_governed_select(combined, group_provider, quer
 def test_group_union_rows_and_audiences_have_separate_tables(group_provider):
     _, connector = group_provider
     runtime = _publisher(group_provider, group_output=_group_config())
-    full = _publish(runtime, _revenue(group_by=["entite"]))
-    pinned = _publish(runtime, _revenue(filters=[{"column": "revenu_net.entite", "operator": "eq", "value": "A"}]), audience="local_a")
+    with _assert_single_group_write(connector):
+        full = _publish(runtime, _revenue(group_by=["entite"]))
+    query = _revenue(filters=[{"column": "revenu_net.entite", "operator": "eq", "value": "A"}])
+    with _assert_single_group_write(connector):
+        pinned = _publish(runtime, query, audience="local_a")
     assert connector.connection.sql(f"SELECT * FROM {full} ORDER BY entite").fetchall() == [
         ("A", Decimal("215.00")), ("B", Decimal("180.00")),
     ]
@@ -511,13 +535,25 @@ def test_group_in_filter_narrows_entitlement(combined, group_provider, column):
     assert connector.connection.sql(f"SELECT * FROM {fqn}").fetchall() == [(Decimal("215.00"),)]
 
 
-@pytest.mark.parametrize("filters", [[], [{"column": "entites.entite", "value": "A"}]])
+@pytest.mark.parametrize("filters", [[], [{"column": "entites.entite", "operator": "eq", "value": "A"}]],
+                         ids=["all-entities", "joined-homonym-does-not-narrow"])
 def test_group_missing_entities_in_manifest_order(combined, group_provider, filters):
     config = _group_config()
     config["audiences"]["other"] = {"entities": ["X"]}
     runtime = _publisher(group_provider, group_output=config)
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(filters=filters), audience="other"),
                           ValueError, "entities: A, B")
+
+
+def test_group_refuses_unbound_filter(combined, group_provider):
+    runtime = _publisher(group_provider, group_output=_group_config())
+    query = _revenue(filters=[{"column": "entite", "operator": "eq", "value": "A"}])
+    resolved, mode, certifications = runtime._resolve_publication(query, None, None, object_type="table")
+    with patch.object(runtime, "_resolve_publication", return_value=(
+        replace(resolved, filter_dimensions={}), mode, certifications,
+    )):
+        _assert_group_refusal(group_provider, lambda: _publish(runtime, query),
+                              PublicationRefused, "Unbound Group output filter: entite")
 
 
 @pytest.mark.parametrize("relation", ["main.atlas_revenu_net", "main.atlas_entites"])
@@ -542,9 +578,11 @@ def test_group_requires_publication_and_catalog_contracts(combined, group_provid
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, missing)
 
 
-def test_group_refuses_joined_row_policy(combined, group_provider):
-    from skifer.semantic.access_policy import ConsumerContext
-
+@pytest.mark.parametrize(("context", "error", "reason"), [
+    (ConsumerContext("reader", "dashboard", user_id="A"), PublicationRefused, "row policy"),
+    (None, SemanticAccessDenied, "ROW_POLICY_IDENTITY_MISSING"),
+], ids=["with-identity", "without-identity"])
+def test_group_refuses_joined_row_policy(combined, group_provider, context, error, reason):
     models, _ = group_provider
     path = models / "entites.yaml"
     document = _load(path)
@@ -552,9 +590,8 @@ def test_group_refuses_joined_row_policy(combined, group_provider):
     _write_yaml(path, document)
     runtime = _publisher(group_provider, group_output=_group_config())
     query = _revenue(group_by=["entites.segment"])
-    context = ConsumerContext("reader", "dashboard", user_id="A")
     _assert_group_refusal(group_provider, lambda: _publish(runtime, query, consumer_context=context),
-                          ValueError, "row policy")
+                          error, reason)
 
 
 @pytest.mark.parametrize("certify_root", [True, False])
