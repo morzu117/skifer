@@ -6,6 +6,26 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
+## 0 ter. Mise à jour du 14 décembre 2026, après-midi — lire d'abord
+
+- **51.8 C clos.** Re-dev 2 `666a926` : apports de `f8b4c9b` reportés sur `d08c0ae`. La mutation
+  de la config chargée (`envs[env_name] = {}`) est remplacée par une lecture non mutante d'un
+  bloc d'environnement vide. Gate 6534 / 88 vert, CI GitHub verte (run 49273072659). La branche
+  `feat/plan51-51.8-c-redev-alt` est absorbée et peut être supprimée.
+- **PR unique 51.3 → 51.8** ouverte depuis `feat/plan51-51.8-multi-entity` (décision du 14 décembre).
+- **51.4 bloqué par une décision de conception.** L'auteur de skifer-atlas#270 a donné son
+  accord écrit (commentaire de l'issue). Mais le vrai graphe de #270 n'entre pas dans
+  `atlas-export/v1` tel que 51.3 l'a figé : `currency` exigée par entité (score et décompte non
+  monétaires), `date_columns` non vide, R4 exige un nœud `temporal` (#270 calcule `day` par un
+  `compute`), et R6 (entité dans le modèle) contredit R2 (dimensions = `group_by` de la sortie)
+  pour un KPI non décliné. De plus, les métriques `non_additive` de l'original sont refusées par
+  D3 sur la bonne requête (par jour) ; le sens voulu est `semi_additive` sur `day`. Brief prêt
+  dans la session ; Codex s'est arrêté à raison avant d'écrire.
+- **Côté skifer-atlas, plan 0047 (lot 0, 51.0 – 51.2)** : point 1 (moteur `v4.2.0`) sur
+  `feat/0047-skifer-4.2`, CI verte ; point 3 (garde SQL par emplacement) sur `feat/0047-garde-sql` ;
+  point 2 (51.1) bloqué : les six KPI et déclinaisons de la démo Nordis tronquent au mois civil
+  sur `fiscal-nordis` (trimestres). Option recommandée : Atlas adopte le format de calendrier D1.
+
 ## 0 bis. Mise à jour du 14 décembre 2026, midi (troisième changement de machine) — lire d'abord
 
 La CI du run 49242696175 (51.8 B) est **verte**. 51.8 C est livrée sur `feat/plan51-51.8-multi-entity`,
