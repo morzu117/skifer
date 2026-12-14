@@ -290,6 +290,12 @@ passe sur un montage à un fournisseur.
   qualifiés.
 - *Découpage* : 51.8 A (manifeste et refus), 51.8 B (garde « manquant n'est pas zéro » dans le
   SQL compilé), 51.8 C (sortie Groupe, montages et D6).
+- *Sortie Groupe (51.8 C, arbitré le 14 décembre)* : une **table par audience**, écrite par
+  `write_table(overwrite)` sous le nom `<name>__<audience>` après passage par le planner ; chaque
+  relation source est vérifiée par `table_exists` sur le même connecteur avant toute écriture.
+  D6 : `group_output.audiences.<nom>.entities` déclare les entités autorisées ; la publication est
+  refusée si l'audience ne couvre pas toutes les entités de la sortie. Le moteur n'émet aucun
+  GRANT : l'opérateur accorde la lecture de la table de l'audience.
 
 ### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
 
