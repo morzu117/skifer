@@ -20,8 +20,8 @@ mais deux re-devs concurrents existent : deux sessions Claude travaillaient sur 
 **Reprendre :** reporter sur `d08c0ae`, en un commit `fix(plan51-51.8): … (part C re-dev 2)`, les apports
 de `f8b4c9b` que `d08c0ae` n'a pas. Point à revoir : `f8b4c9b` remplace un bloc d'environnement
 `None` par `{}` **en mutant** la config chargée (`envs[env_name] = {}` dans `config.py`). Gate complet,
-puis push, puis CI. Ensuite : PR(s) de la pile 51.3 → 51.8 (une seule ou une par point : décision
-utilisateur), puis 51.4. Une seule session à la fois sur la branche.
+puis push, puis CI. Ensuite : **une seule PR** pour toute la pile 51.3 → 51.8 (décision de
+l'utilisateur du 14 décembre), puis 51.4. Une seule session à la fois sur la branche.
 
 Environnement WSL (`~/.aid/worktrees/skifer/reprise`) : JDK 17 dans `~/.local/jdk/jdk-17.0.21.1+2`
 (`JAVA_HOME`), pas de `caffeinate`. Push par `gh.exe` comme assistant d'identification.
