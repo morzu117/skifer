@@ -587,4 +587,7 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.8 A | Livrée : manifeste chargé à la demande, R8–R10 avant cache, `union_rows` par entité et refus de publication en metric view des métriques Atlas ou `non_additive` |
 | 51.8 B | Livrée : en requête et en vue, un total `combine_results` vaut NULL si une entité attendue manque au groupe ou si un montant brut est NULL. Un filtre `in` restreint le périmètre aux entités demandées. |
 | 51.8 C | Livrée. Une table par audience sur `single_provider`, avec contrôle du périmètre déclaré et des relations sources avant écriture. Les trois parties de 51.8 sont livrées. |
-| 51.0 – 51.2, 51.6, 51.9 – 51.17 | Non commencés |
+| Relecture externe du 9 décembre (deuxième passe) | Intégrée le 14 décembre 2026 : §2.2 scindé (utilisateur d'Atlas / système voisin), D4 rouvert (ligne de rang k), D5, D6 et D9 précisés ou corrigés, 51.9, 51.11 et 51.16 révisés, §12 et §13 complétés. D6 et D9 arbitrés par Julien le même jour. |
+| 51.0 – 51.2 (`skifer-atlas`, plan Atlas 0047) | Livrés sur branches, sans PR : moteur `v4.2.0` et imports du moteur testés (51.0) ; calendrier fiscal à grains déclarés, plus de troncature au calendrier civil, ADR 0098 (51.1) ; garde SQL prouvé par emplacement (51.2). |
+| 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), sur branche, sans PR. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
+| 51.6, 51.9 – 51.17 (hors script de 51.11) | Non commencés |
