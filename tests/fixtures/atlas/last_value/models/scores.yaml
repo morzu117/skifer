@@ -1,0 +1,24 @@
+models:
+  - name: scores
+    key: scores
+    layer: silver
+    table: demo.scores
+    description: >
+      Raw scores, one row per ticker per scoring cycle. Averaging score across cycles
+      weights a ticker by its cycle count, so the average is declared semi_additive on
+      scored_at: a query must group by scored_at or pin it with an equality filter.
+      It cannot produce the daily average of last scores.
+    entities:
+      - {name: score_cycle, type: primary, key: [ticker, scored_at]}
+    grain: [score_cycle]
+    dimensions:
+      - {name: ticker, sql: ticker, type: string, description: Ticker}
+      - {name: scored_at, sql: scored_at, type: timestamp, description: Scoring cycle time (America/New_York)}
+      - {name: day, sql: "CAST(scored_at AS DATE)", type: date, description: Scoring day (America/New_York)}
+    metrics:
+      - name: score_cycle_avg
+        sql: score
+        type: avg
+        additivity: semi_additive
+        non_additive_dimensions: [scored_at]
+        description: Average score within one scoring cycle. Not valid across cycles.

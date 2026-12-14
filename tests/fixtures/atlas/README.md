@@ -18,6 +18,7 @@ quand il existera, en conservant les tests de valeurs.
 | `models/effectifs.yaml`, `views/effectifs.sql` | Snapshots synthétiques séparés, métrique d'effectif `semi_additive` par mois. |
 | `models/semantic_catalog.yaml` | Catalogue reconstruit, limité aux résumés nécessaires à la découverte paresseuse. |
 | `bridge.yaml` | Pipeline reconstruit : projection de la vue, contrat et déclaration sémantique, cible Delta `gold.atlas_revenu_net`. |
+| [Seconde fixture](last_value/README.md) | Dernier score par ticker et par jour, issu de skifer-atlas#270. |
 | `../../test_atlas_contract.py` | Données synthétiques et assertions de projection, validation et valeurs sur DuckDB brut en mémoire. |
 
 Les périodes fiscales sont des **données illustratives explicites** par entité

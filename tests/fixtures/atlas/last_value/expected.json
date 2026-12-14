@@ -1,0 +1,27 @@
+{
+  "source": "data/demo.scores.csv (synthetic, 14 rows, 4 tickers, 2 days)",
+  "rule": "avg_last_score = mean over tickers of each ticker's LAST score of the day; tickers_scored = distinct tickers that day",
+  "by_day": {
+    "2026-12-01": {
+      "avg_last_score": 3.6666666666666665,
+      "tickers_scored": 3,
+      "last_scores": {"AAA": 2.0, "BBB": 4.0, "CCC": 5.0},
+      "wrong_naive_row_avg": 6.222222222222222,
+      "wrong_avg_of_ticker_daily_avgs": 5.277777777777778,
+      "wrong_row_count": 9
+    },
+    "2026-12-02": {
+      "avg_last_score": 6.333333333333333,
+      "tickers_scored": 3,
+      "last_scores": {"AAA": 6.0, "BBB": 9.0, "DDD": 4.0},
+      "wrong_naive_row_avg": 4.7,
+      "wrong_avg_of_ticker_daily_avgs": 4.833333333333333,
+      "wrong_row_count": 5
+    }
+  },
+  "period_2026-12-01..2026-12-02": {
+    "tickers_scored": 4,
+    "wrong_sum_of_daily_counts": 6,
+    "note": "count_distinct is not additive across days"
+  }
+}

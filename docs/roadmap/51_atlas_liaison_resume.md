@@ -6,6 +6,15 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
+## 0 ter. Mise à jour du 14 décembre 2026 — 51.4 livré
+
+Sur `feat/plan51-51.4-last-value`, la partie A (`8ea51ed`) élargit
+`atlas-export/v1`. La partie B livre le graphe de skifer-atlas#270, le manifeste
+et la fixture `tests/fixtures/atlas/last_value/`. Les tests DuckDB retrouvent les
+deux moyennes et les deux comptes journaliers de l’auteur. Ils vérifient les
+refus de réagrégation et la différence entre le modèle original et le modèle
+livré sous D3. La vue de `n03` reste écrite à la main jusqu’en 51.9.
+
 ## 0 bis. Mise à jour du 14 décembre 2026, midi (troisième changement de machine) — lire d'abord
 
 La CI du run 49242696175 (51.8 B) est **verte**. 51.8 C est livrée sur `feat/plan51-51.8-multi-entity`,

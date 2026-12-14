@@ -107,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- (Plan 51.4 B) Added the second Atlas contract fixture from skifer-atlas#270. In-memory DuckDB tests check daily last-score averages and distinct ticker counts against the author’s expected values, and verify that unsafe aggregations fail before SQL execution.
+
 - (Plan 51.8 C) `SemanticEngine.publish_group_output` publishes an Atlas query to one table per declared audience on a single provider. The engine checks entity entitlements and all source relations before overwrite. Operators grant read access to each audience table.
 
 - (Plan 51.3) Added the strict `atlas-export/v1` schema, reconstructed manifest and calendar fixture, with cross-file rules R1–R13 proven by isolated mutations, including timezone comparisons anywhere in a view and case-folded artifact-path uniqueness, plus documented integration guarantees.
