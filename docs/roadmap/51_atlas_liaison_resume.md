@@ -6,7 +6,27 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
-## 0. Mise à jour du 14 décembre 2026 (second changement de machine) — lire d'abord
+## 0 bis. Mise à jour du 14 décembre 2026, midi (troisième changement de machine) — lire d'abord
+
+La CI du run 49242696175 (51.8 B) est **verte**. 51.8 C est livrée sur `feat/plan51-51.8-multi-entity`,
+mais deux re-devs concurrents existent : deux sessions Claude travaillaient sur le même worktree.
+
+| Commit | Où | Contenu | Gate |
+|---|---|---|---|
+| `b0cc776` | branche | 51.8 C (Codex) : `publish_group_output`, `group_output` fermé, noms injectifs | vert |
+| `d08c0ae` | branche (HEAD) | re-dev 1 : filtre non lié → `PublicationRefused` (plus de `KeyError`), pas de GRANT prouvé, politique de lignes sans identité, test `PROD` en majuscules + CHANGELOG **Fixed** | 6519 / 87, vert |
+| `f8b4c9b` | `feat/plan51-51.8-c-redev-alt` (parent `b0cc776`) | re-dev concurrent : bloc d'environnement `None`, noms `revenu_` / `_revenu` / `\n`, D6 avec filtre (`local_a` + `in [A,B]` / `eq B`, `in [A,X]`, ordre B, A), republication | 6531 / 87, vert |
+
+**Reprendre :** reporter sur `d08c0ae`, en un commit `fix(plan51-51.8): … (part C re-dev 2)`, les apports
+de `f8b4c9b` que `d08c0ae` n'a pas. Point à revoir : `f8b4c9b` remplace un bloc d'environnement
+`None` par `{}` **en mutant** la config chargée (`envs[env_name] = {}` dans `config.py`). Gate complet,
+puis push, puis CI. Ensuite : PR(s) de la pile 51.3 → 51.8 (une seule ou une par point : décision
+utilisateur), puis 51.4. Une seule session à la fois sur la branche.
+
+Environnement WSL (`~/.aid/worktrees/skifer/reprise`) : JDK 17 dans `~/.local/jdk/jdk-17.0.21.1+2`
+(`JAVA_HOME`), pas de `caffeinate`. Push par `gh.exe` comme assistant d'identification.
+
+## 0. Mise à jour du 14 décembre 2026 (second changement de machine)
 
 51.7 est clos (ci-dessous). **51.8 est en cours** sur `feat/plan51-51.8-multi-entity` (empilée sur
 51.7, poussée, aucune PR). Arbitrages humains des 12 et 14 décembre : section 51.8 du plan
