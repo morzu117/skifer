@@ -1152,9 +1152,8 @@ class SemanticEngine:
         base_schema = (
             config
             .get("environments", {})
-            .get(env, {})
-            .get("semantic_metric_views_schema")
-        )
+            .get(env) or {}
+        ).get("semantic_metric_views_schema")
 
         if not base_schema:
             print(
@@ -1298,7 +1297,8 @@ class SemanticEngine:
         env = getattr(self.core, "env", "DEV").lower()
         config = getattr(self.core, "config", {})
         env = self._environment_key(config, env)
-        return config.get("environments", {}).get(env, {})
+        block = config.get("environments", {}).get(env)
+        return block if isinstance(block, dict) else {}
 
     @staticmethod
     def _environment_key(config: dict, env: str) -> str:
@@ -1411,9 +1411,8 @@ class SemanticEngine:
         base_schema = (
             config
             .get("environments", {})
-            .get(env, {})
-            .get("semantic_views_schema")
-        )
+            .get(env) or {}
+        ).get("semantic_views_schema")
 
         if base_schema is not None and (not isinstance(base_schema, str) or not base_schema):
             raise ValueError(f"Invalid target_schema: {base_schema!r}")

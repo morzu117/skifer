@@ -23,9 +23,9 @@ def validate_group_component(value: str, field: str) -> None:
         raise ValueError(f"Invalid {field}: {value!r}. Use lowercase identifiers with single internal underscores.")
 
 
-def group_output_settings(env_config: dict) -> tuple[str, dict[str, frozenset[str]]] | None:
+def group_output_settings(env_config: dict | None) -> tuple[str, dict[str, frozenset[str]]] | None:
     """Validate the entire declaration, including audiences other than the requested one."""
-    if "group_output" not in env_config:
+    if env_config is None or "group_output" not in env_config:
         return None
 
     def closed_mapping(value, field, keys):
@@ -644,7 +644,7 @@ class ConfigurationManager:
             if env_name not in envs:
                 continue
 
-            catalog = envs[env_name].get("catalog")
+            catalog = (envs[env_name] or {}).get("catalog")
 
             # Null catalog = local environment, no Databricks catalog needed.
             if not catalog:
@@ -678,7 +678,7 @@ class ConfigurationManager:
         """
         if not self.current_env_name:
             return None
-        return self.config["environments"][self.current_env_name].get(key)
+        return (self.config["environments"][self.current_env_name] or {}).get(key)
     
     def get_db(self):
         """

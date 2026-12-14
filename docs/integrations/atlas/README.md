@@ -220,6 +220,8 @@ Le nom et l’audience commencent par une lettre ASCII minuscule. La suite accep
 les minuscules, les chiffres et les underscores simples internes. Le double
 underscore sépare les deux composants sans ambiguïté, même si le fournisseur
 ignore la casse. Une autre audience ne peut donc pas écraser cette table.
+L’opérateur est responsable du schéma cible. Toute table existante nommée
+`<name>__<audience>` y est écrasée (`overwrite`) sans contrôle de son origine.
 L’opérateur accorde le droit de lecture de chaque table aux membres de son
 audience sur le fournisseur. Le moteur n’émet aucun `GRANT`.
 

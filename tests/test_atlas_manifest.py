@@ -407,6 +407,26 @@ def _publisher(group_provider, **env):
     return runtime
 
 
+def test_semantic_engine_accepts_empty_environment(group_provider):
+    models, connector = group_provider
+    config = {"environments": {"local": None}}
+    runtime = SemanticEngine.from_backend(
+        connector, models_dir=str(models), environment="local", config=config,
+    )
+    assert "revenu_net" in {model["key"] for model in runtime.list_models()}
+    assert runtime._env_config() == {}
+    assert runtime._resolve_view_schema() == "semantic_views"
+    assert config == {"environments": {"local": None}}
+
+
+def test_create_view_uses_schema_from_uppercase_environment(group_provider):
+    _, connector = group_provider
+    runtime = _publisher(group_provider)
+    fqn = runtime.create_view(_revenue(group_by=["entite"]), view_name="ventes")
+    assert fqn == "memory.reports_dev.ventes"
+    assert connector.table_exists(fqn)
+
+
 def _publish(runtime, query, **kwargs):
     return runtime.publish_group_output(query, **{"name": "revenu", "audience": "finance", **kwargs})
 
@@ -478,6 +498,8 @@ def test_group_montage_refusals(group_provider, env, message):
 @pytest.mark.parametrize(("name", "audience", "message"), [
     ("revenu", "eu__finance", "Invalid audience"), ("revenu__eu", "finance", "Invalid name"),
     ("revenu", "Finance", "Invalid audience"), ("Revenu", "finance", "Invalid name"),
+    ("revenu_", "finance", "Invalid name"), ("_revenu", "finance", "Invalid name"),
+    ("revenu", "finance_", "Invalid audience"), ("revenu\n", "finance", "Invalid name"),
     ("rev.enu", "finance", "Invalid name"), ("revenu", "unknown", "Unknown.*audience"),
 ])
 def test_group_names_are_injective(group_provider, name, audience, message):
@@ -510,6 +532,29 @@ def test_group_combine_writes_the_governed_select(combined, group_provider, quer
     if query.group_by:
         rows = [(month.isoformat(), amount) for month, amount in rows]
     assert rows == expected
+
+
+def test_group_republication_replaces_table_without_grants(group_provider):
+    _, connector = group_provider
+    runtime = _publisher(group_provider, group_output=_group_config())
+    query = _revenue(group_by=["entite"])
+    with (
+        patch.object(connector, "execute_sql_with_metadata", wraps=connector.execute_sql_with_metadata) as execute,
+        patch.object(connector, "_execute_command", wraps=connector._execute_command) as command,
+        patch.object(connector, "connection", wraps=connector.connection) as connection,
+    ):
+        fqn = _publish(runtime, query)
+        assert fqn == "memory.reports_dev.revenu__finance"
+        rows_sql = f"SELECT * FROM {fqn} ORDER BY entite"
+        expected = [("A", Decimal("215.00")), ("B", Decimal("180.00"))]
+        assert connector.connection.sql(rows_sql).fetchall() == expected
+        connector.connection.execute(f"INSERT INTO {fqn} VALUES ('stale', 0)")
+        assert _publish(runtime, query) == fqn
+        statements = [call.args[0].upper() for spy in (execute, command, connection.execute, connection.sql)
+                      for call in spy.call_args_list]
+        assert any("CREATE OR REPLACE TABLE" in sql for sql in statements)
+        assert all("GRANT" not in sql for sql in statements)
+    assert connector.connection.sql(rows_sql).fetchall() == expected
 
 
 def test_group_union_rows_and_audiences_have_separate_tables(group_provider):
@@ -556,6 +601,33 @@ def test_group_refuses_unbound_filter(combined, group_provider):
                               PublicationRefused, "Unbound Group output filter: entite")
 
 
+@pytest.mark.parametrize(("audience", "operator", "value", "missing"), [
+    ("local_a", "in", ["A", "B"], "B"),
+    ("local_a", "eq", "B", "B"),
+    ("other", "eq", "A", "A"),
+])
+def test_group_refuses_missing_filtered_entitlements(combined, group_provider, audience, operator, value, missing):
+    config = _group_config()
+    config["audiences"]["other"] = {"entities": ["X"]}
+    runtime = _publisher(group_provider, group_output=config)
+    query = _revenue(filters=[{"column": "entite", "operator": operator, "value": value}])
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, query, audience=audience),
+                          ValueError, rf"entities: {missing}\Z")
+
+
+def test_group_reports_missing_entities_in_non_alphabetical_manifest_order(combined, group_provider):
+    root, _, _ = combined
+    path = root / "export.yaml"
+    manifest = _load(path)
+    manifest["scope"]["expected_entities"].reverse()
+    _write_yaml(path, manifest)
+    config = _group_config()
+    config["audiences"]["other"] = {"entities": ["X"]}
+    runtime = _publisher(group_provider, group_output=config)
+    _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(), audience="other"),
+                          ValueError, r"entities: B, A\Z")
+
+
 @pytest.mark.parametrize("relation", ["main.atlas_revenu_net", "main.atlas_entites"])
 def test_group_checks_all_physical_sources(combined, group_provider, relation):
     _, connector = group_provider
@@ -578,13 +650,14 @@ def test_group_requires_publication_and_catalog_contracts(combined, group_provid
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, missing)
 
 
+@pytest.mark.parametrize("policy_model", ["entites", "revenu_net"], ids=["joined", "root"])
 @pytest.mark.parametrize(("context", "error", "reason"), [
     (ConsumerContext("reader", "dashboard", user_id="A"), PublicationRefused, "row policy"),
     (None, SemanticAccessDenied, "ROW_POLICY_IDENTITY_MISSING"),
 ], ids=["with-identity", "without-identity"])
-def test_group_refuses_joined_row_policy(combined, group_provider, context, error, reason):
+def test_group_refuses_row_policy(combined, group_provider, policy_model, context, error, reason):
     models, _ = group_provider
-    path = models / "entites.yaml"
+    path = models / f"{policy_model}.yaml"
     document = _load(path)
     document["models"][0]["row_policy"] = {"column": "entite", "attribute": "user_id"}
     _write_yaml(path, document)
@@ -618,7 +691,9 @@ def test_group_rejects_unsafe_target_namespace(combined, group_provider, field, 
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue()), ValueError, message)
 
 
-@pytest.mark.parametrize(("operator", "value", "message"), [("neq", "A", "eq or in"), ("eq", "X", "declared entity")])
+@pytest.mark.parametrize(("operator", "value", "message"), [
+    ("neq", "A", "eq or in"), ("eq", "X", "declared entity"), ("in", ["A", "X"], "declared entity"),
+])
 def test_group_union_rows_refuses_unprovable_entity_selection(group_provider, operator, value, message):
     runtime = _publisher(group_provider, group_output=_group_config())
     query = _revenue(group_by=["entite"], filters=[{"column": "entite", "operator": operator, "value": value}])

@@ -217,6 +217,10 @@ query = SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
 fqn = semantic.publish_group_output(query, name="revenue", audience="group_finance")
 ```
 
+Publication is refused if the root model does not come from Atlas or the active
+environment has no `group_output` block. As with `create_view`, `consumer_context`
+identifies the consumer for policy checks and `override` supplies an optional certification override.
+
 Declare the audience in the active environment's `group_output` block.
 Publication checks its entitlement against the root manifest's expected
 entities after any `eq` or `in` filter on the root entity dimension. Missing
