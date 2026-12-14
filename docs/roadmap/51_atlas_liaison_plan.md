@@ -225,6 +225,38 @@ graphe, et le refus d'une mauvaise ré-agrégation d'une moyenne et d'un distinc
 journaliers sont **refusés** (après 51.7 pour le second), et les modèles passent le JSON Schema
 `semantic-model/v1`.
 
+**Précisions arbitrées le 14 décembre 2026** (Julien, recommandations retenues). L'auteur de
+skifer-atlas#270 a donné son accord écrit en commentaire de l'issue. Au premier lancement, l'agent
+de dev s'est arrêté à raison : le vrai graphe de #270 (score non monétaire, KPI non décliné par
+entité, jour calculé par un `compute`, aucune jointure de calendrier) n'entre pas dans
+`atlas-export/v1` tel que 51.3 l'a figé. Aucun export réel n'existe encore : le contrat
+**s'élargit** maintenant, sans retirer aucune obligation aux KPI qui la remplissent. Deux parties,
+deux commits :
+
+- *51.4 A — élargissement du contrat* (schéma, vérificateur `check_export`, chargeur du moteur
+  `atlas_manifest.py`, `contrat-v1.md`) :
+  1. `scope.expected_entities[].currency` devient facultative. R10 l'exige de **chaque** entité
+     dès qu'une métrique du manifeste a `unit: currency` ; le moteur l'applique au chargement,
+     comme le reste de R10.
+  2. `models[].date_columns` peut être vide. R11 ne change pas : toute colonne de date comparée à
+     une relation calendrier dans la vue reste à déclarer.
+  3. `calendars[].requested_grain` et `calendars[].relation` deviennent facultatifs, **ensemble** :
+     présents si et seulement si la définition contient un nœud `temporal` (R4 inchangée dans ce
+     cas), absents sinon (KPI sans découpage par période ; R3, R5 et R7 restent appliquées).
+  4. R2 pour un KPI non décliné : quand le périmètre attend **une seule** entité et que la
+     dimension entité ne figure pas dans le `group_by` de la sortie, les dimensions du modèle sont
+     ce `group_by` **plus** la dimension entité ; la vue l'expose en constante. R6 est inchangée :
+     tout modèle livré par Atlas a une dimension entité, ce dont dépendent les contrôles
+     multi-entités du moteur. Avec plusieurs entités attendues, R2 est inchangée.
+  Chaque élargissement a son test positif et sa mutation (la condition qui le borne refusée).
+- *51.4 B — la fixture* `tests/fixtures/atlas/last_value/` : copie gelée du graphe, copie D1,
+  manifeste, vue de la règle de `n03` écrite à la main (état D4 v1, 51.9 la fera calculer),
+  modèles. Écarts à l'original, listés dans son README : `avg_last_score` et `tickers_scored`
+  passent de `non_additive` à `semi_additive` sur `day` (sous D3, l'original refuse la bonne
+  requête, par jour ; un test le prouve) ; `ticker` n'est plus une dimension du modèle livré
+  (R2) ; l'entité unique `demo` (déclarée par `atlas.yaml` de l'issue) est une colonne constante ;
+  les métriques sont en `combine_results` (une seule entité, garde de 51.8 B appliquée).
+
 ### 51.5 ⚖ D1 — Un seul format de calendrier (M, 5 à 8 h) · `skifer` · après 51.3
 
 **Fichiers.** `src/skifer/semantic/calendar.py`, ses tests, le schéma 51.3, la fixture.
