@@ -386,7 +386,7 @@ parties, trois commits :
   Refus au chargement : `tiebreak` absent ou vide, colonne inconnue ou en double entre
   `partition_by` et l'ordre, `k` non entier ou < 1, combinaison avec `keep_all_columns` (la
   colonne technique de rang ne doit jamais sortir ; une projection explicite est exigée),
-  `streaming: true`. Une capacité `window:row_number` entre dans la matrice. Le départage est une
+  `streaming: true`. Une capacité `window:row_number` entre dans la matrice : `supported` sur Databricks, DuckDB et Snowflake, `Conditional` sur Fabric, où T-SQL range dans la même partition deux clés texte qui ne diffèrent que par des espaces finales (précédent : `filter:equals` et `agg:count_distinct` ; constat de l'agent de dev, tranché le 15 décembre). Le moteur suit l'égalité native de chaque cible et ne normalise pas les clés : un `TRIM` imposé changerait le sens. Le départage est une
   **déclaration** de l'auteur : son unicité réelle se vérifie par un contrôle de données, pas par
   le compilateur. La période de la règle « à date » est une colonne déjà présente (une période de
   calendrier fiscal calculée dans le pipeline relève de 51.13).
