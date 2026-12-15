@@ -171,7 +171,7 @@ rouvrent pas dans un brief ; D4 se réexamine seulement sur le chiffre mesuré e
 | **D1** | Format du calendrier | Adopter le format du moteur (`calendar.py`) et l'élargir de deux champs par période, `grain` et `value` (valeur écrite dans la dimension de temps). Imposer des clés de calendrier identifiants SQL côté Atlas. Le calendrier part comme table explicite, sans trou ni chevauchement par grain. | Un second format propre au contrat Atlas : deux interprétations à maintenir. | 51.5 |
 | **D2** | Métrique sans `additivity` | Refus pour tout modèle livré par Atlas (règle du manifeste). Le défaut `additive` reste pour les projets écrits à la main tant qu'une `v2` n'est pas décidée. | Inverser le défaut globalement : resserrement de `semantic-model/v1`. | 51.7 |
 | **D3** | `non_additive` sur un seul modèle | Refuser toute ré-agrégation au-dessus du grain déclaré, avec ou sans jointure. | Garder le refus à travers une jointure seulement : laisse passer la somme de distincts journaliers (#270). | 51.7 |
-| **D4** | Dernière valeur par entité (#270, question 1) | En v1 : la sortie du nœud de dédoublonnage devient une relation nommée du pont, et le contrat déclare la règle « à date » et la condition de complétude. Une agrégation native `last_value` seulement si un second cas réel la demande ; ce critère se mesure en 51.11 (nombre de KPI réels qui dépendent d'un nœud de dédoublonnage ou de dernière valeur) : à partir de deux, la décision se rouvre sur ce chiffre. **Révisé le 14 décembre 2026 :** le seuil est atteint sur un corpus réel (aucun chiffre dans ce dépôt) ; D4 se rouvre et se réarbitre avant le brief de 51.9. Le besoin est la **ligne de rang k par entité dans un ordre déclaré** (première, dernière, avant-dernière…), la dernière valeur n'en étant qu'un cas ; 51.11 en compte les trois mécanismes. | Agrégation native dès la v1 : nouveau sens à prouver sur chaque cible avant d'avoir un second cas. | 51.9 |
+| **D4** | Dernière valeur par entité (#270, question 1) | En v1 : la sortie du nœud de dédoublonnage devient une relation nommée du pont, et le contrat déclare la règle « à date » et la condition de complétude. Une agrégation native `last_value` seulement si un second cas réel la demande ; ce critère se mesure en 51.11 (nombre de KPI réels qui dépendent d'un nœud de dédoublonnage ou de dernière valeur) : à partir de deux, la décision se rouvre sur ce chiffre. **Révisé le 14 décembre 2026 :** le seuil est atteint sur un corpus réel (aucun chiffre dans ce dépôt) ; D4 se rouvre et se réarbitre avant le brief de 51.9. Le besoin est la **ligne de rang k par entité dans un ordre déclaré** (première, dernière, avant-dernière…), la dernière valeur n'en étant qu'un cas ; 51.11 en compte les trois mécanismes. **Réarbitré le 15 décembre 2026 (Julien, option B) :** la ligne de rang k se calcule par une **opération déclarative fermée du pipeline du moteur**, compilée sur toutes les cibles ; la relation devient une sortie de pipeline (chemin `pipeline`, D8) que la couche sémantique lit à son grain. Un ordre qui ne départage pas les lignes est refusé (départage déclaré obligatoire) ; la règle « à date » est un partitionnement par entité et période ; `preprocess.qualify` reste valide sur Spark. Écartées : la vue fournie par Atlas (règle de sens hors du compilateur du moteur, certificat `view`) et une agrégation sémantique à la requête (nouveau sens dans le planner, trop de complexité). | Agrégation native dès la v1 : nouveau sens à prouver sur chaque cible avant d'avoir un second cas. | 51.9 |
 | **D5** | Sortie multi-entités | Le mode (`combine_results` ou `union_rows`) se déclare par métrique dans Atlas. `combine_results` est refusé pour une métrique `non_additive` ou non sommable sur la dimension entité, et entre entités de calendriers différents. Des devises mêlées exigent une conversion déclarée. L'emplacement se choisit par client dans une liste fermée de montages testés (un fournisseur ; copie vers un fournisseur de consolidation ; fédération). **Précisé le 14 décembre 2026 :** le montage « copie vers un fournisseur de consolidation » déclare ce qu'il copie, des lignes ou des agrégats ; une copie de lignes exige l'accord explicite du client, puisque l'exécution reste chez lui. | Du code propre à chaque client. | 51.8 |
 | **D6** | Qui lit une sortie Groupe | Une table par audience, lisible seulement par ceux qui ont droit à toutes les lignes ; refus pour les autres. **Précisé le 14 décembre 2026 (lecteur qui perd ses droits après publication) :** l'opérateur retire le droit de lecture sur la plateforme, puisque c'est lui qui l'a accordé (le moteur n'émet aucun `GRANT`, 51.8 C) ; le moteur revérifie les droits déclarés à chaque republication ; une révocation se déclare en retirant l'entité ou l'audience de `group_output` dans `config.yaml`, ce qui bloque toute publication suivante pour cette audience. Une revérification à la lecture est hors périmètre (§13). | Une politique de lignes par lecteur : un « total Groupe » partiel sous le même libellé. | 51.8 |
 | **D7** | Deux compilateurs | Geler le compilateur d'Atlas à ses cibles actuelles. Toute nouvelle cible d'Atlas (Fabric d'abord) passe par la compilation du moteur. Pour les graphes dans le gabarit, Atlas exécute le SQL compilé par le moteur et compare en continu avec le sien. Le compilateur BigQuery d'Atlas sert de référence quand le moteur ajoute GCP, puis s'efface. | Un jeu de parité figé : il n'attrape que les cas prévus. | 51.14 |
@@ -366,7 +366,40 @@ faces distinctes : le **comptage de lignes** attrape une ligne absente, pas une 
 dont la période n'est pas close ; le **délai** de 51.9 part donc de la **clôture de la période**
 (règle « à date »), et 51.16 ne traite que la complétude de lignes.
 
-**Spécification.** Selon D4 : la sortie du nœud qui choisit la ligne (dédoublonnage, rang
+**Arbitré le 15 décembre 2026** (D4 réarbitré, option B, recommandations retenues). Constat
+rejoué avant l'arbitrage : la seule forme existante, `preprocess.qualify` (et
+`drop_duplicates_on`), ne vaut que pour k = 1 et **uniquement sur Spark** ; le compilateur SQL la
+refuse (`sql_compiler.py`), si bien qu'aucune cible SQL ne sait calculer cette ligne. Trois
+parties, trois commits :
+
+- *51.9 A — l'opération du moteur.* Un bloc de premier niveau du pipeline :
+  ```yaml
+  keep_rank:
+    partition_by: [ticker, day]          # non vide ; colonnes disponibles à ce stade
+    order_by: [[scored_at, desc]]        # non vide ; asc | desc
+    tiebreak: [[cycle_id, asc]]          # obligatoire, non vide : départage déclaré
+    k: 1                                 # entier ≥ 1, défaut 1 (avant-dernière = desc, k: 2)
+  ```
+  Placé après `where:` et `add_columns:`, avant `aggregate:` / `select_final:`. Compilé en
+  `ROW_NUMBER() OVER (PARTITION BY … ORDER BY …, <tiebreak>)` dans une sous-requête filtrée sur
+  `= k` — jamais `QUALIFY`, absent de Fabric — et exécuté à l'identique sur Spark DataFrame.
+  Refus au chargement : `tiebreak` absent ou vide, colonne inconnue ou en double entre
+  `partition_by` et l'ordre, `k` non entier ou < 1, combinaison avec `keep_all_columns` (la
+  colonne technique de rang ne doit jamais sortir ; une projection explicite est exigée),
+  `streaming: true`. Une capacité `window:row_number` entre dans la matrice. Le départage est une
+  **déclaration** de l'auteur : son unicité réelle se vérifie par un contrôle de données, pas par
+  le compilateur. La période de la règle « à date » est une colonne déjà présente (une période de
+  calendrier fiscal calculée dans le pipeline relève de 51.13).
+- *51.9 B — le contrat.* La forme `last_value` du manifeste s'élargit, sans retirer sa forme
+  actuelle, de `k` (défaut 1) et du sens de l'ordre ; une règle entre fichiers vérifie qu'elle
+  décrit exactement le bloc `keep_rank` du pipeline du modèle. La fixture 51.4 passe au chemin
+  `pipeline` : la relation de `n03` est calculée par `keep_rank`, sans SQL écrit à la main, et
+  rend les mêmes valeurs.
+- *51.9 C — la complétude* (délai depuis la clôture de la période, seuil, dénominateur) : la
+  façon de « marquer » une période incomplète (certificat, requête, sortie) reste à arbitrer avant
+  son brief.
+
+**Spécification d'origine.** Selon D4 : la sortie du nœud qui choisit la ligne (dédoublonnage, rang
 fenêtré ou séquence fournie par la source) devient une relation nommée du pont, avec son grain. Le contrat déclare la règle « à date » et la condition de complétude :
 son dénominateur (les lignes attendues par entité et par période, rattachées aux entités
 attendues du manifeste, comme en 51.16), son seuil et son délai. Une période qui ne la remplit
