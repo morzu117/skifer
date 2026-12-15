@@ -337,6 +337,10 @@ skifer semantic validate PIPELINE MODEL       # cross-validate a model against a
 skifer semantic validate --schema MODEL [MODEL ...]  # standalone full model validation
 ```
 
+For Atlas exports, run `skifer atlas check-export DIR [--json]` on the directory
+containing `export.yaml`. It validates the manifest and checks R1–R15 across its
+files. [Atlas CI setup and exit codes](integrations/atlas/README.md)
+
 With `--schema`, every positional argument is a model document, without a pipeline.
 The release containing this command is not published yet; from a Git clone
 containing these commits, install with

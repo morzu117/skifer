@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- (Plan 51.6 A) `skifer atlas check-export DIR [--json]` validates the packaged `atlas-export/v1` schema and checks cross-file rules R1–R15 for Atlas CI.
 - (Plan 51.9 C2) Atlas semantic queries apply the certification policy to open or underfilled periods in the selected entity and time scope. Warning evidence identifies affected pairs while row counts stay private.
 
 - (Plan 51.9 C1) Certified publication records private row counts by expected entity and observed period from the optional `contract.completeness` block. The Atlas export fixture checks the bridge against the manifest with R15.

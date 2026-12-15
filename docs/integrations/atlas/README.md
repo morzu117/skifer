@@ -19,6 +19,25 @@ le pont existera, en conservant les assertions de valeurs.
 Le [contrat d'export Atlas v1](contrat-v1.md) décrit le manifeste strict qui lie
 la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
 
+## Vérifier chaque export dans la CI Atlas
+
+Depuis le checkout Skifer épinglé par la CI, installer les extras `schema` et
+`dialects` pour valider aussi les exports qui contiennent une vue SQL.
+
+```bash
+python -m pip install '.[schema,dialects]'
+skifer atlas check-export "$EXPORT_DIR"
+```
+
+Passer le dossier contenant `export.yaml`. La commande lit le schéma fourni par
+le paquet et contrôle les règles R1 à R15. Le code de sortie vaut `0` pour un
+export valide, `1` pour un écart ou une erreur de lecture ou de validation, et
+`2` pour une erreur d’usage. Chaque écart occupe une ligne `Rn: message`.
+Avec `--json`, la sortie standard contient `valid` et la liste ordonnée
+`violations` (champs `rule` et `message`). Une erreur technique est décrite sur
+la sortie d’erreur. Exécuter également `skifer semantic validate --schema` sur
+les modèles livrés pour contrôler leurs références sémantiques.
+
 ## Seconde fixture — dernier score par ticker et par jour
 
 Sur les 14 cycles synthétiques de skifer-atlas#270, le pipeline de `n03` retient la

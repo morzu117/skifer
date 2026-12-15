@@ -751,6 +751,12 @@ def main() -> None:
         default=".skifer_certification.db",
     )
 
+    atlas_parser = subparsers.add_parser("atlas", help="Validate Atlas exports.")
+    atlas_commands = atlas_parser.add_subparsers(required=True)
+    check_export_parser = atlas_commands.add_parser("check-export", help="Check an atlas-export/v1 directory.")
+    check_export_parser.add_argument("directory", type=Path, metavar="DIR", help="Directory containing export.yaml.")
+    check_export_parser.add_argument("--json", action="store_true", help="Print the validation report as JSON.")
+
     contract_parser = subparsers.add_parser(
         "contract",
         help="Data-contract utilities (Plan 31).",
@@ -817,6 +823,8 @@ def main() -> None:
         sys.exit(run_candidates_command(args))
     elif args.command == "incidents":
         _run_incidents(args)
+    elif args.command == "atlas":
+        sys.exit(run_atlas_check_export(args.directory, as_json=args.json))
     elif args.command == "contract":
         _run_contract(args)
     else:
@@ -2861,6 +2869,45 @@ def _record_candidate_certified(candidate_id: str, model_key: str, models_dir: s
                 store.close()
             except Exception:
                 pass
+
+
+def run_atlas_check_export(directory: Path, *, as_json: bool = False) -> int:
+    """Check one export, preserving the checker's diagnostic order."""
+    import yaml
+
+    from skifer.semantic.atlas_export import check_export, export_file
+
+    violations = []
+    error = None
+    try:
+        import jsonschema
+
+        manifest = yaml.safe_load(export_file(directory, "export.yaml").read_text(encoding="utf-8"))
+        try:
+            violations = check_export(directory, manifest)
+        except jsonschema.ValidationError as exc:
+            error = f"export.yaml: {exc.json_path}: {exc.message}"
+    except ModuleNotFoundError as exc:
+        if exc.name == "jsonschema":
+            error = "Atlas export validation requires jsonschema. Install 'skifer[schema]'."
+        elif exc.name == "sqlglot":
+            error = "SQL view validation requires sqlglot. Install 'skifer[schema,dialects]'."
+        else:
+            error = str(exc)
+    except Exception as exc:
+        error = str(exc)
+
+    valid = error is None and not violations
+    if error is not None:
+        print(error, file=sys.stderr)
+    if as_json:
+        print(json.dumps({"valid": valid, "violations": [
+            {"rule": rule, "message": message} for rule, message in violations
+        ]}, ensure_ascii=False))
+    else:
+        for rule, message in violations:
+            print(f"{rule}: {' '.join(message.splitlines())}")
+    return 0 if valid else 1
 
 
 def run_semantic_schema_validate(model_paths: list[str]) -> int:
