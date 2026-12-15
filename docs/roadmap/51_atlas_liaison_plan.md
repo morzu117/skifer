@@ -647,5 +647,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.0 – 51.2 (`skifer-atlas`, plan Atlas 0047) | Livrés sur branches, sans PR : moteur `v4.2.0` et imports du moteur testés (51.0) ; calendrier fiscal à grains déclarés, plus de troncature au calendrier civil, ADR 0098 (51.1) ; garde SQL prouvé par emplacement (51.2). |
 | 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), sur branche, sans PR. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
-| 51.9 C | À arbitrer avant le brief. Le délai de complétude part de la clôture de la période. Le support du marquage d’une période incomplète reste à choisir. |
+| 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
 | 51.6, 51.10 – 51.17 (hors script de 51.11) | Non commencés |

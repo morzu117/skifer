@@ -14,13 +14,15 @@ l'emporte.
   livre le graphe de skifer-atlas#270, son manifeste et la fixture
   `tests/fixtures/atlas/last_value/`. Les tests DuckDB retrouvent les deux moyennes et les deux
   comptes journaliers de l'auteur, vérifient les refus de réagrégation et la différence entre le
-  modèle original et le modèle livré sous D3. La vue de `n03` reste écrite à la main jusqu'en 51.9.
+  modèle original et le modèle livré sous D3.
+- **51.9 livré** sur la branche locale. A ajoute `keep_rank`, B l’applique au pont de `n03`,
+  C1 certifie les comptes par entité et période et C2 applique la politique à la requête.
+  La preuve nomme les couples incomplets sans divulguer les comptes.
 - **Corrections de la relecture externe** intégrées au plan (§2.2, D4 rouvert, D5, D6, D9, 51.9,
   51.11, 51.16, §12, §13). D6 et D9 arbitrés par Julien le 14 décembre.
 - **skifer-atlas** : lot 0 (51.0 – 51.2) en une PR (#294) ; script de mesure de 51.11 (#297, plan
   Atlas 0048).
-- **Suite** : lancer le script de 51.11 sur le corpus réel, hors dépôt ; réarbitrer D4 sur ce
-  chiffre avant le brief de 51.9 ; puis 51.6 (premier export réel). Règle du 15 décembre : le
+- **Suite** : lancer le script de 51.11 sur le corpus réel, hors dépôt, puis 51.6 (premier export réel). Règle du 15 décembre : le
   moins de PR et de runs de CI possible, une PR par plan ou par pile, gate local d'abord.
 
 ## 0 ter. Mise à jour du 14 décembre 2026, après-midi (historique)

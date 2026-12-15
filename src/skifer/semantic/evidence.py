@@ -199,6 +199,10 @@ class SemanticEvidence:
     execution_duration_seconds: float | None = None
     execution_error_type: str | None = None
 
+    @property
+    def incomplete_periods(self) -> tuple[tuple[str, str], ...]:
+        return self.policy.incomplete_periods or ()
+
     def to_dict(
         self,
         *,
@@ -304,6 +308,12 @@ class SemanticEvidence:
                 self.execution_error_type, "execution_error_type"
             ),
         }
+        if self.policy.incomplete_periods is not None:
+            payload["incomplete_periods"] = []
+            for entity, period in self.incomplete_periods:
+                if not isinstance(entity, str) or not isinstance(period, str):
+                    raise TypeError("Incomplete period evidence requires text entity and period keys.")
+                payload["incomplete_periods"].append({"entity": entity, "period": period})
         if include_sql:
             if self.sql_redacted:
                 # Returning None here would leave the consumer unable to tell

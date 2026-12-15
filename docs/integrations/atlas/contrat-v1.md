@@ -45,7 +45,7 @@ inconnue est une erreur de schéma.
   Ce lien suit les règles de chemin des artefacts et autorise les segments `..`.
 - `completeness` porte dès v1 le dénominateur
   `expected_entities_x_periods`, le nombre de lignes attendu par couple, un seuil
-  et un délai ISO restreint aux jours ou aux heures.
+  dans ]0, 1] et un délai ISO en jours et heures (`P3D`, `PT6H`, `P1DT12H`).
   Le pont déclare `contract.completeness` avec `entity_column`, `period_column`
   et la liste ordonnée `expected_entities`. À la publication certifiée,
   `RowsPerEntityPeriodCheck` conserve dans le store du run le nombre de lignes
@@ -105,8 +105,22 @@ L'additivité est aussi protégée hors de ce contrat :
 `SemanticValidator` refuse une métrique `semi_additive` sans liste non vide
 `non_additive_dimensions`, et le planner exige que ces dimensions soient groupées
 ou épinglées. Depuis 51.7, un modèle marqué Atlas sans `additivity` explicite est
-refusé au chargement. La décision à la requête relève de 51.9 C2. Elle utilisera
-le certificat, la clôture de la période, le délai et le seuil du manifeste.
+refusé au chargement.
+
+À la requête, le moteur applique `completeness` aux couples entité/période
+sélectionnés. Le compte du dernier run promu doit atteindre
+`ceil(threshold × rows_per_entity_period)`. Le lendemain de la fin de période à
+minuit, augmenté du délai, doit être atteint à la date du certificat. Avec un
+grain demandé, la correspondance utilise `value` dans le grain déclaré et
+`start` sur un calendrier historique. Sans grain demandé, la date ISO désigne
+la journée. Le fuseau est celui du calendrier, à défaut celui de la dimension
+de temps, puis UTC.
+
+Un couple incomplet ou des comptes indisponibles donnent `INCOMPLETE_PERIOD`.
+La politique `warn` sert les lignes avec un avertissement et les couples touchés
+dans la preuve. Si aucune période n’est connue, l’avertissement porte sur le
+modèle entier. `enforce` refuse et `supervised` exige une revue humaine avant
+exécution. `off` désactive la lecture du store.
 
 ## Limites
 

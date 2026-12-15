@@ -246,7 +246,7 @@ class QueryResolver:
         date_ref = None
         if plan.date_from or plan.date_to:
             self._validate_date_bounds(plan.date_from, plan.date_to)
-            date_ref = self._planned_date_dimension(plan, models)
+            date_ref = self._planned_date_dimension_for_models(models)
             if plan.calendar_timezone is not None:
                 if date_ref is None:
                     raise SemanticQueryError(
@@ -716,8 +716,8 @@ class QueryResolver:
         return f"{qualifier}.{self._quote_identifier(column)}{predicate}"
 
     @staticmethod
-    def _planned_date_dimension(plan, models: dict):
-        for model_key in plan.required_models:
+    def _planned_date_dimension_for_models(models: dict):
+        for model_key in models:
             for dimension in models[model_key].get("dimensions", []):
                 if dimension.get("type", "").lower() in {
                     "date",

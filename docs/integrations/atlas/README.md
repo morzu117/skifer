@@ -57,8 +57,13 @@ contract:
 seule A a des lignes sur un mois, la certification enregistre zéro pour B sur
 ce mois. Les comptes restent dans le store du run. Au-delà de 10 000 couples,
 le contrôle enregistre une erreur de sévérité `warning` et la promotion peut
-aboutir. La décision à la requête selon le seuil, le délai et la politique de
-certification relève de 51.9 C2.
+aboutir. À la requête, le moteur compare les comptes du dernier run promu au
+seuil du manifeste, et la clôture de la période augmentée du délai à la date
+du certificat. Les filtres d’entité et de temps délimitent les couples touchés.
+Pour une période incomplète ou des comptes indisponibles, `warn` sert toutes
+les lignes de la requête et signale `INCOMPLETE_PERIOD` dans la preuve et la
+provenance. `enforce` refuse la requête et `supervised` demande une revue
+humaine. En `off`, le moteur ne consulte pas le store.
 
 ## 1. Nommer et vérifier la relation de sortie
 

@@ -704,15 +704,21 @@ def test_group_refuses_row_policy(combined, group_provider, policy_model, contex
 @pytest.mark.parametrize("certify_root", [True, False])
 def test_group_certification_covers_preflight_and_joined_source(combined, group_provider, certify_root):
     from skifer.semantic.access_policy import SemanticAccessDenied
-    from tests.test_semantic_certification_gate import MappingStore, StaticStore
+    from unittest.mock import Mock
+    from skifer.observability.certification_store import SqliteCertificationStore
+    from tests.test_atlas_completeness import CLOSE, JAN, counts, promoted
 
     root = "main.atlas_revenu_net"
-    store = MappingStore({root: StaticStore("CERTIFIED").get_certification(root)} if certify_root else {})
+    store = Mock(wraps=SqliteCertificationStore(":memory:"))
+    if certify_root:
+        promoted(store, root, CLOSE, counts(("A", JAN, 1), ("B", JAN, 1)))
     runtime = _publisher(group_provider, group_output=_group_config(), semantic_certification_policy="enforce")
     runtime.certification_store = store
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(group_by=["entites.segment"])),
                           SemanticAccessDenied, "MISSING")
-    assert [dataset for dataset, _ in store.calls] == ([root, root, "main.atlas_entites"] if certify_root else [root])
+    assert [call.args[0] for call in store.get_certification.call_args_list] == (
+        [root, root, "main.atlas_entites"] if certify_root else [root]
+    )
 
 
 @pytest.mark.parametrize(("field", "message"), [("schema", "target_schema"), ("catalog", "catalog")])

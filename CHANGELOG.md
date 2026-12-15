@@ -110,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- (Plan 51.9 C2) Atlas semantic queries apply the certification policy to open or underfilled periods in the selected entity and time scope. Warning evidence identifies affected pairs while row counts stay private.
+
 - (Plan 51.9 C1) Certified publication records private row counts by expected entity and observed period from the optional `contract.completeness` block. The Atlas export fixture checks the bridge against the manifest with R15.
 
 - (Plan 51.9 B) Atlas manifest metrics can declare a positive rank `k` and `direction` in `last_value`, defaulting to 1 and `desc`. Export rule R14 checks the model relation, pipeline build path, rank and first ordering pair against the model pipeline’s `keep_rank`.

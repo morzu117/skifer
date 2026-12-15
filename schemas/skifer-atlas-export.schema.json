@@ -117,8 +117,8 @@
       "type": "object", "additionalProperties": false, "required": ["denominator", "threshold", "delay"],
       "properties": {
         "denominator": {"$ref": "#/definitions/denominator"},
-        "threshold": {"type": "number", "minimum": 0, "maximum": 1},
-        "delay": {"type": "string", "pattern": "^P(\\d+D|T\\d+H)$"}
+        "threshold": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "delay": {"type": "string", "pattern": "^P(\\d+D(T\\d+H)?|T\\d+H)$"}
       }
     },
     "currencyConversion": {

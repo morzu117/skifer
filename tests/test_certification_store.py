@@ -203,6 +203,7 @@ def test_sqlite_get_certification_marks_failed_critical_checks():
     cert = store.get_certification("sales.orders")
 
     assert cert.status == "CERTIFIED"
+    assert cert.run_id == "run-2"
     assert cert.checks_passed is False
 
 
@@ -423,6 +424,7 @@ def test_delta_get_certification_returns_certified_after_promoted_run():
     cert = store.get_certification("sales.orders", "agent_read")
 
     assert cert.status == "CERTIFIED"
+    assert cert.run_id == "run-2"
     assert cert.consumer_class == "agent_read"
     assert cert.certified_at == promoted_at
     assert cert.checks_passed is True

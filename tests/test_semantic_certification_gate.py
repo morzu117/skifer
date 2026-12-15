@@ -1267,3 +1267,17 @@ def test_legacy_view_quotes_hyphenated_catalog(models_dir, semantic_query):
         "SELECT\n    region AS region,\n    SUM(amount) AS revenue\n"
         "FROM `my-catalog`.`gold`.`fact_orders`\nGROUP BY region"
     ]
+
+
+def test_incomplete_period_combines_with_certification_and_override():
+    now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    context = ConsumerContext("reviewer", "dashboard", scopes=frozenset({OVERRIDE_SCOPE}))
+    expired = StaticStore("CERTIFIED", certified_at=now - timedelta(days=2)).get_certification("data")
+    policy = evaluate((expired,), context, "enforce", now, max_age="24h", incomplete=True)
+    assert policy.decision == CertificationDecision.DENY
+    assert policy.reasons == ("EXPIRED", "INCOMPLETE_PERIOD")
+
+    override = CertificationOverride("incident review", "reviewer", "trace", now + timedelta(hours=1))
+    policy = evaluate((None,), context, "supervised", now, override=override, incomplete=True)
+    assert policy.decision == CertificationDecision.REQUIRE_HUMAN
+    assert policy.reasons == ("OVERRIDDEN", "INCOMPLETE_PERIOD")
