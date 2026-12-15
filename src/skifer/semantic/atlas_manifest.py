@@ -139,8 +139,13 @@ def _parse_metric(value) -> AtlasMetric:
         _string(conversion["rate_relation"], f"{field} rate_relation")
         _choice(conversion["rate_date"], f"{field} rate_date", ("period_end", "transaction_date"))
     if "last_value" in metric:
-        # Not read by the engine yet (D4, 51.9), but the closed shape is still enforced.
-        last_value = _object(metric["last_value"], f"{field} last_value", ("relation", "order_by", "as_of"))
+        # Cross-file agreement with the pipeline is checked by the export verifier (R14).
+        last_value = _object(metric["last_value"], f"{field} last_value", ("relation", "order_by", "as_of"),
+                             ("k", "direction"))
+        k = last_value.get("k", 1)
+        if type(k) is not int or k < 1:
+            raise ValueError(f"{field} last_value k must be an integer >= 1")
+        _choice(last_value.get("direction", "desc"), f"{field} last_value direction", ("desc", "asc"))
         _string(last_value["relation"], f"{field} last_value relation")
         _string(last_value["order_by"], f"{field} last_value order_by", _IDENTIFIER)
         _choice(last_value["as_of"], f"{field} last_value as_of", ("period_end",))

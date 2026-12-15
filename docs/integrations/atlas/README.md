@@ -21,7 +21,7 @@ la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
 
 ## Seconde fixture — dernier score par ticker et par jour
 
-Sur les 14 cycles synthétiques de skifer-atlas#270, la vue de `n03` retient la
+Sur les 14 cycles synthétiques de skifer-atlas#270, le pipeline de `n03` retient la
 ligne au `scored_at` le plus récent pour chaque couple `(ticker, day)`.
 À partir de ces lignes, `SemanticEngine` retrouve sur DuckDB les moyennes
 quotidiennes de `n04` (3,6667 et 6,3333) et trois tickers distincts chaque jour.
@@ -34,10 +34,11 @@ Le modèle brut refuse la moyenne par jour sur les cycles. Sur la relation de
 métriques `semi_additive` sur `day`. Le calcul quotidien passe et chaque
 agrégation sur les deux jours est refusée avant SQL.
 
-La vue exprime encore `n03` en SQL écrit à la main. Le point 51.9 doit calculer
-cette règle depuis le graphe sans SQL manuel et élargir D4 à la sélection de la
-ligne de rang *k* dans l’ordre déclaré. Ici, le dernier score correspond au rang 1
-dans l’ordre décroissant de `scored_at`.
+Le pont calcule `day` depuis `demo.scores`, puis `keep_rank` sélectionne le rang 1
+par ticker et jour, dans l’ordre décroissant de `scored_at` avec départage par
+`cycle_id` croissant. DuckDB exécute le SELECT compilé depuis ce pipeline YAML,
+sans SQL écrit à la main pour `n03`. R14 vérifie la correspondance avec le
+`last_value` de chaque métrique du manifeste.
 
 ## 1. Nommer et vérifier la relation de sortie
 

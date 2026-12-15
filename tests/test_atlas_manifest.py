@@ -120,6 +120,19 @@ def test_unexpected_shape_or_wrong_model_identity_has_no_effect(export, path, ne
     _assert_refused(export, "R8")
 
 
+@pytest.mark.parametrize("invalid", [
+    {"k": 0}, {"k": True}, {"k": 1.5}, {"k": "2"}, {"direction": "latest"}, {"extra": "asc"},
+])
+def test_invalid_last_value_rank_is_refused_before_sql(export, invalid):
+    root, _, _ = export
+    manifest = _manifest()
+    manifest["models"][0]["metrics"][0]["last_value"] = {
+        "relation": "r", "order_by": "d", "as_of": "period_end", **invalid,
+    }
+    _write_yaml(root / "export.yaml", manifest)
+    _assert_refused(export, "R8: .*last_value")
+
+
 @pytest.mark.parametrize("change", ["semantic-only", "manifest-only", "additivity", "dimensions", "model-key"])
 def test_model_and_manifest_must_agree_in_both_directions(export, change):
     root, _, _ = export

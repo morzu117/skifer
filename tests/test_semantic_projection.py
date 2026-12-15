@@ -38,6 +38,21 @@ select_final:
     assert fields["source_name"].physical_type == "string"
 
 
+def test_projecting_an_added_column_preserves_its_declared_entity():
+    projected = _project("""
+data_product: {id: sales.orders, version: 1.0.0}
+contract:
+  output: {order_id: {logical_type: identifier, entity: order}}
+tables: [{name: silver.orders}]
+add_columns: [[id, normalized_id, [trim]]]
+select_final: [[normalized_id, order_id]]
+""")
+    field, = projected.fields
+    assert field.entity == "order"
+    assert field.source_fields == ("id",)
+    assert field.transformations == ("trim",)
+
+
 def test_projects_aggregate_types_without_starting_spark():
     projected = _project(
         """

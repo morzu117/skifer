@@ -14,6 +14,7 @@ from sqlglot import exp, parse_one
 import yaml
 
 from skifer.core.capability_matrix import capability
+from skifer.core.ir import ParsedKeepRank
 from skifer.semantic.atlas_manifest import multi_entity_errors, parse_model_entry, parse_scope, valid_relative_path
 from skifer.semantic.calendar import parse_calendar
 
@@ -23,7 +24,7 @@ from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 ROOT = Path(__file__).parents[1]
 FIXTURE = Path(__file__).parent / "fixtures/atlas"
 SCHEMA_PATH = ROOT / "schemas/skifer-atlas-export.schema.json"
-RULE_IDS = {f"R{number}" for number in range(1, 14)}
+RULE_IDS = {f"R{number}" for number in range(1, 15)}
 IDENTIFIER = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -50,6 +51,25 @@ def _unique_index(errors, rule_label, items, key, *, normalize=lambda value: val
         else:
             result[normalized] = item
     return result
+
+
+def _check_last_value(errors, metric, model_entry, build_path, bridge):
+    last_value = metric["last_value"]
+    name = metric["name"]
+    if build_path != "pipeline":
+        _error(errors, "R14", f"{name}: last_value requires the pipeline build path")
+        return
+    try:
+        rank = ParsedKeepRank.from_mapping(bridge.get("keep_rank"))
+    except ValueError as exc:
+        _error(errors, "R14", f"{name}: {exc}")
+        return
+    if rank.k != last_value.get("k", 1):
+        _error(errors, "R14", f"{name}: last_value.k differs from keep_rank.k")
+    if rank.order_by[0] != (last_value["order_by"], last_value.get("direction", "desc")):
+        _error(errors, "R14", f"{name}: last_value order differs from the first keep_rank.order_by pair")
+    if last_value["relation"] != model_entry["relation"]:
+        _error(errors, "R14", f"{name}: last_value.relation differs from the model relation")
 
 
 def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
@@ -203,6 +223,8 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
         semantic_metric_map = {item["name"]: item for item in semantic_model.get("metrics", [])}
         for metric in model_metrics[model_entry["key"]].values():
+            if "last_value" in metric:
+                _check_last_value(errors, metric, model_entry, manifest["build"]["path"], bridge)
             semantic_metric = semantic_metric_map.get(metric["name"])
             if (
                 semantic_metric is None
@@ -217,7 +239,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
         entry = parse_model_entry({**model_entry, "metrics": list(model_metrics[model_entry["key"]].values())})
         errors.extend(multi_entity_errors(scope, entry))
 
-        if manifest["build"]["path"] == "view" and definition_valid:
+        if manifest["build"]["path"] == "view" and "view" in model_entry and definition_valid:
             sql = (root / model_entry["view"]).read_text(encoding="utf-8")
             tree = parse_one(sql, read=manifest["build"]["input_dialect"])
             aliases: dict[str, str] = {}
@@ -593,6 +615,15 @@ def _r13_metric(root, manifest):
     manifest["models"][0]["metrics"].append(deepcopy(manifest["models"][0]["metrics"][0]))
 
 
+def _r14_view(root, manifest):
+    model = manifest["models"][0]
+    model["metrics"][0]["last_value"] = {
+        "relation": model["relation"], "order_by": "mois_fiscal", "as_of": "period_end",
+    }
+    rank = {"partition_by": ["entite"], "order_by": [["mois_fiscal", "desc"]], "tiebreak": [["revenu_net", "asc"]]}
+    _mutate_file(root, manifest, model["pipeline"], lambda bridge: bridge.update(keep_rank=rank))
+
+
 def _r12_verdict(root, manifest):
     next(item for item in manifest["targets"] if item["target"] == "fabric")["capabilities"]["calc:division"] = "supported"
 
@@ -644,6 +675,7 @@ MUTATIONS = [
     pytest.param("R13", _r13_model, id="R13-duplicate-model-key"),
     pytest.param("R13", _r13_entity, id="R13-duplicate-entity-id"),
     pytest.param("R13", _r13_metric, id="R13-duplicate-metric-name"),
+    pytest.param("R14", _r14_view, id="R14-view-path"),
 ]
 
 
@@ -732,6 +764,57 @@ def test_cross_file_rule_mutations_are_isolated(tmp_path, expected, mutate):
 
 def test_mutation_sentinel_covers_every_rule():
     assert {item.values[0] for item in MUTATIONS} == RULE_IDS
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("k", 2), ("order_by", "cycle_id"), ("direction", "asc"), ("relation", "demo.scores"),
+])
+def test_r14_checks_each_metric(field, value):
+    root = FIXTURE / "last_value"
+    manifest = _load(root / "export.yaml")
+    metric = manifest["models"][0]["metrics"][1]
+    metric["last_value"][field] = value
+    (rule, reason), = check_export(root, manifest)
+    assert rule == "R14" and metric["name"] in reason
+
+
+def test_r14_requires_keep_rank(tmp_path):
+    root = _copy_fixture(tmp_path) / "last_value"
+    manifest = _load(root / "export.yaml")
+    _mutate_file(root, manifest, "bridge.yaml", lambda bridge: bridge.pop("keep_rank"))
+    assert [rule for rule, _ in check_export(root, manifest)] == ["R14", "R14"]
+
+
+def test_r14_reports_view_path_even_if_the_view_reference_is_missing():
+    root = FIXTURE / "last_value"
+    manifest = _load(root / "export.yaml")
+    manifest["build"] = {"path": "view", "input_dialect": "duckdb"}
+    assert [rule for rule, _ in check_export(root, manifest)] == ["R1", "R14", "R14"]
+
+
+def test_r14_accepts_legacy_last_value_and_explicit_rank(tmp_path):
+    root = _copy_fixture(tmp_path) / "last_value"
+    manifest = _load(root / "export.yaml")
+    metrics = manifest["models"][0]["metrics"]
+    for metric in metrics:
+        del metric["last_value"]["k"], metric["last_value"]["direction"]
+    assert check_export(root, manifest) == []
+
+    for metric in metrics:
+        metric["last_value"].update(k=2, direction="asc")
+    _mutate_file(root, manifest, "bridge.yaml", lambda bridge: bridge["keep_rank"].update(
+        k=2, order_by=[["scored_at", "asc"], ["score", "desc"]],
+    ))
+    assert check_export(root, manifest) == []
+
+
+@pytest.mark.parametrize(("field", "value"), [("k", 0), ("k", True), ("k", 1.5), ("direction", "latest")])
+def test_schema_refuses_invalid_last_value_rank(field, value):
+    manifest = _load(FIXTURE / "last_value/export.yaml")
+    manifest["models"][0]["metrics"][0]["last_value"][field] = value
+    with pytest.raises(jsonschema.ValidationError) as error:
+        jsonschema.Draft7Validator(_load(SCHEMA_PATH)).validate(manifest)
+    assert tuple(error.value.absolute_path) == ("models", 0, "metrics", 0, "last_value", field)
 
 
 @pytest.mark.parametrize(

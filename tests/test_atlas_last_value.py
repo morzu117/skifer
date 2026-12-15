@@ -1,4 +1,5 @@
 """Contract and value tests for the synthetic last-score example from skifer-atlas#270."""
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import yaml
 from skifer.cli import run_semantic_schema_validate
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import parse_schema
+from skifer.core.sql_compiler import compile_select
 from skifer.semantic.output_projection import OutputProjector
 from skifer.semantic.resolver import SemanticQuery, SemanticQueryError
 from skifer.semantic.semantic import SemanticEngine
@@ -25,6 +27,13 @@ def test_kpi_reference_is_frozen_and_d1_only_renames_calendar():
     original = (ROOT / "kpi/avg-last-score.yaml").read_bytes()
     assert hashlib.sha256(original).hexdigest() == "029e25be641e903136f7ef6f92cb93cca6a8ff171cf05260821beee72def3ccc"
     assert (ROOT / "kpi/avg-last-score-d1.yaml").read_bytes() == original.replace(b"civil-et", b"civil_et")
+
+
+def test_synthetic_tiebreak_matches_source_order_and_breaks_no_ties():
+    with (ROOT / "data/demo.scores.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [int(row["cycle_id"]) for row in rows] == list(range(1, 15))
+    assert len({(row["ticker"], row["scored_at"][:10], row["scored_at"]) for row in rows}) == len(rows)
 
 
 def test_export_and_additivity_mutation():
@@ -47,10 +56,12 @@ def backend():
         connection.execute("CREATE SCHEMA demo")
         connection.execute(
             "CREATE TABLE demo.scores AS SELECT ticker, CAST(scored_at AS TIMESTAMP) AS scored_at, "
-            "CAST(score AS DOUBLE) AS score FROM read_csv_auto(?)",
+            "CAST(score AS DOUBLE) AS score, cycle_id FROM read_csv_auto(?)",
             [str(ROOT / "data/demo.scores.csv")],
         )
-        connection.execute((ROOT / "views/scores_daily_last.sql").read_text())
+        bridge = parse_to_ir(parse_schema((ROOT / "bridge.yaml").read_text()))
+        relation = f"{bridge.sink['schema']}.{bridge.sink['table']}"
+        connection.sql(compile_select(bridge, dialect="duckdb")).to_table(relation)
         yield DuckBackend(connection)
 
 
@@ -63,8 +74,8 @@ def test_bridge_projects_the_last_score_rows(backend):
     schema = parse_to_ir(parse_schema((ROOT / "bridge.yaml").read_text()))
     projection = OutputProjector().project(schema)
     assert projection.is_complete
-    view_columns = backend.connection.execute("DESCRIBE demo.scores_daily_last").fetchall()
-    assert [field.name for field in projection.fields] == [column[0] for column in view_columns]
+    table_columns = backend.connection.execute("DESCRIBE demo.scores_daily_last").fetchall()
+    assert [field.name for field in projection.fields] == [column[0] for column in table_columns]
     model = yaml.safe_load((ROOT / "models/scores_daily_last.yaml").read_text())
     result = SemanticValidator().validate_against_projection(
         model, projection, contract_output=[field.name for field in schema.contract_output],

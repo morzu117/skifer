@@ -3,7 +3,7 @@ models:
     key: scores_daily_last
     layer: gold
     table: demo.scores_daily_last
-    description: Each ticker's last score of the day in the named view for Atlas node n03.
+    description: Each ticker's last score of the day in the pipeline output for Atlas node n03.
     metadata: {delivered_by: atlas-export/v1, atlas_manifest: ../export.yaml}
     entities:
       - {name: ticker_day, type: primary, key: [ticker, day]}

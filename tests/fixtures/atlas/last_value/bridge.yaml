@@ -14,14 +14,21 @@ semantic:
   dimensions: [day, entite]
   default_time_dimension: day
 tables:
-- name: demo.scores_daily_last
-  alias: scores_daily_last
+- name: demo.scores
+  alias: scores
+add_columns:
+- [scored_at, day, [cast:date]]
+keep_rank:
+  partition_by: [ticker, day]
+  order_by: [[scored_at, desc]]
+  tiebreak: [[cycle_id, asc]]
+  k: 1
 select_final:
 - [ticker, ticker]
 - [day, day]
 - [score, score]
-- [entite, entite]
+- [literal:demo, entite]
 sink:
   type: delta
-  schema: gold
+  schema: demo
   table: scores_daily_last
