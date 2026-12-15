@@ -1508,10 +1508,10 @@ class SparkBackend:
     # ------------------------------------------------------------------
 
     def row_number_over(
-        self, df: Any, partition_by: list[str], order_by: list[dict]
+        self, df: Any, partition_by: list[str], order_by: list[dict], *, output: str = "_rn"
     ) -> Any:
         """
-        Adds a '_rn' column with row_number over the specified window.
+        Adds row_number over the specified window.
 
         Args:
             df: Input DataFrame.
@@ -1519,7 +1519,7 @@ class SparkBackend:
             order_by (list[dict]): List of {"field": col_name, "order": "asc"|"desc"}.
 
         Returns:
-            DataFrame with '_rn' column appended.
+            DataFrame with the named output column appended (default: '_rn').
         """
         partition_cols = [F.col(c) for c in partition_by]
         order_cols = [
@@ -1527,7 +1527,7 @@ class SparkBackend:
             for o in order_by
         ]
         window_spec = Window.partitionBy(*partition_cols).orderBy(*order_cols)
-        return df.withColumn("_rn", F.row_number().over(window_spec))
+        return df.withColumn(output, F.row_number().over(window_spec))
 
     # ------------------------------------------------------------------
     # When / Otherwise

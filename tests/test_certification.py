@@ -615,3 +615,28 @@ def test_a_redefined_grain_is_breaking_across_the_rebuild():
     assert diff.added == () and diff.removed == ()
     assert diff.grain_changed == (("order_id",), ("order_date",))
     assert diff.breaking
+
+
+@pytest.mark.parametrize("change", [
+    {"entity_column": "net_revenue"}, {"period_column": "order_id"},
+    {"expected_entities": ["B", "A"]}, {"expected_entities": ["A"]},
+])
+def test_completeness_hash_and_breaking_diff_survive_store_roundtrip(change):
+    import yaml
+    from skifer.observability.certification import schema_from_definition
+
+    def definition(block):
+        document = yaml.safe_load(BASE_YAML)
+        document["contract"]["completeness"] = block
+        return _contract(yaml.safe_dump(document, sort_keys=False))
+
+    legacy = _contract(BASE_YAML)
+    assert legacy.definition_hash == "36287249d14bec0b9b783b5e29f86c6599b14db58f45fbf12f91063e3f0b097f"
+    block = {"entity_column": "order_id", "period_column": "net_revenue", "expected_entities": ["A", "B"]}
+    baseline, changed = definition(block), definition({**block, **change})
+    assert json.loads(baseline.canonical_json)["contract"]["completeness"] == block
+    assert len({legacy.definition_hash, baseline.definition_hash, changed.definition_hash}) == 3
+    for old, new in [(legacy, baseline), (baseline, legacy), (baseline, changed)]:
+        diff = diff_contracts(schema_from_definition(old), schema_from_definition(new))
+        assert diff.completeness_changed and diff.breaking
+    assert not diff_contracts(schema_from_definition(baseline), schema_from_definition(baseline)).breaking

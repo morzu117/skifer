@@ -55,6 +55,7 @@ class PolicyEvaluation:
     decision: CertificationDecision
     reasons: tuple[str, ...]
     evaluated_at: datetime
+    incomplete_periods: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -232,6 +233,9 @@ def evaluate(
     override: CertificationOverride | None = None,
     max_age: str | None = None,
     count_warning: bool = True,
+    *,
+    incomplete: bool = False,
+    incomplete_periods: tuple[tuple[str, str], ...] | None = None,
 ) -> PolicyEvaluation:
     if mode not in {"off", "warn", "enforce", "supervised"}:
         raise ValueError(f"Invalid semantic certification policy: {mode}")
@@ -255,7 +259,8 @@ def evaluate(
                 override.reason,
                 [value.dataset for value in certifications if value is not None],
             )
-        return PolicyEvaluation(CertificationDecision.ALLOW, ("OVERRIDDEN",), now)
+        if not incomplete or mode == "off":
+            return PolicyEvaluation(CertificationDecision.ALLOW, ("OVERRIDDEN",), now, incomplete_periods)
     if mode == "off":
         return PolicyEvaluation(CertificationDecision.ALLOW, (), now)
     max_age_delta = _parse_duration(max_age) if max_age is not None else None
@@ -266,11 +271,15 @@ def evaluate(
             reason := _reason_for(value, now=now, max_age_delta=max_age_delta)
         ) is not None
     )
+    if override is not None:
+        bad = ("OVERRIDDEN",)
+    if incomplete:
+        bad += ("INCOMPLETE_PERIOD",)
     if not bad:
-        return PolicyEvaluation(CertificationDecision.ALLOW, (), now)
+        return PolicyEvaluation(CertificationDecision.ALLOW, (), now, incomplete_periods)
     decision = {
         "warn": CertificationDecision.WARN,
         "enforce": CertificationDecision.DENY,
         "supervised": CertificationDecision.REQUIRE_HUMAN,
     }[mode]
-    return PolicyEvaluation(decision, bad, now)
+    return PolicyEvaluation(decision, bad, now, incomplete_periods)

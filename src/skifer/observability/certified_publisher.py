@@ -60,6 +60,7 @@ class SparkPublicationChecks:
         checks.FreshnessCheck, checks.DataFreshnessCheck, checks.LoadFreshnessCheck,
         checks.VolumeCheck, checks.VolumeVariationCheck, checks.SchemaDriftCheck,
         checks.CustomSqlCheck, checks.ViolationCountCheck,
+        checks.RowsPerEntityPeriodCheck,
     })
 
     @classmethod
@@ -308,6 +309,7 @@ def _preflight_policies(parsed: ParsedSchema, publisher: CertifiedPublisher) -> 
 
 
 @authoring_run_boundary
+@checks._collect_publication_counts()
 def publish_certified(
     parsed: ParsedSchema, *, target_fqn: str, run_id: str, publisher: CertifiedPublisher,
     monitor, store: CertificationStore,

@@ -19,6 +19,7 @@ FABRIC_ALLOWED_NODE_CLASSES = frozenset({
     "Group", "Having", "Identifier", "If", "In", "Intersect", "Is", "Join",
     "LT", "LTE", "Length", "Like", "Limit", "Literal", "Lower", "Max", "Min",
     "NEQ", "Not", "Null", "Or", "Order", "Ordered", "Paren", "Round", "Select",
+    "RowNumber", "Window",
     "Star", "Stddev", "Subquery", "Substring", "Sum", "Table", "TableAlias",
     "Trim", "TryCast", "Union", "Upper", "Var", "Variance", "Where", "With",
 })
@@ -52,6 +53,7 @@ FABRIC_FUNCTION_ARITIES = {
     "LOWER": frozenset({1}),
     "MAX": frozenset({1}),
     "MIN": frozenset({1}),
+    "ROW_NUMBER": frozenset({0}),
     "ROUND": frozenset({2, 3}),
     "STDEV": frozenset({1}),
     "SUBSTRING": frozenset({3}),
@@ -283,6 +285,21 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
             _fabric_refuse("SUBSTRING start")
         if length is not None and not _fabric_is_integer_literal(length, exp, minimum=0):
             _fabric_refuse("SUBSTRING length")
+    for window in statement.find_all(exp.Window):
+        order = window.args.get("order")
+        if not (
+            isinstance(window.this, exp.RowNumber)
+            and window.args.get("partition_by")
+            and all(isinstance(col, exp.Column) for col in window.args["partition_by"])
+            and order and len(order.expressions) >= 2
+            and all(isinstance(term.this, exp.Column) for term in order.expressions)
+            and not window.args.get("alias")
+            and not window.args.get("spec")
+        ):
+            _fabric_refuse("window outside keep_rank")
+    for number in statement.find_all(exp.RowNumber):
+        if not isinstance(number.parent, exp.Window):
+            _fabric_refuse("ROW_NUMBER without a window")
     for distinct in statement.find_all(exp.Distinct):
         if isinstance(distinct.parent, exp.AggFunc) and len(distinct.expressions) != 1:
             _fabric_refuse("aggregate DISTINCT arity")

@@ -14,7 +14,7 @@ from skifer.observability.certification import ContractDefinition
 from skifer.observability.certification import diff_contracts, schema_from_definition
 from skifer.observability.certification_store import RunEvent, StoredCheckResult, next_run_event_time
 from skifer.observability.certification_store import ValidationRecord
-from skifer.observability.checks import CheckStatus
+from skifer.observability.checks import CheckStatus, _collect_publication_counts, _stored_actual_value
 from skifer.observability.openlineage import emit_run_event_best_effort
 from skifer.observability.quarantine import quarantine_staging
 from skifer.observability.tracing import (
@@ -528,6 +528,7 @@ def stage_dataframe(backend, run: PublicationRun, definition: ContractDefinition
     return PublicationRun(run.run_id, run.target_fqn, run.staging_fqn, RunState.STAGED)
 
 
+@_collect_publication_counts()
 def validate_staging(monitor, store, run, schema_dict, definition):
     """Persist the expected checks, their results, and a completion marker."""
     # No span here: DataMonitor already emits skifer.contract.evaluate, and
@@ -548,7 +549,7 @@ def persist_validation_report(report, store, run, definition):
             scope=result.contract.scope,
             severity=result.severity,
             status=result.status,
-            actual_value=str(result.actual_value) if result.actual_value is not None else None,
+            actual_value=_stored_actual_value(result),
             expected_value=str(result.expected_value) if result.expected_value is not None else None,
             message=result.message,
         )

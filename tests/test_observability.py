@@ -1603,3 +1603,32 @@ def test_count_check_quotes_fqn(spark, fqn, parts, check, alias, count):
         quoted = ".".join(f"{quote}{part}{quote}" for part in parts)
         condition = f" WHERE {quote}amount{quote} IS NULL" if alias == "null_count" else ""
         sql_method.assert_called_once_with(f"SELECT COUNT(*) AS {alias} FROM {quoted}{condition}")
+
+
+def test_entity_period_counts_are_private_and_backend_errors_are_redacted():
+    from unittest.mock import Mock
+    from skifer.observability.checks import (
+        CheckStatus, RowsPerEntityPeriodCheck, _collect_publication_counts,
+        _stored_actual_value, evaluate_with_connector,
+    )
+    from skifer_duckdb import DuckDBConnector
+
+    entity = "l'été\\"
+    check = RowsPerEntityPeriodCheck("facts", entity_column="e", period_column="p", expected_entities=[entity])
+    assert check._max_pairs == 10_000
+    with DuckDBConnector() as connector:
+        connector.execute_sql("CREATE TABLE facts(e VARCHAR, p INTEGER)")
+        connector.connection.executemany("INSERT INTO facts VALUES (?, ?)", [(entity, 7), (entity, None)])
+        assert evaluate_with_connector(check, connector, "facts").status is CheckStatus.SKIPPED
+        with _collect_publication_counts():
+            result = evaluate_with_connector(check, connector, "facts")
+            assert result.status is CheckStatus.PASS and result.actual_value is None
+            import json
+            assert json.loads(_stored_actual_value(result)) == [{"entity": entity, "period": "7", "rows": 1}]
+
+    backend = Mock()
+    backend.sql.side_effect = ValueError("private backend diagnostic")
+    with _collect_publication_counts():
+        error = check.evaluate(backend, "facts")
+        assert error.status is CheckStatus.ERROR and _stored_actual_value(error) is None
+        assert error.message == "Entity-period counts unavailable."

@@ -1,7 +1,7 @@
 """Append-only persistence for Plan 29 certification events."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
@@ -71,6 +71,8 @@ class Certification:
     definition_hash: str | None
     certified_at: datetime | None
     checks_passed: bool = True
+    # Locator for the promoted run’s checks. Preserve certification value equality.
+    run_id: str | None = field(default=None, compare=False, repr=False)
 
 
 class CertificationStore(Protocol):
@@ -353,7 +355,8 @@ class SqliteCertificationStore:
             )
         return Certification(dataset, consumer_class, "CERTIFIED" if event else "UNCERTIFIED",
                              event.contract_version if event else None, event.definition_hash if event else None,
-                             event.occurred_at if event else None, checks_passed=checks_passed)
+                             event.occurred_at if event else None, checks_passed=checks_passed,
+                             run_id=event.run_id if event else None)
 
     def list_history(self, dataset: str, limit: int = 50) -> list[RunEvent]:
         rows = self._conn.execute(
@@ -600,7 +603,8 @@ class DeltaCertificationStore:
             )
         return Certification(dataset, consumer_class, "CERTIFIED" if event else "UNCERTIFIED",
                              event.contract_version if event else None, event.definition_hash if event else None,
-                             event.occurred_at if event else None, checks_passed=checks_passed)
+                             event.occurred_at if event else None, checks_passed=checks_passed,
+                             run_id=event.run_id if event else None)
 
     def list_history(self, dataset: str, limit: int = 50) -> list[RunEvent]:
         rows = self.backend.list_certification_history(self.schema, dataset, limit)

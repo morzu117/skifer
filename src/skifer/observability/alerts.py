@@ -17,6 +17,7 @@ from typing import Any
 from urllib import request as urllib_request
 
 from skifer.observability.best_effort import warn_best_effort
+from skifer.observability.checks import RowsPerEntityPeriodCheck
 from skifer.observability.monitor import MonitorReport
 
 
@@ -63,6 +64,7 @@ class AlertDispatcher:
         failures = [
             r for r in report.failures()
             if self._SEVERITY_RANK.get(r.severity, 1) >= min_rank
+            and getattr(r.contract, "check_type", type(r.contract).__name__) != RowsPerEntityPeriodCheck.__name__
         ]
 
         if not failures:

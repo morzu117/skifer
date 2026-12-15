@@ -12,20 +12,21 @@ provenance:
     sql_parser: {name: sqlglot, version: "30.39.0"}
 artifacts:
 - {path: kpi/avg-last-score-d1.yaml, role: definition, sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02}
-- {path: views/scores_daily_last.sql, role: view, sha256: 1edf6dca713e9fbf400f094309be468845a760898cce47db4d90e08d43559603}
-- {path: models/scores_daily_last.yaml, role: semantic_model, sha256: 43431883f151b89b223bf4e78e626b67a76d67459be5fbd41bc2fdddb0f1a322}
-- {path: bridge.yaml, role: pipeline, sha256: 4684744c52d39cba530661be37d765ad7f2fc042d61c07c46a70e050cb79abda}
+- {path: models/scores_daily_last.yaml, role: semantic_model, sha256: 1377bae90f5bb5d72771deb8d0bef7a066166d8f53f977d9652a5c90670dd5f5}
+- {path: bridge.yaml, role: pipeline, sha256: 18d0b0dda53504dfdb8b3f99f4342cfb5be166276b68b563b79bf82b48f3cb7b}
 - {path: calendars/civil_et.yaml, role: calendar, sha256: 3489e8f5659b566959fb36a2b92bb4e7dd207f759cc0941c7179d3fc232c61e6}
-build: {path: view, input_dialect: duckdb}
+build: {path: pipeline}
 targets:
 - target: duckdb
   capabilities:
     agg:avg: conditional
     agg:count_distinct: supported
+    window:row_number: supported
 - target: fabric
   capabilities:
     agg:avg: conditional
     agg:count_distinct: conditional
+    window:row_number: conditional
 calendars:
 - {key: civil_et, path: calendars/civil_et.yaml}
 scope:
@@ -37,7 +38,6 @@ models:
 - key: scores_daily_last
   kpi: avg-last-score
   model: models/scores_daily_last.yaml
-  view: views/scores_daily_last.sql
   pipeline: bridge.yaml
   relation: demo.scores_daily_last
   time_dimension: day
@@ -53,8 +53,10 @@ models:
     additivity: semi_additive
     non_additive_dimensions: [day]
     multi_entity: combine_results
+    last_value: {relation: demo.scores_daily_last, order_by: scored_at, as_of: period_end, k: 1, direction: desc}
   - name: tickers_scored
     unit: count
     additivity: semi_additive
     non_additive_dimensions: [day]
     multi_entity: combine_results
+    last_value: {relation: demo.scores_daily_last, order_by: scored_at, as_of: period_end, k: 1, direction: desc}

@@ -1312,3 +1312,37 @@ class TestStarOverRenamedJoinKeys:
     ])
     def test_other_shapes_still_compile(self, join, projection):
         assert _compile(_two_tables(join, projection)).startswith("WITH")
+
+
+@pytest.mark.parametrize("target,reader", [
+    ("databricks", "spark"), ("duckdb", "duckdb"), ("snowflake", "snowflake"), ("fabric", "fabric"),
+])
+def test_keep_rank_renders_an_outer_filter_on_the_full_order(target, reader):
+    import sqlglot
+    from sqlglot import exp
+    from tests.test_schema_loader import _RANK_FIELDS, _rank_schema
+
+    parsed = parse_to_ir(_rank_schema({**_RANK_FIELDS, "k": 2}))
+    query = sqlglot.parse_one(compile_select(parsed, dialect=target), read=reader)
+    assert query.named_selects == ["score"]
+    assert query.find(exp.Qualify) is None
+    window = query.find(exp.Window)
+    assert isinstance(window.this, exp.RowNumber)
+    assert [col.name for col in window.args["partition_by"]] == ["ticker", "day"]
+    assert [(term.this.name, bool(term.args.get("desc"))) for term in window.args["order"].expressions] == [
+        ("scored_at", True), ("cycle_id", False),
+    ]
+    assert window.find_ancestor(exp.Select) is not query
+    predicate = query.args["where"].this
+    assert isinstance(predicate, exp.EQ)
+    assert predicate.this.name == window.parent.alias == "_skifer_keep_rank"
+    assert predicate.expression.this == "2"
+
+
+def test_compiler_refuses_keep_rank_with_keep_all_columns():
+    from tests.test_schema_loader import _RANK_FIELDS, _rank_schema
+
+    parsed = parse_to_ir(_rank_schema(_RANK_FIELDS))
+    parsed.keep_all_columns = True
+    with pytest.raises(SqlCompilationError, match="keep_all_columns: true"):
+        compile_select(parsed)

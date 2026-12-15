@@ -117,8 +117,8 @@
       "type": "object", "additionalProperties": false, "required": ["denominator", "threshold", "delay"],
       "properties": {
         "denominator": {"$ref": "#/definitions/denominator"},
-        "threshold": {"type": "number", "minimum": 0, "maximum": 1},
-        "delay": {"type": "string", "pattern": "^P(\\d+D|T\\d+H)$"}
+        "threshold": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "delay": {"type": "string", "pattern": "^P(\\d+D(T\\d+H)?|T\\d+H)$"}
       }
     },
     "currencyConversion": {
@@ -127,7 +127,11 @@
     },
     "lastValue": {
       "type": "object", "additionalProperties": false, "required": ["relation", "order_by", "as_of"],
-      "properties": {"relation": {"type": "string"}, "order_by": {"$ref": "#/definitions/identifier"}, "as_of": {"const": "period_end"}}
+      "properties": {
+        "relation": {"type": "string"}, "order_by": {"$ref": "#/definitions/identifier"}, "as_of": {"const": "period_end"},
+        "k": {"type": "integer", "minimum": 1, "default": 1},
+        "direction": {"enum": ["desc", "asc"], "default": "desc"}
+      }
     },
     "metric": {
       "type": "object", "additionalProperties": false,

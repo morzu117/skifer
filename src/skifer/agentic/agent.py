@@ -374,6 +374,7 @@ class GenBIAgent:
                             model_key,
                             model_full,
                             consumer_context,
+                            semantic_query=semantic_query,
                         )
                     )
             except SemanticAccessDenied as exc:

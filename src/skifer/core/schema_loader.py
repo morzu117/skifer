@@ -15,6 +15,7 @@ import yaml
 
 from skifer.core.constants import (
     CLASSIFICATION_LEVELS,
+    KEEP_RANK_COLUMN,
     DEFAULT_CONTRACT_STATUS,
     DEFAULT_STREAMING_TRIGGER,
     MATERIALIZATION_ALLOWED_KEYS,
@@ -25,7 +26,7 @@ from skifer.core.constants import (
     VALID_SOURCE_TYPES,
     VALID_STREAMING_SOURCE_TYPES,
 )
-from skifer.core.ir import _normalise_join_type
+from skifer.core.ir import ParsedCompleteness, _normalise_join_type
 from skifer.core.op_catalog import (
     AGGREGATE_FUNCTIONS,
     FILTER_OPERATORS,
@@ -47,6 +48,7 @@ _DATA_PRODUCT_ALLOWED_KEYS = frozenset({"id", "version", "owner", "description",
 _OWNER_ALLOWED_KEYS = frozenset({"team", "steward", "domain", "contact"})
 _CONTRACT_ALLOWED_KEYS = frozenset(
     {
+        "completeness",
         "grain",
         "output",
         "status",
@@ -915,6 +917,19 @@ def _normalize_agent_ready_metadata(schema_dict: dict) -> None:
                             f"Explicit outputs: {sorted(explicit_outputs)}"
                         )
 
+            if "completeness" in contract:
+                try:
+                    completeness = ParsedCompleteness.from_mapping(contract["completeness"])
+                except ValueError as exc:
+                    errors.append(str(exc))
+                else:
+                    outputs = _known_observability_output_columns(schema_dict)
+                    if outputs is None:
+                        outputs = output_names
+                    for column in (completeness.entity_column, completeness.period_column):
+                        if column not in outputs:
+                            errors.append(f"  [contract.completeness] column '{column}' is absent from the output.")
+
             grain = contract.get("grain", [])
             if "grain" in contract and not isinstance(grain, list):
                 errors.append("  [contract.grain] must be a list of output field names.")
@@ -1008,6 +1023,8 @@ def _normalize_agent_ready_metadata(schema_dict: dict) -> None:
                     "output": normalized_output,
                     "status": normalized_status,
                 }
+                if "completeness" in contract:
+                    normalized_contract["completeness"] = contract["completeness"]
                 if "grain" in contract:
                     normalized_contract["grain"] = normalized_grain
                 if "reviewers" in contract:
@@ -1765,6 +1782,17 @@ def _normalize_schema(
     allow_raw_sql=False,
 ):
     """Apply all normalizations to a parsed schema dict."""
+    if "keep_rank" in schema_dict:
+        from skifer.core.ir import ParsedKeepRank
+
+        ParsedKeepRank.from_mapping(schema_dict["keep_rank"])
+        if schema_dict.get("keep_all_columns"):
+            raise ValueError("[keep_rank] keep_all_columns: true requires passing every column through")
+        if not (schema_dict.get("select_final") or schema_dict.get("aggregate")):
+            raise ValueError("[keep_rank] an explicit non-empty select_final or aggregate is required")
+        if any(table.get("streaming") for table in schema_dict.get("tables", [])):
+            raise ValueError("[keep_rank] streaming: true is incompatible with row ranking")
+
     # Validate mutual exclusion before normalization
     if schema_dict.get("keep_all_columns") and "select_final" in schema_dict:
         raise ValueError("'keep_all_columns' and 'select_final' are mutually exclusive.")
@@ -1956,6 +1984,15 @@ def _normalize_schema(
     # Declarative aggregations (Plan 28) — before materialization so the
     # aggregate block is already normalized for the cross-validations below.
     _normalize_aggregate(schema_dict)
+    if "keep_rank" in schema_dict:
+        added = [
+            field["target"] if isinstance(field, dict) else field[1]
+            for field in schema_dict.get("add_columns") or ()
+            if isinstance(field, dict) or (isinstance(field, (list, tuple)) and len(field) > 1)
+        ]
+        for name in [*(_explicit_output_names(schema_dict) or ()), *added]:
+            if isinstance(name, str) and name.casefold() == KEEP_RANK_COLUMN:
+                raise ValueError(f"[keep_rank] reserved output column {name!r}")
 
     # Declarative observability checks run on the final output, so validate
     # their columns only after output projection and aggregation normalization.

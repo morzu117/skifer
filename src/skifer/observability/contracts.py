@@ -23,6 +23,7 @@ from skifer.core.schema_loader import _known_observability_output_columns
 from skifer.observability.checks import (
     DataContract,
     NullCheck,
+    RowsPerEntityPeriodCheck,
     UniqueCheck,
     TypeCheck,
     FilterInvariantCheck,
@@ -128,6 +129,10 @@ class ContractExtractor:
         if observability_cfg:
             obs_contracts = self._extract_observability(first_table_fqn, observability_cfg, schema_dict)
             contracts.extend(obs_contracts)
+
+        completeness = (schema_dict.get("contract") or {}).get("completeness")
+        if completeness is not None:
+            contracts.append(RowsPerEntityPeriodCheck(table=first_table_fqn, **completeness))
 
         sla = (schema_dict.get("contract") or {}).get("sla") or {}
         max_latency = sla.get("max_latency")

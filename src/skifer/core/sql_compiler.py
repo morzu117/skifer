@@ -523,6 +523,8 @@ def compile_measure(measure: Any) -> str:
 
 def _reject_uncompilable(parsed: ParsedSchema) -> None:
     """Raise SqlCompilationError for every construct with no faithful SQL form."""
+    if parsed.keep_rank and (parsed.keep_all_columns or not (parsed.select_final or parsed.aggregate)):
+        raise SqlCompilationError("[keep_rank] requires select_final or aggregate and refuses keep_all_columns: true")
     if parsed.business_rules:
         raise SqlCompilationError(
             f"Python business_rules {list(parsed.business_rules)} cannot be compiled to SQL. "
@@ -762,6 +764,8 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
     filters(parsed.where)
     for group in parsed.where_groups:
         filters(group)
+    if parsed.keep_rank:
+        keys.add("window:row_number")
     columns(parsed.select_final)
     columns(parsed.add_columns)
     if parsed.aggregate:
@@ -867,6 +871,90 @@ def compile_select(
         _calc_division_marker.reset(token)
 
 
+def _projection_inputs(spec):
+    """Columns read by a closed projection. None means a legacy opaque SQL expression."""
+    def calc_inputs(node):
+        if node.kind == "column":
+            return {node.value}
+        return set().union(*(calc_inputs(child) for child in node.children))
+
+    def inputs(op, current):
+        if op.name in ("then", "else") and op.args:
+            return inputs(_parse_op(",".join(op.args)), current)
+        if op.name == "expr":
+            return None
+        if op.name == "calc":
+            return calc_inputs(op.calc)
+        if op.name == "col" and op.args:
+            return {op.args[0]}
+        if op.name in ("lit", "bool"):
+            return set()
+        return current
+
+    current = {spec.source} if spec.source else set()
+    if spec.is_conditional:
+        branches = [inputs(clause.then, current) for clause in spec.when_chain]
+        if spec.otherwise:
+            branches.append(inputs(spec.otherwise, current))
+        return None if None in branches else current.union(*branches)
+    for op in spec.ops:
+        current = inputs(op, current)
+    return current
+
+
+def _rank_source(parsed, join_tree, where_clause, add_columns):
+    """Carry only the inputs needed above each derived table, including sequential additions."""
+    from skifer.core.constants import KEEP_RANK_COLUMN
+
+    rank = parsed.keep_rank
+    if parsed.aggregate:
+        needed = set(parsed.aggregate.group_by)
+        needed.update(m.source for m in parsed.aggregate.measures if m.source != "*")
+    else:
+        inputs = [_projection_inputs(spec) for spec in parsed.select_final]
+        needed = None if None in inputs else set().union(*inputs)
+
+    helper = quote_ident(KEEP_RANK_COLUMN)
+    partition = ", ".join(quote_ident(col) for col in rank.partition_by)
+    ordering = ", ".join(
+        f"{quote_ident(col)} {direction.upper()}" for col, direction in rank.order_by + rank.tiebreak
+    )
+    window = f"ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY {ordering}) AS {helper}"
+    ranked_columns = ["*"] if needed is None else [quote_ident(col) for col in sorted(needed)]
+    if needed is not None:
+        if KEEP_RANK_COLUMN in {col.casefold() for col in needed}:
+            raise SqlCompilationError(f"[keep_rank] output references reserved column {KEEP_RANK_COLUMN!r}")
+        needed.update(rank.partition_by)
+        needed.update(col for col, _ in rank.order_by + rank.tiebreak)
+
+    stages = []
+    for spec, expression in reversed(list(zip(parsed.add_columns, add_columns))):
+        if needed is None:
+            carried = ["*"]
+        else:
+            needed = {col for col in needed if col.casefold() != spec.target.casefold()}
+            carried = [quote_ident(col) for col in sorted(needed)]
+            dependencies = _projection_inputs(spec)
+            needed = None if dependencies is None else needed | dependencies
+        stages.append(", ".join([*carried, expression]))
+    for index, projection in enumerate(reversed(stages)):
+        join_tree = (
+            f"(SELECT {projection} FROM {join_tree}{where_clause}) "
+            f"AS {quote_ident(f'_skifer_added_{index}')}"
+        )
+        where_clause = ""
+
+    projection = ", ".join([window, *ranked_columns])
+    ranked = f"(SELECT {projection} FROM {join_tree}{where_clause}) AS {quote_ident('_skifer_ranked')}"
+    predicate = f"\nWHERE {helper} = {rank.k}"
+    if ranked_columns == ["*"]:
+        # Opaque expr: only Databricks admits it. Hide the helper from that
+        # expression even when the caller has opted in to legacy SQL.
+        ranked = f"(SELECT * EXCEPT ({helper}) FROM {ranked}{predicate}) AS {quote_ident('_skifer_kept')}"
+        predicate = ""
+    return ranked, predicate
+
+
 def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     resolve = resolve_table or (lambda name: name)
 
@@ -880,6 +968,10 @@ def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
         for f in parsed.add_columns
     ]
     where_clause = _compile_where_clause(parsed, allow_raw_sql)
+
+    if parsed.keep_rank:
+        join_tree, where_clause = _rank_source(parsed, join_tree, where_clause, add_columns)
+        add_columns = []
 
     if parsed.aggregate:
         agg = parsed.aggregate

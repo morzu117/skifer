@@ -3,6 +3,10 @@ data_product:
   version: 1.0.0
   owner: finance
 contract:
+  completeness:
+    entity_column: entite
+    period_column: mois_fiscal
+    expected_entities: [A, B]
   grain:
   - mois_fiscal
   - entite

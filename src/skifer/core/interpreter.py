@@ -770,6 +770,17 @@ class SchemaInterpreter:
         if "business_rules" in schema_dict:
             df_main = self._apply_business_rules(df_main, schema_dict["business_rules"])
 
+        if "keep_rank" in schema_dict:
+            from skifer.core.constants import KEEP_RANK_COLUMN
+            from skifer.core.ir import ParsedKeepRank
+
+            rank = ParsedKeepRank.from_mapping(schema_dict["keep_rank"])
+            df_main = self._apply_add_columns(df_main, schema_dict.get("add_columns"), allow_raw_sql)
+            ordering = [{"field": col, "order": direction} for col, direction in rank.order_by + rank.tiebreak]
+            df_main = b.row_number_over(df_main, list(rank.partition_by), ordering, output=KEEP_RANK_COLUMN)
+            df_main = b.filter(df_main, b.col(KEEP_RANK_COLUMN) == rank.k)
+            df_main = b.drop_columns(df_main, [KEEP_RANK_COLUMN])
+
         # 4. SELECT FINAL / keep_all_columns + add_columns
         if schema_dict.get("keep_all_columns"):
             if "select_final" in schema_dict:
@@ -784,7 +795,7 @@ class SchemaInterpreter:
                     _warn_legacy=False,
                 ),
             )
-        elif "aggregate" in schema_dict:
+        elif "aggregate" in schema_dict and "keep_rank" not in schema_dict:
             # add_columns run before the aggregation so they can feed group_by keys.
             df_main = self._apply_add_columns(df_main, schema_dict.get("add_columns"), allow_raw_sql)
 

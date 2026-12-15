@@ -101,6 +101,24 @@ and the entities must share a calendar (R9). In either mode, a currency metric
 must match the common entity currency or declare a conversion to its own
 currency (R10). The Atlas view performs the declared conversion.
 
+An Atlas model that declares `completeness` uses the row counts from its physical
+dataset's last promoted run. The gate checks the expected entities and observed
+periods selected by the query. A pair needs at least
+`ceil(threshold × rows_per_entity_period)` rows. The certificate must also be
+dated at or after midnight following the period end, plus the declared delay.
+Midnight uses the calendar timezone, then the time dimension timezone, then UTC.
+With a requested grain, a grained calendar identifies periods by `value` and a
+historical calendar by `start`. Without a requested grain the ISO date is the day.
+
+Missing or unreadable counts, an unknown period at the requested grain, or
+an open or underfilled period trigger `INCOMPLETE_PERIOD`. In `warn` mode the
+query returns its rows and the evidence lists the affected entity/period pairs
+under `incomplete_periods`. An empty list with that reason indicates a
+model-wide warning. The provenance line flags incomplete periods. In `enforce`
+mode the gate denies the query. In `supervised` mode it requires human review.
+The gate runs before compilation and again before execution. With policy `off`
+the engine skips the certification store. Row counts stay in the store.
+
 With `union_rows`, group by `scope.entity_dimension` on the metric's model
 or pin that dimension with an `eq` filter. Both queries and semantic views
 require this before SQL compilation. Use these governed entry points for Atlas

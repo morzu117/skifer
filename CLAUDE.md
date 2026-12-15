@@ -313,6 +313,12 @@ where_groups:                            # optional — OR-of-ANDs, same placeme
   - ["country:equals:BE"]                # "alias.column" form) — rename via fields: before the join
                                           # if the same column name exists on both sides.
 
+keep_rank:                               # batch, after where/add_columns, before select_final/aggregate
+  partition_by: [customer_id]
+  order_by: [[order_date, desc]]
+  tiebreak: [[order_id, asc]]
+  k: 1                                   # latest row, 2 for penultimate
+
 business_rules:
   - flag_high_value
 

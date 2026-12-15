@@ -217,6 +217,7 @@ class OutputProjector:
                     logical_type=field.logical_type,
                     source_fields=upstream.source_fields,
                     transformations=upstream.transformations + field.transformations,
+                    entity=field.entity,
                     inference_status=field.inference_status,
                     inference_reason=field.inference_reason or upstream.inference_reason,
                 )

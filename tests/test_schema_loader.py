@@ -2333,3 +2333,112 @@ select_final: [[amount, doubled, ["expr:amount * 2"]]]
         )
 
     assert raised.value.issues[0].path == "select_final[0].ops[0]"
+
+
+_RANK_FIELDS = {
+    "partition_by": ["ticker", "day"],
+    "order_by": [["scored_at", "desc"]],
+    "tiebreak": [["cycle_id", "asc"]],
+}
+
+
+def _rank_schema(block, **other):
+    import yaml
+
+    return parse_schema(yaml.safe_dump({
+        "tables": [{"name": "scores"}], "keep_rank": block,
+        "select_final": [["score", "score"]], **other,
+    }))
+
+
+def test_keep_rank_accepts_closed_identifiers_and_defaults_to_first():
+    from skifer.core.ir import parse_to_ir
+
+    assert parse_to_ir(_rank_schema(_RANK_FIELDS)).keep_rank.k == 1
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("partition_by", [], "partition_by must be a non-empty list, got []"),
+    ("order_by", [], "order_by must be a non-empty list, got []"),
+    ("tiebreak", [], "tiebreak must be a non-empty list, got []"),
+    ("order_by", [["score", "down"]], "order_by expects [column, asc|desc], got ['score', 'down']"),
+    ("tiebreak", [["cycle", "ASC"]], "tiebreak expects [column, asc|desc], got ['cycle', 'ASC']"),
+    ("order_by", ["score"], "order_by expects [column, asc|desc], got 'score'"),
+    ("order_by", [["day", "desc"]], "order_by repeats column 'day'"),
+    ("tiebreak", [["SCORED_AT", "asc"]], "tiebreak repeats column 'SCORED_AT'"),
+    ("partition_by", ["day", "day"], "partition_by repeats column 'day'"),
+    ("order_by", [["score + 1", "asc"]], "order_by expects a column identifier, got 'score + 1'"),
+    ("tiebreak", [["_skifer_keep_rank", "asc"]], "tiebreak uses reserved column '_skifer_keep_rank'"),
+    ("k", True, "k must be an integer >= 1, got True"),
+    ("k", 1.5, "k must be an integer >= 1, got 1.5"),
+    ("k", "2", "k must be an integer >= 1, got '2'"),
+    ("k", 0, "k must be an integer >= 1, got 0"),
+    ("k", -1, "k must be an integer >= 1, got -1"),
+    ("order", 42, "unknown field 'order' with value 42"),
+])
+def test_keep_rank_rejects_invalid_field(field, value, message):
+    with pytest.raises(ValueError) as error:
+        _rank_schema({**_RANK_FIELDS, field: value})
+    assert f"[keep_rank] {message}" in str(error.value)
+
+
+def test_keep_rank_requires_declared_tiebreak():
+    with pytest.raises(ValueError, match=r"\[keep_rank\] tiebreak .* got None"):
+        _rank_schema({key: value for key, value in _RANK_FIELDS.items() if key != "tiebreak"})
+
+
+@pytest.mark.parametrize(("other", "message"), [
+    ({"keep_all_columns": True}, "keep_all_columns: true"),
+    ({"select_final": []}, "explicit non-empty select_final or aggregate"),
+    ({"tables": [{"name": "scores", "streaming": True}]}, "streaming: true"),
+])
+def test_keep_rank_rejects_incompatible_pipeline(other, message):
+    with pytest.raises(ValueError, match=message):
+        _rank_schema(_RANK_FIELDS, **other)
+
+
+def test_keep_rank_reserves_its_output_name():
+    with pytest.raises(ValueError, match="reserved output column '_SKIFER_KEEP_RANK'"):
+        _rank_schema(_RANK_FIELDS, select_final=[["score", "_SKIFER_KEEP_RANK"]])
+
+
+@pytest.mark.parametrize("field", [
+    ["score", "_Skifer_Keep_Rank", ["round:2"]],
+    {"source": "score", "target": "_SKIFER_KEEP_RANK", "ops": ["round:2"]},
+], ids=["list", "dict"])
+def test_keep_rank_reserves_its_name_against_add_columns(field):
+    # Spark resolves names case-insensitively: the technical column would overwrite this one.
+    with pytest.raises(ValueError, match="reserved output column"):
+        _rank_schema(_RANK_FIELDS, add_columns=[field])
+
+
+@pytest.mark.parametrize(("block", "message", "structurally_valid"), [
+    ("null", "mapping", False),
+    ("{extra: true, entity_column: e, period_column: p, expected_entities: [A]}", "exactly", False),
+    ("{period_column: p, expected_entities: [A]}", "exactly", False),
+    ("{entity_column: e, expected_entities: [A]}", "exactly", False),
+    ("{entity_column: e, period_column: p}", "exactly", False),
+    ("{entity_column: e.x, period_column: p, expected_entities: [A]}", "identifier", False),
+    ("{entity_column: e, period_column: 3, expected_entities: [A]}", "identifier", False),
+    ("{entity_column: e, period_column: p, expected_entities: A}", "list", False),
+    ("{entity_column: e, period_column: p, expected_entities: []}", "non-empty", False),
+    ("{entity_column: e, period_column: p, expected_entities: [1]}", "strings", False),
+    ("{entity_column: e, period_column: p, expected_entities: [A, A]}", "duplicates", False),
+    ("{entity_column: source_e, period_column: p, expected_entities: [A]}", "absent", True),
+    ("{entity_column: e, period_column: source_p, expected_entities: [A]}", "absent", True),
+])
+def test_contract_completeness_rejects_invalid_block(block, message, structurally_valid):
+    import jsonschema
+    import yaml
+    from skifer.core.json_schema import generate_json_schema
+
+    pipeline = f"""
+tables: [{{name: source}}]
+select_final: [[source_e, e], [source_p, p]]
+contract:
+  output: {{e: {{}}, p: {{}}}}
+  completeness: {block}
+"""
+    assert jsonschema.Draft7Validator(generate_json_schema()).is_valid(yaml.safe_load(pipeline)) == structurally_valid
+    with pytest.raises(ValueError, match=r"contract\.completeness.*" + message):
+        parse_schema(pipeline)

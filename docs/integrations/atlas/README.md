@@ -21,7 +21,7 @@ la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
 
 ## Seconde fixture — dernier score par ticker et par jour
 
-Sur les 14 cycles synthétiques de skifer-atlas#270, la vue de `n03` retient la
+Sur les 14 cycles synthétiques de skifer-atlas#270, le pipeline de `n03` retient la
 ligne au `scored_at` le plus récent pour chaque couple `(ticker, day)`.
 À partir de ces lignes, `SemanticEngine` retrouve sur DuckDB les moyennes
 quotidiennes de `n04` (3,6667 et 6,3333) et trois tickers distincts chaque jour.
@@ -34,10 +34,36 @@ Le modèle brut refuse la moyenne par jour sur les cycles. Sur la relation de
 métriques `semi_additive` sur `day`. Le calcul quotidien passe et chaque
 agrégation sur les deux jours est refusée avant SQL.
 
-La vue exprime encore `n03` en SQL écrit à la main. Le point 51.9 doit calculer
-cette règle depuis le graphe sans SQL manuel et élargir D4 à la sélection de la
-ligne de rang *k* dans l’ordre déclaré. Ici, le dernier score correspond au rang 1
-dans l’ordre décroissant de `scored_at`.
+Le pont calcule `day` depuis `demo.scores`, puis `keep_rank` sélectionne le rang 1
+par ticker et jour, dans l’ordre décroissant de `scored_at` avec départage par
+`cycle_id` croissant. DuckDB exécute le SELECT compilé depuis ce pipeline YAML,
+sans SQL écrit à la main pour `n03`. R14 vérifie la correspondance avec le
+`last_value` de chaque métrique du manifeste.
+
+### Comptes à la publication certifiée
+
+Les deux ponts déclarent les colonnes à compter dans leur contrat. Pour le pont
+de facturation, R15 vérifie sur la fixture que ce bloc correspond au manifeste.
+
+```yaml
+contract:
+  completeness:
+    entity_column: entite
+    period_column: mois_fiscal
+    expected_entities: [A, B]
+```
+
+`RowsPerEntityPeriodCheck` compte les lignes du pont après transformation. Si
+seule A a des lignes sur un mois, la certification enregistre zéro pour B sur
+ce mois. Les comptes restent dans le store du run. Au-delà de 10 000 couples,
+le contrôle enregistre une erreur de sévérité `warning` et la promotion peut
+aboutir. À la requête, le moteur compare les comptes du dernier run promu au
+seuil du manifeste, et la clôture de la période augmentée du délai à la date
+du certificat. Les filtres d’entité et de temps délimitent les couples touchés.
+Pour une période incomplète ou des comptes indisponibles, `warn` sert toutes
+les lignes de la requête et signale `INCOMPLETE_PERIOD` dans la preuve et la
+provenance. `enforce` refuse la requête et `supervised` demande une revue
+humaine. En `off`, le moteur ne consulte pas le store.
 
 ## 1. Nommer et vérifier la relation de sortie
 

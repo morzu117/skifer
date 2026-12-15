@@ -155,6 +155,9 @@ def _provenance_line(evidence: dict[str, Any]) -> str:
     if evidence["execution_status"] == "failed":
         parts.append("exécution incomplète (échec)")
 
+    if "INCOMPLETE_PERIOD" in evidence["policy"].get("reasons", ()):
+        parts.append("périodes incomplètes")
+
     sources = evidence["sources"]
     if not sources:
         parts += ["source inconnue", "certification inconnue", "fraîcheur inconnue"]

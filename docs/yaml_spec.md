@@ -60,6 +60,24 @@ disclosure settings, filter values for columns supplied in
 `EvidencePolicy.sensitive_columns` are always rendered as `<redacted>`; callers
 use that set for `restricted` and `pii` fields.
 
+A pipeline may declare the following block under `contract`:
+
+```yaml
+  completeness:
+    entity_column: region
+    period_column: order_date
+    expected_entities: [North, South]
+```
+
+Both column names must be identifiers in the pipeline output. The block accepts
+exactly these three keys. Supply a non-empty list of distinct strings in manifest
+order. Certified publication records one count per expected entity for every
+observed non-null period, including zeros. An empty set of periods yields an empty
+list. The certification store retains the sorted JSON counts with the run. The
+warning check records an error above 10,000 pairs and permits promotion.
+Adding, removing or changing this block, including entity order, changes the
+contract hash and counts as a breaking change.
+
 Contract identity uses canonicalization version 2. `sla` and `security` are part
 of the SHA-256 definition hash. Lifecycle workflow metadata—`status`,
 `reviewers`, `effective_from`, and `effective_until`—is intentionally outside
@@ -170,6 +188,38 @@ silently different rows or columns:
   this ambiguity.
 
 ---
+
+## Pipeline row selection with `keep_rank`
+
+This batch pipeline keeps the latest score per ticker and day. When two scores share
+a timestamp, the smaller cycle ID wins.
+
+```yaml
+tables: [{name: scores}]
+keep_rank:
+  partition_by: [ticker, day]
+  order_by: [[scored_at, desc]]
+  tiebreak: [[cycle_id, asc]]
+  k: 1
+select_final: [[ticker, ticker], [day, day], [score, score]]
+```
+
+For the penultimate score, use the same ordering and set `k: 2`. A partition
+with fewer than two rows then contributes no row. With `aggregate:` in place
+of `select_final:`, the aggregation sees only the selected rows.
+
+Ranking runs after joins, `where:`, `where_groups:` and `add_columns:`. All three
+column lists must be non-empty. Use a simple column identifier once across the
+three lists and specify `asc` or `desc` in each ordering pair. Declare enough
+tiebreak columns to order tied rows uniquely. The loader checks the declaration.
+Actual uniqueness depends on the data. The optional `k` defaults to 1 and must
+be a positive integer. Booleans, unknown fields, streaming inputs and
+`keep_all_columns: true` are refused. Provide an explicit projection or aggregation.
+Missing source columns raise an error when the engine resolves the input.
+The name `_skifer_keep_rank` is reserved for the intermediate row number.
+
+Partition keys retain the target's native equality. Fabric places text keys
+such as `'A'` and `'A '` in the same partition.
 
 ## File location
 

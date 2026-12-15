@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- (Plan 51.9 B) The synthetic skifer-atlas#270 fixture now computes each ticker’s last daily score from raw cycles with a compiled YAML pipeline and an explicit `cycle_id` tiebreaker. DuckDB reproduces the six reference rows and both daily metrics.
 - (Plan 51.4 A) Broadened `atlas-export/v1` to accept non-monetary KPIs without entity currencies, empty date-column lists for views without calendar date comparisons, and calendars without a grain or join relation for definitions without a temporal node. A single-entity KPI can append its entity dimension after the output grouping columns. Previously valid exports remain valid.
 - (Plan 51.8 B) Atlas `combine_results` totals in queries and semantic views return NULL when a group lacks an expected entity or any raw metric value is NULL. A single entity `in` filter selects the expected subset. Grouping by entity or pinning it with `eq` retains per-entity aggregation.
 - (Plan 51.8 A) Atlas models must link their export through `metadata.atlas_manifest`. The engine checks R8–R10 on load. Group by the entity dimension or pin it with `eq` when querying a `union_rows` metric.
@@ -56,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+
+- (Plan 51.9 B) The output projector preserves the declared entity when `select_final` uses an `add_columns` result. Projecting such a column previously raised a `TypeError`.
 
 - Plan 51.8 (part C, re-dev 1) — `SemanticEngine` now matches environment keys case-insensitively for certification and view creation. Previously, a key such as `PROD` could be ignored, silently defaulting certification to `off` and views to `semantic_views`. After upgrading, a policy declared under an uppercase or mixed-case key takes effect, so `enforce` can deny previously accepted queries. Views use the schema configured under that key.
 
@@ -106,6 +109,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+
+- (Plan 51.9 C2) Atlas semantic queries apply the certification policy to open or underfilled periods in the selected entity and time scope. Warning evidence identifies affected pairs while row counts stay private.
+
+- (Plan 51.9 C1) Certified publication records private row counts by expected entity and observed period from the optional `contract.completeness` block. The Atlas export fixture checks the bridge against the manifest with R15.
+
+- (Plan 51.9 B) Atlas manifest metrics can declare a positive rank `k` and `direction` in `last_value`, defaulting to 1 and `desc`. Export rule R14 checks the model relation, pipeline build path, rank and first ordering pair against the model pipeline’s `keep_rank`.
+
+- Plan 51.9 A — `keep_rank` selects row `k` per entity with a declared tiebreak before projection or aggregation. Spark DataFrame and all four SQL targets implement the operation. Fabric follows T-SQL partition equality for trailing spaces.
 
 - (Plan 51.4 B) Added the second Atlas contract fixture from skifer-atlas#270. In-memory DuckDB tests check daily last-score averages and distinct ticker counts against the author’s expected values, and verify that unsafe aggregations fail before SQL execution.
 

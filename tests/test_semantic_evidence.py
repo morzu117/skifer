@@ -1285,3 +1285,11 @@ def test_metric_views_refused_before_schema_creation(dry_run):
         engine.publish_metric_views(["orders"], dry_run=dry_run)
     assert backend.sql == []
     assert store.calls == []
+
+
+def test_incomplete_period_evidence_admits_only_text_keys():
+    policy = PolicyEvaluation(CertificationDecision.WARN, ("INCOMPLETE_PERIOD",), UTC_NOW,
+                              (("demo", {"actual_value": 987654321}),))
+    with pytest.raises(TypeError, match="text entity and period") as error:
+        _evidence(policy=policy).to_dict()
+    assert "987654321" not in str(error.value)

@@ -48,6 +48,7 @@ from .access_policy import (
     evaluate,
 )
 from .atlas_manifest import AtlasManifest, AtlasModel, AtlasScope, checked_entry, load_manifest, manifest_link
+from .atlas_manifest import incomplete_periods
 from .domain import is_atlas_model
 from .calendar import CalendarDef, parse_calendar
 from .dependencies import BoundModel
@@ -147,7 +148,7 @@ class SemanticEngine:
         self._cache: dict[str, dict] = {}  # cache des YAML complets chargés
         self._atlas_manifests: dict[Path, AtlasManifest] = {}
         self._atlas_entries: dict[str, tuple[AtlasModel, AtlasScope]] = {}
-        self._calendar_cache: dict[str, CalendarDef] = {}
+        self._calendar_cache: dict[str | tuple[str, Path], CalendarDef] = {}
 
         print(
             f"🧠 [SemanticEngine] Catalogue chargé — "
@@ -335,12 +336,11 @@ class SemanticEngine:
         self._get_model(model_key)
         return self._atlas_entries.get(model_key)
 
-    def _get_calendar(self, calendar_key: str) -> CalendarDef:
-        """Load ``calendars/<key>.yaml`` only when a period query needs it."""
-        if calendar_key not in self._calendar_cache:
-            calendar_path = os.path.join(
-                self.models_dir, "calendars", f"{calendar_key}.yaml"
-            )
+    def _get_calendar(self, calendar_key: str, *, path: Path | None = None) -> CalendarDef:
+        """Load a semantic or manifest-relative calendar on first use."""
+        cache_key = calendar_key if path is None else (calendar_key, path)
+        if cache_key not in self._calendar_cache:
+            calendar_path = path or Path(self.models_dir, "calendars", f"{calendar_key}.yaml")
             try:
                 with open(calendar_path, encoding="utf-8") as handle:
                     payload = yaml.safe_load(handle)
@@ -360,8 +360,8 @@ class SemanticEngine:
                     f"Calendar file for '{calendar_key}' declares key "
                     f"'{calendar.key}'."
                 )
-            self._calendar_cache[calendar_key] = calendar
-        return self._calendar_cache[calendar_key]
+            self._calendar_cache[cache_key] = calendar
+        return self._calendar_cache[cache_key]
 
     # ------------------------------------------------------------------
     # Navigation (catalogue uniquement — pas de lecture YAML)
@@ -512,6 +512,7 @@ class SemanticEngine:
                     semantic_query.model_name,
                     model,
                     consumer_context,
+                    semantic_query=semantic_query,
                     override=override,
                 )
             )
@@ -691,6 +692,8 @@ class SemanticEngine:
                     ),
                     # Sources compiled from bound models already carry connector identities.
                     deps_are_resolved=isinstance(model, BoundModel),
+                    semantic_query=semantic_query,
+                    resolved=resolved,
                     count_warning=False,
                     override=override,
                 )
@@ -941,6 +944,7 @@ class SemanticEngine:
             model,
             consumer_context,
             override=override,
+            semantic_query=semantic_query,
         )
         catalog_fqn = self.core.db
         _validate_view_catalog(catalog_fqn)
@@ -1177,6 +1181,7 @@ class SemanticEngine:
         *,
         mode: str | None = None,
         deps: tuple[SemanticDependency, ...] | None = None,
+        semantic_query=None,
         count_warning: bool = True,
         override: CertificationOverride | None = None,
     ) -> tuple[str, ConsumerContext | None, tuple[SemanticDependency, ...], tuple[Any, ...]]:
@@ -1188,6 +1193,7 @@ class SemanticEngine:
                 consumer_context,
                 mode=mode,
                 deps=deps,
+                semantic_query=semantic_query,
                 count_warning=count_warning,
                 override=override,
             )
@@ -1203,6 +1209,8 @@ class SemanticEngine:
         mode: str | None = None,
         deps: tuple[SemanticDependency, ...] | None = None,
         deps_are_resolved: bool = False,
+        resolved=None,
+        semantic_query=None,
         count_warning: bool = True,
         override: CertificationOverride | None = None,
     ) -> tuple[
@@ -1236,6 +1244,7 @@ class SemanticEngine:
                 for dep in deps
             )
         )
+        incomplete, pairs = self._query_completeness(model_key, model, semantic_query, resolved, certifications)
         max_age = self._semantic_certification_max_age()
         evaluation = evaluate(
             certifications,
@@ -1244,6 +1253,8 @@ class SemanticEngine:
             now=self._utc_now(),
             override=override,
             max_age=max_age,
+            incomplete=incomplete,
+            incomplete_periods=pairs,
             count_warning=count_warning,
         )
 
@@ -1273,6 +1284,61 @@ class SemanticEngine:
             )
 
         return mode, context, deps, certifications, evaluation
+
+    def _query_completeness(self, root_key, root_model, query, resolved, certifications):
+        from .planner import SemanticPlanner
+        from .resolver import QueryResolver
+
+        if query is None:
+            return False, None
+        keys = getattr(resolved, "model_keys", ()) or (root_key,)
+        bindings = {key: self._atlas_entries[key] for key in keys
+                    if key in self._atlas_entries and self._atlas_entries[key][0].completeness}
+        if not bindings:
+            return False, None
+
+        models = {key: root_model if key == root_key else self._get_model(key) for key in keys}
+        by_dataset = {c.dataset: c for c in certifications if getattr(c, "dataset", None)}
+        incomplete = False
+        pairs = set()
+        for key, (entry, scope) in bindings.items():
+            spec = entry.completeness
+            model = models[key]
+            dataset = self._bind_model(model).get("table")
+            certification = by_dataset.get(dataset)
+            filters = {}
+            for f in query.filters:
+                column = f.get("column")
+                if resolved is None:
+                    # An unqualified member of the root always resolves there.
+                    owner, _, name = (column or "").rpartition(".")
+                    dimension = (owner or root_key, name)
+                else:
+                    dimension = resolved.filter_dimensions.get(column)
+                if dimension and dimension[0] == key:
+                    filters.setdefault(dimension[1], []).append(f)
+            time_filters = filters.get(spec.time_dimension, [])
+            if query.period or query.date_from or query.date_to:
+                date_ref = QueryResolver._planned_date_dimension_for_models(models)
+                if date_ref and (date_ref.model_key, date_ref.name) == (key, spec.time_dimension):
+                    start, end, *_ = SemanticPlanner(self)._resolve_dates(query, root_model)
+                    if start:
+                        time_filters.append({"operator": "gte", "value": start})
+                    if end:
+                        time_filters.append({"operator": "lte", "value": end})
+            try:
+                calendar = self._get_calendar(spec.calendar_key, path=spec.calendar_path)
+            except ValueError:
+                calendar = None
+            zone = next((d.get("timezone") for d in model.get("dimensions", ())
+                         if d.get("name") == spec.time_dimension), None)
+            failed, affected = incomplete_periods(
+                spec, scope, calendar, zone, certification, self.certification_store,
+                filters.get(scope.entity_dimension, ()), time_filters,
+            )
+            incomplete |= failed
+            pairs.update(affected)
+        return incomplete, tuple(sorted(pairs))
 
     def _semantic_certification_mode(self) -> str:
         env_config = self._env_config()

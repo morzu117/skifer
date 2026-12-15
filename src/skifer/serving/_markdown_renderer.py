@@ -224,6 +224,9 @@ def _provenance_block(evidence: dict[str, Any]) -> str:
     if evidence["execution_status"] == "failed":
         lines.append("- ❌ Exécution incomplète (échec)")
 
+    if "INCOMPLETE_PERIOD" in evidence["policy"].get("reasons", ()):
+        lines.append("- Périodes incomplètes")
+
     sources = evidence["sources"]
     if not sources:
         lines += ["- Source : inconnue", "- Certification : inconnue", "- Fraîcheur : inconnue"]
