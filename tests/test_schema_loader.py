@@ -2400,3 +2400,13 @@ def test_keep_rank_rejects_incompatible_pipeline(other, message):
 def test_keep_rank_reserves_its_output_name():
     with pytest.raises(ValueError, match="reserved output column '_SKIFER_KEEP_RANK'"):
         _rank_schema(_RANK_FIELDS, select_final=[["score", "_SKIFER_KEEP_RANK"]])
+
+
+@pytest.mark.parametrize("field", [
+    ["score", "_Skifer_Keep_Rank", ["round:2"]],
+    {"source": "score", "target": "_SKIFER_KEEP_RANK", "ops": ["round:2"]},
+], ids=["list", "dict"])
+def test_keep_rank_reserves_its_name_against_add_columns(field):
+    # Spark resolves names case-insensitively: the technical column would overwrite this one.
+    with pytest.raises(ValueError, match="reserved output column"):
+        _rank_schema(_RANK_FIELDS, add_columns=[field])

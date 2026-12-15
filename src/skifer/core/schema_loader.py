@@ -1969,7 +1969,12 @@ def _normalize_schema(
     # aggregate block is already normalized for the cross-validations below.
     _normalize_aggregate(schema_dict)
     if "keep_rank" in schema_dict:
-        for name in _explicit_output_names(schema_dict) or ():
+        added = [
+            field["target"] if isinstance(field, dict) else field[1]
+            for field in schema_dict.get("add_columns") or ()
+            if isinstance(field, dict) or (isinstance(field, (list, tuple)) and len(field) > 1)
+        ]
+        for name in [*(_explicit_output_names(schema_dict) or ()), *added]:
             if isinstance(name, str) and name.casefold() == KEEP_RANK_COLUMN:
                 raise ValueError(f"[keep_rank] reserved output column {name!r}")
 
