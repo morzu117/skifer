@@ -411,6 +411,10 @@ parties, trois commits :
     le moteur lit les comptes du dernier run promu et le certificat. Une (entité, période) est
     complète si la période est **close** — sa fin (période du calendrier du modèle au grain
     demandé, sinon le jour même), plus le délai déclaré, est antérieure à la date du certificat —
+    (précisé le 15 décembre après l'arrêt de l'agent de dev : la valeur de période se rapproche du
+    calendrier par `value` seule sur un calendrier à grains déclarés, D1 faisant de `value` ce
+    qu'écrit la dimension de temps, et par `start` sur un calendrier historique ; sans
+    correspondance, la paire est incomplète — aucune double lecture possible) —
     **et** si son compte atteint `seuil × lignes attendues`. Les (entité, période) touchées par la
     requête (après filtres d'entité et de temps ; toutes, sans filtre de temps) décident selon
     `semantic_certification_policy` : `off` rien ; `warn` servi, `WARN` et motif
