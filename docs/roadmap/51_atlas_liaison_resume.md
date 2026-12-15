@@ -6,7 +6,24 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
-## 0 ter. Mise à jour du 14 décembre 2026, après-midi — lire d'abord
+## 0 quater. Mise à jour du 15 décembre 2026 — lire d'abord
+
+- **Pile 51.3 → 51.8 fusionnée** dans `main` (#84, merge `e44a10b`).
+- **51.4 livré** (#85, empilée sur #84) : la partie A (`8ea51ed`) élargit `atlas-export/v1` pour un
+  KPI non monétaire, sans découpage par période et à une seule entité ; la partie B (`79a16a7`)
+  livre le graphe de skifer-atlas#270, son manifeste et la fixture
+  `tests/fixtures/atlas/last_value/`. Les tests DuckDB retrouvent les deux moyennes et les deux
+  comptes journaliers de l'auteur, vérifient les refus de réagrégation et la différence entre le
+  modèle original et le modèle livré sous D3. La vue de `n03` reste écrite à la main jusqu'en 51.9.
+- **Corrections de la relecture externe** intégrées au plan (§2.2, D4 rouvert, D5, D6, D9, 51.9,
+  51.11, 51.16, §12, §13). D6 et D9 arbitrés par Julien le 14 décembre.
+- **skifer-atlas** : lot 0 (51.0 – 51.2) en une PR (#294) ; script de mesure de 51.11 (#297, plan
+  Atlas 0048).
+- **Suite** : lancer le script de 51.11 sur le corpus réel, hors dépôt ; réarbitrer D4 sur ce
+  chiffre avant le brief de 51.9 ; puis 51.6 (premier export réel). Règle du 15 décembre : le
+  moins de PR et de runs de CI possible, une PR par plan ou par pile, gate local d'abord.
+
+## 0 ter. Mise à jour du 14 décembre 2026, après-midi (historique)
 
 - **51.8 C clos.** Re-dev 2 `666a926` : apports de `f8b4c9b` reportés sur `d08c0ae`. La mutation
   de la config chargée (`envs[env_name] = {}`) est remplacée par une lecture non mutante d'un

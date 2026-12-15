@@ -1,0 +1,7 @@
+models:
+  - key: scores_daily_last
+    name: scores_daily_last
+    file: scores_daily_last.yaml
+    layer: gold
+    dimensions: [ticker, day]
+    metrics: [avg_last_score, tickers_scored]

@@ -13,7 +13,7 @@ from .domain import ATLAS_DELIVERED_BY, METRIC_ADDITIVITY
 @dataclass(frozen=True)
 class AtlasEntity:
     id: str
-    currency: str
+    currency: str | None
     calendar: str
 
 
@@ -101,10 +101,10 @@ def parse_scope(value) -> AtlasScope:
     scope = _object(value, "scope", ("entity_dimension", "expected_entities"), ("application",))
     entities = []
     for item in _items(scope["expected_entities"], "scope.expected_entities"):
-        entity = _object(item, "expected entity", ("id", "currency", "calendar"))
+        entity = _object(item, "expected entity", ("id", "calendar"), ("currency",))
         entities.append(AtlasEntity(
             _string(entity["id"], "entity id"),
-            _string(entity["currency"], "entity currency", _CURRENCY),
+            _string(entity["currency"], "entity currency", _CURRENCY) if "currency" in entity else None,
             _string(entity["calendar"], "entity calendar", _IDENTIFIER),
         ))
     return AtlasScope(_string(scope["entity_dimension"], "entity_dimension", _IDENTIFIER), tuple(entities))
@@ -182,11 +182,22 @@ def _parse_manifest(value) -> AtlasManifest:
     )
 
 
-def multi_entity_errors(scope: AtlasScope, model: AtlasModel) -> list[tuple[str, str]]:
+def multi_entity_errors(
+    scope: AtlasScope, model: AtlasModel, *, manifest_models: tuple[AtlasModel, ...] = (),
+) -> list[tuple[str, str]]:
     """R9 and R10, shared by the runtime and the full export contract checker."""
     calendars = {entity.calendar for entity in scope.expected_entities}
     currencies = {entity.currency for entity in scope.expected_entities}
     errors = []
+    if None in currencies:
+        # The scope is shared even when only one model is being loaded.
+        missing = [entity.id for entity in scope.expected_entities if entity.currency is None]
+        for entry in manifest_models or (model,):
+            for metric in entry.metrics:
+                if metric.unit == "currency":
+                    errors.extend(
+                        ("R10", f"missing currency for entity '{entity_id}': {metric.name}") for entity_id in missing
+                    )
     for metric in model.metrics:
         if metric.multi_entity == "combine_results" and (
             metric.additivity == "non_additive"
@@ -194,7 +205,7 @@ def multi_entity_errors(scope: AtlasScope, model: AtlasModel) -> list[tuple[str,
             or len(calendars) != 1
         ):
             errors.append(("R9", f"unsafe combine_results: {metric.name}"))
-        if metric.unit == "currency" and (
+        if metric.unit == "currency" and None not in currencies and (
             (metric.conversion_to is None and currencies != {metric.currency})
             or (metric.conversion_to is not None and metric.conversion_to != metric.currency)
         ):
@@ -228,8 +239,8 @@ def checked_entry(manifest: AtlasManifest, manifest_dir: Path, model: dict, key:
             raise ValueError(f"R8: align metric '{name}', its additivity and non_additive_dimensions in both files")
     if metrics:
         raise ValueError(f"R8: declare manifest metric '{next(iter(metrics))}' in the model")
-    for rule, reason in multi_entity_errors(manifest.scope, entry):
+    for rule, reason in multi_entity_errors(manifest.scope, entry, manifest_models=manifest.models):
         remedy = ("declare union_rows or align additivity and entity calendars" if rule == "R9"
-                  else "align entity currencies or declare a conversion to the metric currency")
+                  else "declare each entity currency, then align currencies or declare a conversion to the metric currency")
         raise ValueError(f"{rule} {reason}; {remedy}")
     return entry

@@ -1,0 +1,27 @@
+data_product:
+  id: atlas.scores_daily_last
+  version: 1.0.0
+  owner: demo
+contract:
+  grain: [ticker, day, entite]
+  output:
+    ticker: {logical_type: string, required: true}
+    day: {logical_type: date, required: true}
+    score: {logical_type: double, required: true}
+    entite: {logical_type: string, required: true}
+semantic:
+  model_key: scores_daily_last
+  dimensions: [day, entite]
+  default_time_dimension: day
+tables:
+- name: demo.scores_daily_last
+  alias: scores_daily_last
+select_final:
+- [ticker, ticker]
+- [day, day]
+- [score, score]
+- [entite, entite]
+sink:
+  type: delta
+  schema: gold
+  table: scores_daily_last

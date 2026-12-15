@@ -1,0 +1,31 @@
+models:
+  - name: scores_daily_last
+    key: scores_daily_last
+    layer: gold
+    table: demo.scores_daily_last
+    description: >
+      One row per ticker per day: that ticker's LAST score of the day. Materialised
+      upstream by the Atlas KPI avg-last-score (nodes n02 day, n03 deduplicate on
+      [ticker, day] keeping scored_at desc), because Skifer 4.2.0 has no
+      last-value-per-entity aggregation (see LIMITS.md).
+    entities:
+      - {name: ticker_day, type: primary, key: [ticker, day]}
+    grain: [ticker_day]
+    dimensions:
+      - {name: ticker, sql: ticker, type: string, description: Ticker}
+      - {name: day, sql: day, type: date, description: Scoring day (America/New_York)}
+    metrics:
+      - name: avg_last_score
+        sql: score
+        type: avg
+        additivity: non_additive
+        description: >
+          Mean over tickers of each ticker's last score of the day. An average of
+          per-ticker last values, so not additive across days or joins.
+      - name: tickers_scored
+        sql: ticker
+        type: count_distinct
+        additivity: non_additive
+        description: >
+          Distinct tickers scored. Not additive across days: the sum of daily counts
+          double-counts a ticker scored on several days.

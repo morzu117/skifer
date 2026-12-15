@@ -48,6 +48,27 @@ def test_engine_rejects_contract_mutations(export, rule, mutate):
     _assert_refused(export, rf"{rule} .*: revenu_net;")
 
 
+@pytest.mark.parametrize("with_monetary_model", [False, True], ids=["count-only", "shared-monetary-model"])
+def test_missing_entity_currency_on_model_load(export, with_monetary_model):
+    root, engine, _ = export
+    manifest = _manifest()
+    entry = manifest["models"][0]
+    if with_monetary_model:
+        other = deepcopy(entry)
+        other.update(key="sales", model="models/sales.yaml")
+        other["metrics"][0]["name"] = "sales_total"
+        manifest["models"].append(other)
+    metric = entry["metrics"][0]
+    metric["unit"] = "count"
+    del metric["currency"], manifest["scope"]["expected_entities"][1]["currency"]
+    _write_yaml(root / "export.yaml", manifest)
+    if with_monetary_model:
+        _assert_refused(export, "R10 missing currency for entity 'B': sales_total")
+    else:
+        _, scope = engine._atlas_model_entry("revenu_net")
+        assert [entity.currency for entity in scope.expected_entities] == ["EUR", None]
+
+
 @pytest.mark.parametrize("link", [None, 42, "", "/private/absolute.yaml", "a\\b", "C:export", "missing.yaml"])
 def test_bad_manifest_link_has_no_effect(export, link):
     root, _, _ = export

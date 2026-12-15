@@ -1,0 +1,60 @@
+format: atlas-export/v1
+provenance:
+  atlas_commit: 740e6aa176aec6f6806f59861e2872e4f2c0af12
+  definitions:
+  - kpi: avg-last-score
+    version: 1
+    path: kpi/avg-last-score-d1.yaml
+    sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02
+  exporter: {name: fixture-reconstruite, version: "0"}
+  components:
+    sql_engine: {name: duckdb, version: "2.0.1"}
+    sql_parser: {name: sqlglot, version: "30.39.0"}
+artifacts:
+- {path: kpi/avg-last-score-d1.yaml, role: definition, sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02}
+- {path: views/scores_daily_last.sql, role: view, sha256: 1edf6dca713e9fbf400f094309be468845a760898cce47db4d90e08d43559603}
+- {path: models/scores_daily_last.yaml, role: semantic_model, sha256: 43431883f151b89b223bf4e78e626b67a76d67459be5fbd41bc2fdddb0f1a322}
+- {path: bridge.yaml, role: pipeline, sha256: 4684744c52d39cba530661be37d765ad7f2fc042d61c07c46a70e050cb79abda}
+- {path: calendars/civil_et.yaml, role: calendar, sha256: 3489e8f5659b566959fb36a2b92bb4e7dd207f759cc0941c7179d3fc232c61e6}
+build: {path: view, input_dialect: duckdb}
+targets:
+- target: duckdb
+  capabilities:
+    agg:avg: conditional
+    agg:count_distinct: supported
+- target: fabric
+  capabilities:
+    agg:avg: conditional
+    agg:count_distinct: conditional
+calendars:
+- {key: civil_et, path: calendars/civil_et.yaml}
+scope:
+  entity_dimension: entite
+  application: view_before_aggregation
+  expected_entities:
+  - {id: demo, calendar: civil_et}
+models:
+- key: scores_daily_last
+  kpi: avg-last-score
+  model: models/scores_daily_last.yaml
+  view: views/scores_daily_last.sql
+  pipeline: bridge.yaml
+  relation: demo.scores_daily_last
+  time_dimension: day
+  calendar: civil_et
+  date_columns: []
+  completeness:
+    denominator: {basis: expected_entities_x_periods, rows_per_entity_period: 1}
+    threshold: 1.0
+    delay: P3D
+  metrics:
+  - name: avg_last_score
+    unit: quantity
+    additivity: semi_additive
+    non_additive_dimensions: [day]
+    multi_entity: combine_results
+  - name: tickers_scored
+    unit: count
+    additivity: semi_additive
+    non_additive_dimensions: [day]
+    multi_entity: combine_results
