@@ -698,3 +698,20 @@ def test_missing_sqlglot_reports_shared_rendering_dependency(monkeypatch, model)
         QueryResolver(dialect="duckdb").resolve(
             SemanticQuery(model_name="kpi_orders.erp", metrics=["gross_revenue"]), model, None,
         )
+
+
+def test_guard_qualifies_physical_columns_on_the_metric_owner():
+    from skifer.semantic.planner import MetricRef, PlannedEntityScope
+
+    metric = {"name": "revenue", "sql": "amount", "type": "sum"}
+    scope = PlannedEntityScope(MetricRef("sales", "revenue", "sales.revenue"), "entity_id", 2, True)
+    assert QueryResolver()._build_metric_expr(metric, qualifier="m1", scope=scope) == (
+        "CASE WHEN COUNT(DISTINCT m1.`entity_id`) = 2 AND COUNT(*) = COUNT(m1.`amount`) "
+        "THEN SUM(m1.`amount`) END AS revenue"
+    )
+
+
+def test_resolved_filters_identify_their_owner(resolver, model):
+    query = SemanticQuery(model["key"], metrics=["gross_revenue"], filters=[{"column": "region", "value": "Nord"}])
+    resolved = resolver.resolve(query, model, None)
+    assert resolved.filter_dimensions == {"region": ("kpi_orders.erp", "region")}

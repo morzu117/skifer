@@ -6,6 +6,7 @@ Includes auto-discovery mechanism to find config.yaml at project root.
 from __future__ import annotations
 import yaml
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Mapping
 
@@ -13,6 +14,47 @@ from skifer.core.authoring_policy import resolve_allow_raw_sql
 
 
 VALID_TRACING_EXPORTERS = ("none", "otlp", "mlflow", "dual")
+
+_GROUP_COMPONENT = re.compile(r"^[a-z](?:[a-z0-9]|_(?!_))*(?<![_])$")
+
+
+def validate_group_component(value: str, field: str) -> None:
+    if not isinstance(value, str) or not _GROUP_COMPONENT.fullmatch(value):
+        raise ValueError(f"Invalid {field}: {value!r}. Use lowercase identifiers with single internal underscores.")
+
+
+def group_output_settings(env_config: dict | None) -> tuple[str, dict[str, frozenset[str]]] | None:
+    """Validate the entire declaration, including audiences other than the requested one."""
+    if env_config is None or "group_output" not in env_config:
+        return None
+
+    def closed_mapping(value, field, keys):
+        if not isinstance(value, dict):
+            raise ValueError(f"{field} must be a mapping")
+        for key in value:
+            if key not in keys:
+                raise ValueError(f"Unknown key {field}.{key}")
+
+    block = env_config["group_output"]
+    closed_mapping(block, "group_output", ("montage", "audiences"))
+    montage = block.get("montage")
+    if montage not in ("single_provider", "consolidation_copy", "federation"):
+        raise ValueError("group_output.montage must be single_provider, consolidation_copy or federation")
+    audiences = block.get("audiences")
+    if not isinstance(audiences, dict):
+        raise ValueError("group_output.audiences must be a mapping")
+    entitlements = {}
+    for audience, declaration in audiences.items():
+        validate_group_component(audience, "group_output.audiences key")
+        field = f"group_output.audiences.{audience}"
+        closed_mapping(declaration, field, ("entities",))
+        entities = declaration.get("entities")
+        if not isinstance(entities, list) or not entities or not all(isinstance(e, str) for e in entities):
+            raise ValueError(f"{field}.entities must be a non-empty list of strings")
+        entitlements[audience] = frozenset(entities)
+        if len(entitlements[audience]) != len(entities):
+            raise ValueError(f"{field}.entities contains duplicate entity ids")
+    return montage, entitlements
 
 
 @dataclass(frozen=True)
@@ -376,6 +418,7 @@ class ConfigurationManager:
         if final_path:
             self._load_config_file(final_path)
             self.current_env_name = self._detect_environment()
+            group_output_settings(self.config["environments"][self.current_env_name])
             self.db_prefix = self.get_value("catalog") or None  # None for local envs
         else:
             # Critical error: Framework cannot run without config
@@ -601,7 +644,7 @@ class ConfigurationManager:
             if env_name not in envs:
                 continue
 
-            catalog = envs[env_name].get("catalog")
+            catalog = (envs[env_name] or {}).get("catalog")
 
             # Null catalog = local environment, no Databricks catalog needed.
             if not catalog:
@@ -635,7 +678,7 @@ class ConfigurationManager:
         """
         if not self.current_env_name:
             return None
-        return self.config["environments"][self.current_env_name].get(key)
+        return (self.config["environments"][self.current_env_name] or {}).get(key)
     
     def get_db(self):
         """

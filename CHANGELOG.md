@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- (Plan 51.8 B) Atlas `combine_results` totals in queries and semantic views return NULL when a group lacks an expected entity or any raw metric value is NULL. A single entity `in` filter selects the expected subset. Grouping by entity or pinning it with `eq` retains per-entity aggregation.
+- (Plan 51.8 A) Atlas models must link their export through `metadata.atlas_manifest`. The engine checks R8–R10 on load. Group by the entity dimension or pin it with `eq` when querying a `union_rows` metric.
+- (Plan 51.8 A) Metric view publication now refuses Atlas metrics and all `non_additive` metrics. Migrate consumers of existing metric views to governed semantic queries or semantic views at the permitted grain, then retire the old metric views.
+- (Plan 51.8 A, re-dev 1) The Atlas manifest loader also enforces the closed shape of `last_value` (relation, `order_by` identifier, `as_of: period_end`) instead of accepting any value.
+- (Plan 51.8 B, re-dev 1) An empty `in` filter on the entity dimension of a `combine_results` metric is refused before SQL instead of compiling to an always-false predicate.
+- (Plan 51.7) Atlas-delivered semantic models require explicit metric additivity at load time. `non_additive` metrics are now refused above their declared grain even without a join; migrate by grouping at the grain, pinning every grain dimension with `eq`, or materialising the metric at the target grain.
+- (Plan 51.7, re-dev 1) A `non_additive` metric whose declared grain names an undeclared entity, or a key column exposed by no dimension, is refused with its own message instead of matching a homonym dimension.
+- (Plan 51.5) Atlas calendar manifests now point to one hashed engine calendar file; declared-grain calendars enforce complete contiguous periods and the timezone of the dimension actually bounded (including joined models), with timestamp period bounds rendered on the date part, while historical calendar and semantic-model v1 acceptance remain compatible.
 - Plan 49.10 (part A, re-dev 1) — The certified publication kit probes uncommitted replacement visibility, recovery and independent writer conflicts. Spark requires external writer serialization, checks validation ownership and enforces the original predecessor on replay.
 - Plan 50.16 (re-dev 1) — Script lint checks SQL clues to avoid flagging prose and recognizes concatenations and bytes literals.
 - Plan 50.16 — Projects that previously passed `skifer lint` can now receive `script.raw_sql` errors for SQL statement strings in Python helpers or scripts and for string predicates in `.filter()` or `.where()`. These findings are warnings only when every declared environment enables the raw SQL waiver.
@@ -47,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+
+- Plan 51.8 (part C, re-dev 1) — `SemanticEngine` now matches environment keys case-insensitively for certification and view creation. Previously, a key such as `PROD` could be ignored, silently defaulting certification to `off` and views to `semantic_views`. After upgrading, a policy declared under an uppercase or mixed-case key takes effect, so `enforce` can deny previously accepted queries. Views use the schema configured under that key.
+
+- Plan 51.8 (part C, re-dev 2) — A blank YAML environment block such as `local:` is read as an empty block by `ConfigurationManager` and `SemanticEngine`, without rewriting the loaded configuration. It previously failed with an `AttributeError` or `TypeError` during environment detection or Group output validation.
 
 - Plan 49.9 — Null, volume and violation counts accept integral driver types and whole-valued decimals, returning a Python `int`.
 
@@ -93,6 +105,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+
+- (Plan 51.8 C) `SemanticEngine.publish_group_output` publishes an Atlas query to one table per declared audience on a single provider. The engine checks entity entitlements and all source relations before overwrite. Operators grant read access to each audience table.
+
+- (Plan 51.3) Added the strict `atlas-export/v1` schema, reconstructed manifest and calendar fixture, with cross-file rules R1–R13 proven by isolated mutations, including timezone comparisons anywhere in a view and case-folded artifact-path uniqueness, plus documented integration guarantees.
 
 - Plan 49.10 (part B, D6) — `publish_certified` validates extracted pipeline checks before staging, records complete validation evidence and returns the promotion or quarantine outcome. Spark uses its historical monitor and connector publishers can use the portable null and volume checks. After staging, publication failures trigger idempotent cleanup and propagate the original exception. The publisher now validates the caller's certification store before reading the predecessor or staging the run.
 

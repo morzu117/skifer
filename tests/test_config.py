@@ -77,6 +77,16 @@ def test_config_local_env_no_backend(tmp_path):
     assert manager.get_db() is None
 
 
+def test_config_selects_empty_local_environment(tmp_path):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text("environments:\n  local:\n")
+    manager = ConfigurationManager(config_path=str(config_file))
+    assert manager.current_env_name == "local"
+    assert manager.get_db() is None
+    assert manager.get_value("group_output") is None
+    assert manager.config["environments"] == {"local": None}
+
+
 def test_config_raises_error_for_empty_yaml(tmp_path):
     """Empty YAML files should fail with a clear configuration error."""
     config_file = tmp_path / "config.yaml"
@@ -559,3 +569,13 @@ def test_knowledge_embedding_settings_are_validated(tmp_path):
     with pytest.raises(ValueError, match="knowledge_embedding_model"):
         ConfigurationManager(config_path=_write_env_config(
             tmp_path, knowledge_embedding_model="ada-002"))
+
+
+@pytest.mark.parametrize("audience", ["Finance", "eu__finance", "finance_", "_finance", "9finance", "a.b", "finance\n"])
+def test_group_output_rejects_bad_audience_at_config_load(tmp_path, audience):
+    config_file = _write_local_config(tmp_path, group_output={
+        "montage": "single_provider", "audiences": {audience: {"entities": ["A"]}},
+    })
+    with pytest.raises(ValueError, match="group_output.audiences") as error:
+        ConfigurationManager(config_path=str(config_file))
+    assert repr(audience) in str(error.value)

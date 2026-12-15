@@ -17,9 +17,12 @@ from dataclasses import dataclass, field
 import re
 
 from .calendar import parse_calendar
+from .atlas_manifest import manifest_link
 from .domain import (
     ENTITY_ROLES,
     METRIC_ADDITIVITY,
+    ATLAS_DELIVERED_BY,
+    atlas_additivity_errors,
     RELATIONSHIP_CARDINALITIES,
     RELATIONSHIP_JOIN_TYPES,
     parse_entities,
@@ -66,6 +69,7 @@ _VALID_DIM_TYPES = {"string", "date", "timestamp", "datetime", "integer", "float
 # SQL ("<expr> AS <name>"). Un nom doit donc être un identifiant sûr : sans quoi
 # un nom proposé par un LLM peut injecter du SQL arbitraire dans la requête émise.
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TIMEZONE = re.compile(r"^[A-Za-z_][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$")
 
 # Le "sql" d'une métrique est l'expression intérieure ; "type" applique l'agrégat
 # (QueryResolver._build_metric_expr). Un "sql" qui commence déjà par un agrégat
@@ -116,6 +120,20 @@ class SemanticValidator:
         self._check_metrics(
             model.get("metrics", []), model.get("dimensions", []), result
         )
+        for error in atlas_additivity_errors(model):
+            result.add_error(error)
+        metadata = model.get("metadata")
+        delivered_by = metadata.get("delivered_by") if isinstance(metadata, dict) else None
+        if delivered_by == ATLAS_DELIVERED_BY:
+            try:
+                manifest_link(model)
+            except ValueError as exc:
+                result.add_error(str(exc))
+        if delivered_by is not None and delivered_by != ATLAS_DELIVERED_BY:
+            result.add_warning(
+                f"Model '{model.get('key') or model.get('name')}': unknown delivered_by "
+                f"'{delivered_by}'."
+            )
         self._check_row_policy(model, result)
         self._check_domain(model, result)
         self._check_model_calendar_reference(model, result)
@@ -130,6 +148,18 @@ class SemanticValidator:
             parse_calendar(payload)
         except ValueError as exc:
             result.add_error(str(exc))
+        if isinstance(payload, dict) and payload.get("grains") is None:
+            periods = payload.get("periods", [])
+            ignored = payload.get("timezone") is not None or any(
+                isinstance(period, dict)
+                and (period.get("grain") is not None or period.get("value") is not None)
+                for period in periods
+            )
+            if ignored:
+                result.add_warning(
+                    "Historical calendar grain/value/timezone are ignored; declare "
+                    "grains to enable the declared-grain format."
+                )
         return result
 
     def validate_yaml(self, yaml_content: dict) -> ValidationResult:
@@ -348,6 +378,15 @@ class SemanticValidator:
                 result.add_warning(
                     f"Dimension '{name or i}' : type '{dim_type}' non standard "
                     f"(attendu : {sorted(_VALID_DIM_TYPES)})"
+                )
+
+            timezone = dim.get("timezone")
+            if timezone is not None and (
+                not isinstance(timezone, str) or _TIMEZONE.fullmatch(timezone) is None
+            ):
+                result.add_warning(
+                    f"Dimension '{name or i}' : timezone must match the IANA-style "
+                    "timezone pattern (for example Europe/Paris)."
                 )
 
     def _check_metrics(

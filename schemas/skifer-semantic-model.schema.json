@@ -156,7 +156,10 @@
           "description": "Non-standard values only warn. Standard types: boolean, date, datetime, float, integer, string, timestamp"
         },
         "description": {},
-        "synonyms": {}
+        "synonyms": {},
+        "timezone": {
+          "description": "IANA-style timezone; required and checked when a period query joins a declared-grain calendar"
+        }
       }
     },
     "Metric": {

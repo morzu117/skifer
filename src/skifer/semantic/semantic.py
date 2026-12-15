@@ -24,6 +24,8 @@ from uuid import uuid4
 
 import yaml
 
+from skifer.core.config import group_output_settings, validate_group_component
+from skifer.core.connector import CatalogContract, PublicationContract
 from skifer.core.connector import ExecutionContract
 from skifer.core.dialect import TARGETS
 
@@ -45,6 +47,8 @@ from .access_policy import (
     SemanticAccessDenied,
     evaluate,
 )
+from .atlas_manifest import AtlasManifest, AtlasModel, AtlasScope, checked_entry, load_manifest, manifest_link
+from .domain import is_atlas_model
 from .calendar import CalendarDef, parse_calendar
 from .dependencies import BoundModel
 from .dependencies import SemanticDependency, resolve_dependencies
@@ -129,6 +133,7 @@ class SemanticEngine:
         if self._resolve_fqn is not None:
             self._resolve_fqn = partial(_resolve_literal_fqn, self._resolve_fqn)
         self.core = core_engine
+        group_output_settings(self._env_config())
         if dialect not in TARGETS:
             raise ValueError(f"Unsupported semantic SQL dialect: {dialect!r}.")
         self.dialect = dialect
@@ -140,6 +145,8 @@ class SemanticEngine:
         self.certification_warning_count = 0
         self._catalog: dict[str, dict] = self._load_catalog()
         self._cache: dict[str, dict] = {}  # cache des YAML complets chargés
+        self._atlas_manifests: dict[Path, AtlasManifest] = {}
+        self._atlas_entries: dict[str, tuple[AtlasModel, AtlasScope]] = {}
         self._calendar_cache: dict[str, CalendarDef] = {}
 
         print(
@@ -259,6 +266,8 @@ class SemanticEngine:
         """Recharge le catalogue depuis le disque (après un SemanticBuilder.build())."""
         self._catalog = self._load_catalog()
         self._cache.clear()
+        self._atlas_manifests.clear()
+        self._atlas_entries.clear()
         self._calendar_cache.clear()
         print(
             f"🔄 [SemanticEngine] Catalogue rechargé — "
@@ -294,9 +303,37 @@ class SemanticEngine:
                 raise ValueError(
                     f"❌ Le fichier '{entry['file']}' ne contient aucun modèle."
                 )
-            self._cache[model_key] = models_in_file[0]
+            model = models_in_file[0]
+            from .domain import atlas_additivity_errors
+
+            errors = atlas_additivity_errors(model)
+            if errors:
+                raise ValueError(errors[0])
+            if is_atlas_model(model):
+                link = manifest_link(model)
+                try:
+                    model_file = Path(file_path).resolve()
+                    manifest_path = (model_file.parent / link).resolve()
+                    manifest = self._atlas_manifests.get(manifest_path)
+                    if manifest is None:
+                        manifest = load_manifest(manifest_path)
+                    atlas_entry = checked_entry(manifest, manifest_path.parent, model, model_key, model_file)
+                except (OSError, RuntimeError):
+                    raise ValueError(f"Model '{model_key}', R8: repair the manifest link '{link}'.") from None
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Model '{model_key}', Atlas manifest '{link}': {exc}. "
+                        "Correct the atlas-export/v1 declaration."
+                    ) from None
+                self._atlas_manifests[manifest_path] = manifest
+                self._atlas_entries[model_key] = atlas_entry, manifest.scope
+            self._cache[model_key] = model
 
         return self._cache[model_key]
+
+    def _atlas_model_entry(self, model_key: str) -> tuple[AtlasModel, AtlasScope] | None:
+        self._get_model(model_key)
+        return self._atlas_entries.get(model_key)
 
     def _get_calendar(self, calendar_key: str) -> CalendarDef:
         """Load ``calendars/<key>.yaml`` only when a period query needs it."""
@@ -845,9 +882,6 @@ class SemanticEngine:
         Returns:
             FQN complet de la vue créée (ex: "`catalog`.`semantic_views_dev`.`v_ca_region`").
         """
-        from skifer.semantic.resolver import QueryResolver
-        from .planner import SemanticPlanner
-
         name = view_name or semantic_query.view_name
         # An explicitly empty override must not fall back to a model-generated name.
         if view_name is not None:
@@ -871,37 +905,10 @@ class SemanticEngine:
 
             raise PublicationRefused("Semantic view publication requires create_or_replace_view")
 
-        model = self._get_model(semantic_query.model_name)
-        model = self._bind_model(model)
-        mode, context, deps, _certifications = self.enforce_certification_gate(
-            semantic_query.model_name,
-            model,
-            consumer_context,
-            override=override,
+        resolved, mode, certifications = self._resolve_publication(
+            semantic_query, consumer_context, override, object_type="view"
         )
         catalog_fqn = self.core.db
-        _validate_view_catalog(catalog_fqn)
-
-        resolver = QueryResolver(SemanticPlanner(self), dialect=self.dialect)
-        resolved = resolver.resolve(
-            semantic_query, model, catalog_fqn, consumer_context=context
-        )
-        if resolved.policy_filters:
-            from skifer.core.pipeline import PublicationRefused
-
-            raise PublicationRefused(
-                "A persistent view cannot capture a consumer row policy"
-            )
-        deps, certifications, _policy = self._recheck_plan_certification(
-            semantic_query,
-            model,
-            resolved,
-            context=context,
-            mode=mode,
-            deps=deps,
-            override=override,
-        )
-
         target_schema = self._resolve_view_schema()
         select_sql = resolved.full_sql
         if mode != "off":
@@ -921,6 +928,121 @@ class SemanticEngine:
             backend.execute_sql(f"CREATE OR REPLACE VIEW {view_fqn} AS\n{select_sql}")
         print(f"✅ [SemanticEngine] Vue créée : {view_fqn}")
         return view_fqn
+
+    def _resolve_publication(self, semantic_query, consumer_context, override, *, object_type):
+        """Apply the same preflight, planner, row policy and recheck to each persistent output."""
+        from skifer.semantic.resolver import QueryResolver
+        from .planner import SemanticPlanner
+
+        model = self._get_model(semantic_query.model_name)
+        model = self._bind_model(model)
+        mode, context, deps, _certifications = self.enforce_certification_gate(
+            semantic_query.model_name,
+            model,
+            consumer_context,
+            override=override,
+        )
+        catalog_fqn = self.core.db
+        _validate_view_catalog(catalog_fqn)
+
+        resolver = QueryResolver(SemanticPlanner(self), dialect=self.dialect)
+        resolved = resolver.resolve(
+            semantic_query, model, catalog_fqn, consumer_context=context
+        )
+        if resolved.policy_filters:
+            from skifer.core.pipeline import PublicationRefused
+
+            raise PublicationRefused(
+                f"A persistent {object_type} cannot capture a consumer row policy"
+            )
+        deps, certifications, _policy = self._recheck_plan_certification(
+            semantic_query,
+            model,
+            resolved,
+            context=context,
+            mode=mode,
+            deps=deps,
+            override=override,
+        )
+
+        return resolved, mode, certifications
+
+    def publish_group_output(
+        self,
+        semantic_query: "SemanticQuery",  # noqa: F821
+        *,
+        name: str,
+        audience: str,
+        consumer_context: ConsumerContext | None = None,
+        override: CertificationOverride | None = None,
+    ) -> str:
+        """Overwrite an Atlas output table for an audience entitled to its declared entities."""
+        from skifer.core.pipeline import PublicationRefused
+
+        validate_group_component(name, "name")
+        validate_group_component(audience, "audience")
+        catalog = self.core.db
+        _validate_view_catalog(catalog)
+        schema = self._resolve_view_schema()
+        table = f"{name}__{audience}"
+        fqn = ".".join((schema, table) if catalog is None else (catalog, schema, table))
+
+        settings = group_output_settings(self._env_config())
+        if settings is None:
+            raise PublicationRefused("To publish a Group output, declare group_output in config.yaml")
+        montage, audiences = settings
+        if montage != "single_provider":
+            raise PublicationRefused(f"Group output montage '{montage}' is not qualified for publication")
+        if audience not in audiences:
+            raise PublicationRefused(f"Unknown group_output audience '{audience}'")
+        entry = self._atlas_model_entry(semantic_query.model_name)
+        if entry is None:
+            raise PublicationRefused("Group output requires an Atlas root model with a declared entity scope")
+
+        resolved, _, _ = self._resolve_publication(
+            semantic_query, consumer_context, override, object_type="table"
+        )
+        _, scope = entry
+        expected = [entity.id for entity in scope.expected_entities]
+        root_dimension = (semantic_query.model_name, scope.entity_dimension)
+        filters = []
+        for item in semantic_query.filters:
+            column = item["column"]
+            dimension = resolved.filter_dimensions.get(column)
+            if dimension is None:
+                raise PublicationRefused(f"Unbound Group output filter: {column}")
+            if dimension == root_dimension:
+                filters.append(item)
+        if filters:
+            operator = filters[0].get("operator", "eq")
+            if len(filters) != 1 or operator not in ("eq", "in"):
+                raise PublicationRefused(f"Group output accepts one eq or in filter on '{scope.entity_dimension}'")
+            value = filters[0].get("value")
+            selected = value if operator == "in" and isinstance(value, list) else [value]
+            if not selected or any(entity not in expected for entity in selected):
+                raise PublicationRefused(f"Select declared entity ids on '{scope.entity_dimension}'")
+            expected = [entity for entity in expected if entity in selected]
+        missing = [entity for entity in expected if entity not in audiences[audience]]
+        if missing:
+            raise PublicationRefused(f"Audience '{audience}' lacks entitlement to entities: {', '.join(missing)}")
+
+        connector = self.core._get_backend()
+        if not isinstance(connector, CatalogContract) or not callable(connector.table_exists):
+            raise PublicationRefused("Group output requires CatalogContract (including table_exists)")
+        if not isinstance(connector, PublicationContract) or not callable(connector.write_table):
+            raise PublicationRefused("Group output requires PublicationContract (including write_table)")
+        if "overwrite" not in getattr(getattr(connector, "capabilities", None), "writes", ()):
+            raise PublicationRefused("Group output requires connector support for overwrite")
+        for source in resolved.sources:
+            relation = source if self._resolve_fqn is not None else self._physical_dataset(source).replace("`", "")
+            try:
+                exists = connector.table_exists(relation)
+            except Exception as exc:
+                raise PublicationRefused(f"Cannot verify Group output source '{relation}' on the active provider") from exc
+            if not exists:
+                raise PublicationRefused(f"Group output source '{relation}' is unavailable on the active provider")
+        connector.write_table(fqn, resolved.full_sql, "overwrite")
+        return fqn
 
     def publish_metric_views(
         self,
@@ -952,6 +1074,7 @@ class SemanticEngine:
         from skifer import _raise_if_distribution_missing
 
         try:
+            from .metric_views import _reject_unsafe_reaggregation
             from .metric_views import MetricViewReport, MetricViewTranslationError, metric_view_ddl, view_name
         except ModuleNotFoundError as exc:
             _raise_if_distribution_missing("SemanticEngine.publish_metric_views", exc)
@@ -966,14 +1089,22 @@ class SemanticEngine:
         dropped: list[str] = []
         ddl_statements: list[str] = []
 
-        if keys and not dry_run:
+        eligible = []
+        for key in keys:
+            model = self._get_model(key)
+            try:
+                _reject_unsafe_reaggregation(model)
+            except MetricViewTranslationError as exc:
+                refused.append({"model": key, "reason": str(exc)})
+                continue
+            eligible.append((key, model))
+
+        if eligible and not dry_run:
             self.core._get_backend().execute_sql(
                 f"CREATE SCHEMA IF NOT EXISTS `{catalog_fqn}`.`{schema}`"
             )
 
-        for key in keys:
-            model = self._get_model(key)
-
+        for key, model in eligible:
             try:
                 self.enforce_certification_gate(key, model, consumer_context)
             except SemanticAccessDenied as exc:
@@ -1021,9 +1152,8 @@ class SemanticEngine:
         base_schema = (
             config
             .get("environments", {})
-            .get(env, {})
-            .get("semantic_metric_views_schema")
-        )
+            .get(env) or {}
+        ).get("semantic_metric_views_schema")
 
         if not base_schema:
             print(
@@ -1166,7 +1296,13 @@ class SemanticEngine:
 
         env = getattr(self.core, "env", "DEV").lower()
         config = getattr(self.core, "config", {})
-        return config.get("environments", {}).get(env, {})
+        env = self._environment_key(config, env)
+        block = config.get("environments", {}).get(env)
+        return block if isinstance(block, dict) else {}
+
+    @staticmethod
+    def _environment_key(config: dict, env: str) -> str:
+        return next((key for key in config.get("environments", {}) if key.lower() == env), env)
 
     def _get_certification(self, dataset: str, consumer_class: str):
         if self.certification_store is None:
@@ -1271,12 +1407,12 @@ class SemanticEngine:
         env = getattr(self.core, "env", "DEV").lower()
         config = getattr(self.core, "config", {})
 
+        env = self._environment_key(config, env)
         base_schema = (
             config
             .get("environments", {})
-            .get(env, {})
-            .get("semantic_views_schema")
-        )
+            .get(env) or {}
+        ).get("semantic_views_schema")
 
         if base_schema is not None and (not isinstance(base_schema, str) or not base_schema):
             raise ValueError(f"Invalid target_schema: {base_schema!r}")

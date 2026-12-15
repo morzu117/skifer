@@ -205,3 +205,29 @@ def test_missing_metric_views_names_distribution_before_backend(models_dir, bloc
     assert error.value.name == "skifer.semantic.metric_views"
     assert "skifer-databricks" in str(error.value)
     assert "pip install 'skifer[databricks]'" in str(error.value)
+
+
+@pytest.mark.parametrize("policy", ["off", "enforce"])
+@pytest.mark.parametrize("restriction", ["non_additive", "Atlas"])
+def test_metric_view_cannot_bypass_metric_grain_or_atlas(policy, restriction, tmp_path):
+    from pathlib import Path
+    from skifer.semantic.metric_views import MetricViewTranslationError, metric_view_ddl
+
+    if restriction == "Atlas":
+        root = Path(__file__).parent / "fixtures/atlas/models"
+        key = "revenu_net"
+    else:
+        root, key = tmp_path, "sales.orders"
+        model = _model(key, "gold.orders")
+        model["metrics"][0]["additivity"] = restriction
+        _write_catalog(root, [model])
+    core = FakeCore({"semantic_certification_policy": policy})
+    engine = SemanticEngine(core, models_dir=str(root))
+    with pytest.raises(MetricViewTranslationError, match=restriction):
+        metric_view_ddl(engine._get_model(key), core.db, "semantic")
+
+    report = engine.publish_metric_views([key])
+    assert report.published == report.dropped == report.ddl == ()
+    [refusal] = report.refused
+    assert refusal["model"] == key and restriction in refusal["reason"]
+    assert core.backend.sql == []

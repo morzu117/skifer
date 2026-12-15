@@ -275,6 +275,31 @@ dont les entrées ne sont pas lisibles là où elle se construit, est refusée. 
 **Terminé quand** chaque refus est testé par l'absence d'effet, et qu'une sortie Groupe correcte
 passe sur un montage à un fournisseur.
 
+**Précisions arbitrées le 12 décembre 2026** (Julien, recommandations retenues) :
+- *Source* : le moteur lit le manifeste. Un modèle marqué `delivered_by: atlas-export/v1` porte
+  `metadata.atlas_manifest` (chemin relatif au fichier du modèle) ; le manifeste doit lister ce
+  modèle. Chargement paresseux, sans Spark ; R8, R9 et R10 sont appliquées au chargement du
+  modèle, qui est refusé avant cache et avant SQL. `semantic-model/v1` ne change pas.
+- *Sens à la requête* : `union_rows` exige que la dimension entité soit groupée ou épinglée par
+  `eq`, sinon refus avant SQL. `combine_results` permet la somme entre entités ; une entité
+  attendue absente, ou un montant NULL, rend le total NULL, jamais une somme partielle. Le moteur
+  ne convertit pas les devises : la conversion déclarée est appliquée dans la vue d'Atlas.
+- *Montages* : déclarés par l'opérateur dans `config.yaml` (bloc `group_output` de
+  l'environnement), liste fermée `single_provider` | `consolidation_copy` | `federation` ; seul
+  `single_provider` est exécuté et testé de bout en bout, les deux autres sont refusés comme non
+  qualifiés.
+- *Découpage* : 51.8 A (manifeste et refus), 51.8 B (garde « manquant n'est pas zéro » dans le
+  SQL compilé), 51.8 C (sortie Groupe, montages et D6).
+- *Sortie Groupe (51.8 C, arbitré le 14 décembre)* : une **table par audience**, écrite par
+  `write_table(overwrite)` sous le nom `<name>__<audience>` après passage par le planner ; chaque
+  relation source est vérifiée par `table_exists` sur le même connecteur avant toute écriture.
+  D6 : `group_output.audiences.<nom>.entities` déclare les entités autorisées ; la publication est
+  refusée si l'audience ne couvre pas toutes les entités de la sortie. Le moteur n'émet aucun
+  GRANT : l'opérateur accorde la lecture de la table de l'audience.
+  Pour que `<name>__<audience>` soit injectif, `name` et chaque audience sont en minuscules,
+  chiffres et underscores simples (ni `__`, ni underscore en tête ou en fin) : deux audiences ne
+  peuvent jamais désigner la même table (constat de l'agent de dev, tranché par l'orchestrateur).
+
 ### 51.9 ⚖ D4 — Dernière valeur, règle « à date » et complétude (M, 6 à 9 h) · `skifer` + `skifer-atlas` · après 51.4, 51.6
 
 **Spécification.** Selon D4 : la sortie du nœud de dédoublonnage devient une relation nommée du
@@ -468,4 +493,10 @@ construction, qui n'a de valeur que sur des KPI réels.
 | Relecture du lab | **PASS avec trois changements** le 9 décembre 2026, intégrés : dénominateur de la complétude (§4, 51.3, 51.9), liste fermée des composants qui changent le sens (§4, 51.3, 51.14, 51.15), DuckDB parmi les cibles du jalon C1 (51.14, §15). Nuances retenues sur D4 (mesure en 51.11) et D9 (totaux visibles selon le droit à la liste des entités). Ajouts : fuseau exigé (51.5), pile des Plans 49 et 50 (§12), export dictionnaire (§13). Relecture élargie aux autres utilisateurs demandée |
 | Actions 1 à 5 de la note de découpe de Skifer du 7 novembre | Largement livrées par le Plan 46 (ADR 0001, CODEOWNERS, frontières d'import, JSON Schema sémantique, recette Atlas). Correspondance : action 2 → 51.4 et 51.7 ; action 3 → JSON Schema du Plan 46 et 51.3 ; action 5 → 46.5 et 51.6 ; l'entrée attendue pour l'action 2 est livrée par skifer-atlas#270. Restes connus : protection de branche, règle des deux décisions en cas de divergence de KPI et seuils de passage de l'option A à l'option B, à vérifier dans l'ADR 0001 ; tests d'import en processus neuf ; déplacement de `agentic/resolver.py` sous `semantic/` avec ré-export de compatibilité |
 | skifer-atlas#270 | Question 1 → D4 et 51.9 ; question 2 → 51.6 et 51.9 ; question 3 → 51.4, et dès maintenant par la lecture du run de l'issue sur skifer 4.2.0 |
-| 51.0 – 51.17 | Non commencés — implémentation confiée à une chaîne de développement séparée |
+| 51.3 | Livré : schéma atlas-export/v1, fixture, R1–R13 vérifiées par mutation, non appliquées par le moteur |
+| 51.5 | Livré : format calendrier unique à grains déclarés, fuseau exigé et manifeste pointant le fichier moteur |
+| 51.7 | Livré : additivité explicite des modèles marqués Atlas et refus de `non_additive` au-dessus du grain déclaré, avec ou sans jointure |
+| 51.8 A | Livrée : manifeste chargé à la demande, R8–R10 avant cache, `union_rows` par entité et refus de publication en metric view des métriques Atlas ou `non_additive` |
+| 51.8 B | Livrée : en requête et en vue, un total `combine_results` vaut NULL si une entité attendue manque au groupe ou si un montant brut est NULL. Un filtre `in` restreint le périmètre aux entités demandées. |
+| 51.8 C | Livrée. Une table par audience sur `single_provider`, avec contrôle du périmètre déclaré et des relations sources avant écriture. Les trois parties de 51.8 sont livrées. |
+| 51.0 – 51.2, 51.4, 51.6, 51.9 – 51.17 | Non commencés |

@@ -51,6 +51,84 @@ With `SemanticEngine.from_backend()`, omitting `dialect` selects
 during construction. A backend without a dialect declaration defaults to
 `databricks` when the caller omits the argument.
 
+### Versioned calendars
+
+Historical calendars keep the original `key`, `version`, and
+`periods: [{name, start, end}]` format and its original behavior. A
+declared-grain calendar adds a non-empty `grains` list and a `timezone`; every
+period then has a declared `grain` and an ISO `value`. On load, every declared
+grain must have periods, values must be unique within a grain, and inclusive
+bounds sorted by `start` must be contiguous and non-overlapping. Period names
+remain unique across the calendar.
+
+For a `period` query, Skifer selects the first date, timestamp, or datetime
+dimension in the required models—the same dimension that receives the date
+bounds, including a dimension reached through a join. With a declared-grain
+calendar, that dimension must declare exactly the calendar's `timezone`.
+Missing or different timezones are refused before SQL rendering or execution;
+v1 performs no timezone conversion. Timestamp and datetime dimensions are
+compared on their date part (`CAST(column AS DATE)`), so the inclusive end date
+covers the entire last day. A declared-grain period is refused when none of the
+required models has a date dimension.
+
+Historical calendars and free `date_from`/`date_to` bounds keep their existing
+SQL. In particular, historical timestamp filtering still uses
+`column <= 'end'`, which excludes most of the last day. This pre-existing defect
+is retained for byte-for-byte compatibility; declaring `grains` and `timezone`
+uses the date cast and removes it.
+
+Plan 51.5 does not interpret a dimension such as `mois_fiscal` that directly
+stores a period `value`: filtering it would require equality with that value,
+which remains out of scope.
+
+### Metric additivity
+
+Metrics may declare `additivity: additive | semi_additive | non_additive`.
+Hand-authored and legacy models still default to `additive` when the field is
+absent. A model marked with `metadata.delivered_by: atlas-export/v1`, however,
+must declare additivity on every metric: validation reports an error and lazy
+loading refuses the model before caching it, compiling SQL, creating a view,
+building evidence, or publishing a metric view. Unknown `delivered_by` values
+produce a warning so the format can be extended without tightening
+`semantic-model/v1`.
+
+For an Atlas model, set `metadata.atlas_manifest` to a path relative to the
+model file, for example `../export.yaml`. Validation checks the path syntax.
+On first load, the engine opens the manifest and checks the model key and file,
+metric membership in both directions, additivity and non-additive dimensions (R8).
+For `combine_results`, the metric must be additive across the entity dimension
+and the entities must share a calendar (R9). In either mode, a currency metric
+must match the common entity currency or declare a conversion to its own
+currency (R10). The Atlas view performs the declared conversion.
+
+With `union_rows`, group by `scope.entity_dimension` on the metric's model
+or pin that dimension with an `eq` filter. Both queries and semantic views
+require this before SQL compilation. Use these governed entry points for Atlas
+metrics and for `non_additive` metrics. Unity Catalog metric view publication
+refuses both because Genie could aggregate them above the permitted grain.
+
+With `combine_results`, each group must contain all expected entities for a
+cross-entity total. For example, if A and B are expected, a month containing
+only A returns `NULL`. A group also returns `NULL` if any row has a null raw
+metric value, even when the aggregate has an inline filter. For `COUNT(*)`,
+only entity coverage is checked. Queries and semantic views use the same guard.
+
+By default the expected entities come from `scope.expected_entities`. A single
+`in` filter on the owning model's entity dimension narrows that set to the
+distinct requested IDs. An unknown ID in that filter, a different operator
+apart from `eq`, or multiple filters on the entity dimension raises an error
+before SQL execution. Grouping by that dimension or pinning it with `eq`
+computes a per-entity aggregate without the cross-entity guard.
+
+A `non_additive` metric cannot cross a join. Even without a join, it may only be
+queried at its declared grain. For every entity named by `grain`, each entity
+key column must map to a dimension (first by dimension name, then by its `sql`)
+and that dimension must be grouped or pinned by an `eq` filter. Missing grain,
+an undeclared grain entity, or an unmapped key fails closed. The refusal names
+the metric, model, missing grain dimensions, and migration: group or pin at the
+grain, materialise at the target grain, or use `semi_additive` with explicit
+`non_additive_dimensions` when that is the correct business meaning.
+
 ### Methods
 
 #### `list_models()`
@@ -125,6 +203,37 @@ q.mode = "query"
 q.view_name = "my_view"
 semantic.create_view(q)
 ```
+
+#### `publish_group_output(semantic_query, *, name, audience, consumer_context=None, override=None)`
+
+For an Atlas root model, this method overwrites `<name>__<audience>` in the
+semantic views schema and returns its fully qualified name. Both components
+start with a lowercase ASCII letter and use only lowercase letters, digits and
+single internal underscores. This reserves the separator and prevents one
+audience from overwriting another's table on case-insensitive providers.
+
+```python
+query = SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
+fqn = semantic.publish_group_output(query, name="revenue", audience="group_finance")
+```
+
+Publication is refused if the root model does not come from Atlas or the active
+environment has no `group_output` block. As with `create_view`, `consumer_context`
+identifies the consumer for policy checks and `override` supplies an optional certification override.
+
+Declare the audience in the active environment's `group_output` block.
+Publication checks its entitlement against the root manifest's expected
+entities after any `eq` or `in` filter on the root entity dimension. Missing
+entitlements refuse the whole write. The published SELECT retains the query’s
+multi-entity rules. The engine applies the certification gate before compilation
+and rechecks the compiled sources. A consumer row policy prevents publication.
+If the audience lacks entitlement, the engine lists the uncovered entities in manifest
+order and writes no table, so a partial Group total cannot appear under the same name.
+
+On `single_provider`, the active connector must implement both catalog and
+publication contracts, declare overwrite support and find every source relation.
+The operator grants access to the resulting audience table. See the
+[environment configuration](core.md#configuration-file).
 
 #### `get_llm_context()`
 

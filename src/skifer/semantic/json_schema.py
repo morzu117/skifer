@@ -60,6 +60,9 @@ def generate_semantic_json_schema() -> dict:
                 "description": "Non-standard values only warn. Standard types: " + ", ".join(sorted(_VALID_DIM_TYPES)),
             },
             "description": {}, "synonyms": {},
+            "timezone": {
+                "description": "IANA-style timezone; required and checked when a period query joins a declared-grain calendar",
+            },
         },
     }
     metric = {

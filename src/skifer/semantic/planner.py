@@ -9,11 +9,14 @@ from typing import Any, Literal
 
 from skifer.semantic.resolver import SemanticQueryError
 from .access_policy import CertificationDecision, SemanticAccessDenied
+from .atlas_manifest import AtlasScope
 from .calendar import parse_iso_date, resolve_period
 from .domain import (
     METRIC_ADDITIVITY,
     RELATIONSHIP_CARDINALITIES,
     RELATIONSHIP_JOIN_TYPES,
+    is_atlas_model,
+    parse_entities,
     parse_grain,
 )
 from .domain_graph import DomainEdge, DomainGraph
@@ -70,6 +73,16 @@ class PlannedRowFilter:
 
 
 @dataclass(frozen=True)
+class PlannedEntityScope:
+    """Entity coverage required by one Atlas combine_results metric."""
+
+    metric: MetricRef
+    entity_column: str
+    expected_count: int
+    across_entities: bool
+
+
+@dataclass(frozen=True)
 class SemanticPlan:
     """Resolved model ownership and join path for one named query."""
 
@@ -84,7 +97,9 @@ class SemanticPlan:
     period_name: str | None = None
     calendar_key: str | None = None
     calendar_version: str | None = None
+    calendar_timezone: str | None = None
     row_filters: tuple[PlannedRowFilter, ...] = ()
+    entity_scopes: tuple[PlannedEntityScope, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -144,7 +159,7 @@ class SemanticPlanner:
         root_model = str(query.model_name)
         self._assert_safe_model_key(root_model)
         root = self.semantic._get_model(root_model)
-        date_from, date_to, calendar_key, calendar_version = self._resolve_dates(
+        date_from, date_to, calendar_key, calendar_version, calendar_timezone = self._resolve_dates(
             query, root
         )
 
@@ -192,7 +207,7 @@ class SemanticPlanner:
 
         planned_joins = tuple(joins)
         self._check_fanout(metrics, planned_joins, root_model)
-        self._check_metric_additivity(query, metrics, dimensions, planned_joins)
+        entity_scopes = self._check_metric_additivity(query, metrics, dimensions, planned_joins)
         row_filters = tuple(
             row_filter
             for model_key in required_models
@@ -218,7 +233,9 @@ class SemanticPlanner:
             period_name=getattr(query, "period", None),
             calendar_key=calendar_key,
             calendar_version=calendar_version,
+            calendar_timezone=calendar_timezone,
             row_filters=row_filters,
+            entity_scopes=entity_scopes,
         )
 
     @staticmethod
@@ -257,7 +274,7 @@ class SemanticPlanner:
         self,
         query: Any,
         root: dict[str, Any],
-    ) -> tuple[str | None, str | None, str | None, str | None]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         period_name = getattr(query, "period", None)
         date_from = getattr(query, "date_from", None)
         date_to = getattr(query, "date_to", None)
@@ -275,7 +292,7 @@ class SemanticPlanner:
                     raise SemanticQueryError(str(exc)) from exc
 
         if period_name is None:
-            return date_from, date_to, None, None
+            return date_from, date_to, None, None, None
         if not isinstance(period_name, str) or not period_name:
             raise SemanticQueryError("Period must be a non-empty declared name.")
 
@@ -300,6 +317,7 @@ class SemanticPlanner:
             period.end.isoformat(),
             calendar.key,
             calendar.version,
+            calendar.timezone if calendar.grains else None,
         )
 
     def _check_fanout(
@@ -354,7 +372,7 @@ class SemanticPlanner:
         metrics: tuple[MetricRef, ...],
         dimensions: tuple[DimensionRef, ...],
         joins: tuple[PlannedJoin, ...],
-    ) -> None:
+    ) -> tuple[PlannedEntityScope, ...]:
         dimension_refs = {ref.reference: ref for ref in dimensions}
         grouped = {
             (dimension_refs[reference].model_key, dimension_refs[reference].name)
@@ -370,8 +388,11 @@ class SemanticPlanner:
             and filter_def.get("operator") == "eq"
         }
 
+        atlas_metrics = []
         for metric_ref in metrics:
             model = self.semantic._get_model(metric_ref.model_key)
+            if is_atlas_model(model):
+                atlas_metrics.append((metric_ref, model))
             metric = self._member_definition(model, "metrics", metric_ref.name)
             additivity = metric.get("additivity", "additive")
             if additivity not in METRIC_ADDITIVITY:
@@ -386,6 +407,68 @@ class SemanticPlanner:
                     f"'{metric_ref.model_key}' alone, or materialise it at the "
                     "target grain."
                 )
+            if additivity == "non_additive":
+                grain = parse_grain(model)
+                entities = {entity.name: entity for entity in parse_entities(model)}
+                dimensions_by_name = {
+                    item.get("name"): item
+                    for item in model.get("dimensions", [])
+                    if isinstance(item, dict)
+                }
+                dimensions_by_sql = {
+                    item.get("sql"): item
+                    for item in model.get("dimensions", [])
+                    if isinstance(item, dict)
+                }
+                required_dimensions: list[str] = []
+                unresolved: list[str] = []
+                for entity_name in grain:
+                    entity = entities.get(entity_name)
+                    if entity is None:
+                        # Never fall back to a dimension named like the entity:
+                        # a homonym would satisfy the check without proving the grain.
+                        unresolved.append(f"entity '{entity_name}' is not declared")
+                        continue
+                    for key_column in entity.key_columns:
+                        dimension = dimensions_by_name.get(key_column) or dimensions_by_sql.get(key_column)
+                        if dimension is None:
+                            unresolved.append(
+                                f"key column '{key_column}' of entity '{entity_name}' "
+                                "is exposed by no dimension"
+                            )
+                            continue
+                        required_dimensions.append(str(dimension.get("name")))
+                if grain and unresolved:
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive but the declared grain "
+                        f"of model '{metric_ref.model_key}' cannot be resolved to dimensions: "
+                        f"{'; '.join(unresolved)}. Declare the grain entities with their keys "
+                        "and expose each key as a dimension, or materialise the metric at the "
+                        "target grain."
+                    )
+                missing = [
+                    name
+                    for name in required_dimensions
+                    if (metric_ref.model_key, name) not in grouped
+                    and (metric_ref.model_key, name) not in equality_filtered
+                ]
+                if not grain:
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive but model "
+                        f"'{metric_ref.model_key}' declares no grain, so no query can be "
+                        "proven to stay at it; declare grain: and entities: on the model, "
+                        "or materialise the metric at the target grain."
+                    )
+                if missing:
+                    missing_text = ", ".join(missing)
+                    raise SemanticQueryError(
+                        f"Metric '{metric_ref.name}' is non_additive: re-aggregating it above "
+                        f"the declared grain of model '{metric_ref.model_key}' is refused; "
+                        f"group by or pin with eq: {missing_text}. Materialise the metric at "
+                        "the target grain, or declare it semi_additive with "
+                        "non_additive_dimensions if it is additive across the other dimensions."
+                    )
+                continue
             if additivity != "semi_additive":
                 continue
 
@@ -413,6 +496,76 @@ class SemanticPlanner:
                         f"aggregated across dimension '{dimension_name}'; add it to "
                         "group_by or pin it with an equality filter."
                     )
+
+        entity_scopes = []
+        for ref, model in atlas_metrics:
+            lookup = getattr(self.semantic, "_atlas_model_entry", None)
+            binding = lookup(ref.model_key) if callable(lookup) else None
+            if binding is None:
+                raise SemanticQueryError(
+                    f"Metric '{ref.name}' in model '{ref.model_key}' requires a validated Atlas manifest; "
+                    "load the model with an Atlas-aware semantic engine."
+                )
+            entry, scope = binding
+            metric = next((item for item in entry.metrics if item.name == ref.name), None)
+            if metric is None:
+                raise SemanticQueryError(f"Declare metric '{ref.name}' in the Atlas manifest for '{ref.model_key}'.")
+            if metric.multi_entity == "union_rows":
+                dim = scope.entity_dimension
+                if not any(item.get("name") == dim for item in model.get("dimensions", [])):
+                    raise SemanticQueryError(
+                        f"Metric '{ref.name}' in model '{ref.model_key}' declares union_rows: "
+                        f"expose entity dimension '{dim}' on this model."
+                    )
+                pin = (ref.model_key, dim)
+                if pin not in grouped and pin not in equality_filtered:
+                    raise SemanticQueryError(
+                        f"Metric '{ref.name}' in model '{ref.model_key}': group by {dim} or pin it with eq; "
+                        "Atlas declares this metric union_rows: results stay per entity."
+                    )
+            elif metric.multi_entity == "combine_results":
+                dim = scope.entity_dimension
+                entity_column = self._member_definition(model, "dimensions", dim)["sql"]
+                references = {
+                    item.reference for item in dimensions
+                    if item.model_key == ref.model_key and item.name == dim
+                }
+                filters = [item for item in query.filters if item.get("column") in references]
+                entity_scopes.append(self._plan_entity_scope(
+                    ref, scope, entity_column, filters, grouped=(ref.model_key, dim) in grouped,
+                ))
+        return tuple(entity_scopes)
+
+    @staticmethod
+    def _plan_entity_scope(
+        ref: MetricRef, scope: AtlasScope, entity_column: str, filters: list[dict], *, grouped: bool,
+    ) -> PlannedEntityScope:
+        if not filters:
+            return PlannedEntityScope(ref, entity_column, len(scope.expected_entities), not grouped)
+
+        operator = filters[0].get("operator", "eq")
+        if len(filters) != 1 or operator not in ("eq", "in"):
+            raise SemanticQueryError(
+                f"Atlas combine_results metric '{ref.reference}' accepts only one "
+                f"entity filter on '{scope.entity_dimension}', with operator eq or in."
+            )
+        if operator == "eq":
+            return PlannedEntityScope(ref, entity_column, 1, False)
+
+        values = filters[0].get("value")
+        members = values if isinstance(values, list) else [values]
+        if not members:
+            raise SemanticQueryError(
+                f"Atlas combine_results metric '{ref.reference}' needs at least one entity "
+                f"in its in filter on '{scope.entity_dimension}'."
+            )
+        expected = {entity.id for entity in scope.expected_entities}
+        if any(not isinstance(value, str) or value not in expected for value in members):
+            raise SemanticQueryError(
+                f"Unknown entity in filter on '{scope.entity_dimension}' for Atlas metric '{ref.reference}'; "
+                "use entity ids declared in scope.expected_entities."
+            )
+        return PlannedEntityScope(ref, entity_column, len(set(members)), not grouped)
 
     @staticmethod
     def _member_definition(model: dict, block: str, name: str) -> dict:

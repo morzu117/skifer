@@ -16,6 +16,9 @@ dont les octets copiés sont gelés par hash (sans comparaison à un checkout ex
 Remplacer ces reconstructions par des sorties réelles lorsque
 le pont existera, en conservant les assertions de valeurs.
 
+Le [contrat d'export Atlas v1](contrat-v1.md) décrit le manifeste strict qui lie
+la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
+
 ## 1. Nommer et vérifier la relation de sortie
 
 Le document `revenu-net` décrit les factures validées, le calcul
@@ -52,6 +55,7 @@ models:
   - name: revenu_net
     key: revenu_net
     table: main.atlas_revenu_net
+    metadata: {delivered_by: atlas-export/v1, atlas_manifest: ../export.yaml}
     dimensions:
       - {name: mois_fiscal, sql: mois_fiscal, type: date}
       - {name: entite, sql: entite, type: string}
@@ -84,10 +88,10 @@ et de [`QueryResolver`](https://github.com/morzu117/skifer/blob/main/src/skifer/
 
 | Déclaration | Comportement prouvé | Test nommé |
 |---|---|---|
-| `additive` | Le revenu de la vue se somme à 395 et se répartit via le référentiel sans fanout (Nord 215, Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
+| `additive` et `union_rows` | Le revenu reste par entité après jointure au référentiel (A/Nord 215, B/Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
 | Grain et jointure | Un parcours `one_to_many` qui multiplie le grain de la métrique est refusé. | `test_semantic_planner.py::test_one_to_many_fanout_is_refused_with_mandatory_message` |
 | `semi_additive` | Le mois dans `group_by` permet la requête (26 en janvier, 30 en février) ; sans mois épinglé, refus avant SQL. | `test_atlas_contract.py::test_effectifs_two_snapshots_pinned_by_group_by`, `test_effectifs_without_pinned_month_is_refused_before_sql` |
-| `non_additive` | Refus avec jointure, acceptation sans jointure. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_allowed_without_join` |
+| `non_additive` | Refus au-dessus du grain déclaré, avec ou sans jointure ; accepté au grain ou si chaque dimension du grain est épinglée par `eq` ; refusé sans grain déclaré ou si le grain ne se résout pas en dimensions. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_refused_above_grain_without_join`, `test_non_additive_metric_is_allowed_at_declared_grain`, `test_non_additive_metric_grain_is_pinned_by_equality_filter`, `test_non_additive_metric_grain_key_matches_a_dimension_by_sql`, `test_non_additive_metric_without_declared_grain_fails_closed`, `test_non_additive_metric_grain_entity_never_falls_back_to_homonym_dimension`, `test_non_additive_metric_grain_key_without_dimension_fails_closed` |
 
 Le planner reconnaît aussi l'épinglage par `eq` :
 `test_semantic_planner.py::test_semi_additive_metric_is_pinned_by_equality_filter`.
@@ -97,8 +101,29 @@ refuse le tiret dans une valeur de filtre telle que `2026-02-01`, avant DuckDB.
 épingle cette limite préexistante. La fixture exécute la sélection de février avec
 `group_by=["mois_snapshot"]` et des bornes `date_from` / `date_to` explicites.
 
-Ces tests bornent les garanties décrites ici. L’épinglage par un filtre `in` ou
-par une plage seule (sans `group_by`) n’est pas testé dans cette fixture.
+Le moteur lit le manifeste au premier chargement du modèle. Il contrôle le lien
+réciproque, les métriques et leur additivité (R8), les conditions de combinaison
+(R9) et la devise des montants (R10). La vue Atlas réalise la conversion déclarée.
+En `union_rows`, grouper par la dimension entité du modèle ou la fixer par `eq`
+(par exemple `entite = A`, revenu 215). Un filtre `in` ou un groupement par une
+dimension homonyme du référentiel entraîne un refus avant SQL. Ces règles
+s’appliquent aussi à `create_view`. Pour interroger ces métriques ou une métrique
+`non_additive` dans Genie, utiliser une requête ou une vue sémantique gouvernée.
+La publication en metric view est refusée.
+
+En `combine_results`, chaque total entre entités porte sur le périmètre de
+`scope.expected_entities`. Un seul filtre `in` sur la dimension entité du modèle
+de la métrique restreint ce périmètre aux identifiants distincts demandés.
+Un identifiant inconnu dans cette liste, plusieurs filtres sur cette dimension
+ou un opérateur autre que `in` ou `eq` entraînent un refus avant SQL.
+Grouper par cette dimension ou la fixer par `eq` conserve le calcul par entité.
+
+Pour un total entre entités, la requête et la vue sémantique vérifient dans
+chaque groupe le nombre d’entités distinctes et la présence du montant brut
+sur chaque ligne, avant tout filtre interne à la métrique. Pour `COUNT(*)`,
+seul le nombre d’entités est contrôlé. Dans la fixture, si le revenu est déclaré
+`combine_results`, janvier donne 320 pour A et B. En février, B est absente :
+le total vaut `NULL`. Un montant `NULL` produit aussi un total `NULL`.
 
 Une somme de revenus par mois et entité peut se sommer à nouveau si ces groupes
 sont disjoints et conservent la même définition métier. Une moyenne de moyennes,
@@ -156,6 +181,49 @@ Faire pointer le modèle de consommation vers la **table physique promue** et
 configurer sa politique de certification (`enforce` ou `supervised` selon le cas).
 Une création de vue ou une validation statique ne constitue jamais un certificat.
 Voir [publication et certification](../../semantic.md) pour le gate et ses refus.
+
+## Sortie Groupe
+
+Dans le bloc de l’environnement actif de `config.yaml`, l’opérateur déclare le
+montage et les entités que chaque audience a le droit de lire.
+
+```yaml
+group_output:
+  montage: single_provider
+  audiences:
+    groupe_finance:
+      entities: [A, B]
+```
+
+```python
+q = SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
+fqn = semantic.publish_group_output(q, name="revenu", audience="groupe_finance")
+```
+
+Avec `single_provider`, le connecteur vérifie la présence de chaque relation du
+SELECT, jointures comprises, puis écrit `revenu__groupe_finance` en mode
+`overwrite` dans le schéma des vues sémantiques. Le FQN retourné inclut le
+catalogue et le suffixe sandbox lorsqu’ils sont configurés. Les montages
+`consolidation_copy` et `federation` sont déclarables et refusés à la publication
+dans cette version.
+
+Le modèle racine fournit le périmètre du manifeste. Un filtre `eq` ou `in` sur
+sa dimension entité peut restreindre ce périmètre. Si une entité de la sortie
+manque aux droits déclarés de l’audience, la publication entière est refusée.
+Le refus nomme les entités non couvertes dans l’ordre du manifeste et le moteur
+n’écrit aucune table, ce qui évite de publier un total Groupe partiel sous le même nom.
+Les règles de certification, de jointure, de `union_rows` et de complétude
+`combine_results` s’appliquent au SELECT publié. Une politique de lignes liée
+au lecteur interdit sa matérialisation.
+
+Le nom et l’audience commencent par une lettre ASCII minuscule. La suite accepte
+les minuscules, les chiffres et les underscores simples internes. Le double
+underscore sépare les deux composants sans ambiguïté, même si le fournisseur
+ignore la casse. Une autre audience ne peut donc pas écraser cette table.
+L’opérateur est responsable du schéma cible. Toute table existante nommée
+`<name>__<audience>` y est écrasée (`overwrite`) sans contrôle de son origine.
+L’opérateur accorde le droit de lecture de chaque table aux membres de son
+audience sur le fournisseur. Le moteur n’émet aucun `GRANT`.
 
 ## Responsabilités et revue
 

@@ -158,6 +158,7 @@ exclude = [
 "../../src/skifer/observability/tracing_exporters.py" = "skifer/observability/tracing_exporters.py"
 "../../src/skifer/semantic/__init__.py" = "skifer/semantic/__init__.py"
 "../../src/skifer/semantic/access_policy.py" = "skifer/semantic/access_policy.py"
+"../../src/skifer/semantic/atlas_manifest.py" = "skifer/semantic/atlas_manifest.py"
 "../../src/skifer/semantic/builder.py" = "skifer/semantic/builder.py"
 "../../src/skifer/semantic/calendar.py" = "skifer/semantic/calendar.py"
 "../../src/skifer/semantic/dependencies.py" = "skifer/semantic/dependencies.py"

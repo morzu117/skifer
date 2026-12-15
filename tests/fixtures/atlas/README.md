@@ -9,6 +9,8 @@ quand il existera, en conservant les tests de valeurs.
 | Fichier | Provenance et rôle |
 |---|---|
 | `kpi/revenu-net.yaml` | Copie de référence du dépôt skifer-atlas, `core/tests/fixtures/documents/revenu-net.yaml`, commit `b6af79908409ff998499925779249b0ac5d321d1`. Le hash gèle les octets de cette copie ; le test ne compare pas un checkout Atlas externe. Document jamais interprété comme pipeline Skifer. |
+| `kpi/revenu-net-d1.yaml` | Copie identique à la référence sauf `fiscal-nordis` remplacé par l'identifiant SQL `fiscal_nordis`, conformément à D1. |
+| `export.yaml` | Manifeste `atlas-export/v1` reconstruit : provenance, artefacts, capacités, calendrier, périmètre et modèle reliés par les règles R1–R12. |
 | `views/revenu_net.sql` | Reconstruction manuelle des nœuds n01 à n05 : source, factures validées, déduction taxes/avoirs, périodes fiscales déclarées, somme par mois/entité. |
 | `views/entites.sql` | Vue de référentiel illustrative pour exercer la jointure ; aucune prétention de provenance KPI Atlas. |
 | `models/revenu_net.yaml` | Modèle reconstruit sur `main.atlas_revenu_net`, avec grain composite et relation `many_to_one` vers `entites`. |
@@ -25,6 +27,10 @@ Elle fournit seulement les bornes nécessaires à son propre jeu de données.
 L'effectif et les segments (Nord/Sud) sont également synthétiques. Le référentiel
 contient exactement une ligne par entité ; les deux mois de snapshots vivent dans
 `effectifs`, pour ne pas multiplier le revenu lors de la jointure.
+
+Le manifeste inventorie seulement la sortie KPI `revenu_net`. Les vues et modèles
+illustratifs `entites` et `effectifs` ne sont pas des sorties Atlas et restent hors
+de ce manifeste.
 
 Attendus : revenu janvier A = 140, janvier B = 180, février A = 75 ; total = 395 ;
 par relation vers le segment, Nord = 215 et Sud = 180 ; effectif janvier = 26 et février = 30.
