@@ -476,3 +476,17 @@ class TestValidation:
             "tables": [{"name": "silver.orders"}],
             "sink": {"schema": "analytics"},
         })
+
+
+@pytest.mark.skipif(not _HAS_JSONSCHEMA, reason="jsonschema not installed")
+def test_keep_rank_editor_schema():
+    from tests.test_schema_loader import _RANK_FIELDS
+
+    schema = generate_json_schema()
+    doc = {"tables": [{"name": "scores"}], "keep_rank": _RANK_FIELDS, "select_final": [["score", "score"]]}
+    assert _schema_accepts(doc, schema)
+    for field, value in [("partition_by", []), ("order_by", [["score", "down"]]),
+                         ("tiebreak", [["cycle + 1", "asc"]]), ("k", True), ("k", 0), ("extra", 1)]:
+        assert not _schema_accepts({**doc, "keep_rank": {**_RANK_FIELDS, field: value}}, schema)
+    assert not _schema_accepts({**doc, "keep_all_columns": True}, schema)
+    assert not _schema_accepts({**doc, "tables": [{"name": "scores", "streaming": True}]}, schema)

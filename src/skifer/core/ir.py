@@ -127,6 +127,53 @@ class ParsedColumnSpec:
 
 
 @dataclass(frozen=True)
+class ParsedKeepRank:
+    """Closed row selection with a declared total ordering within each partition."""
+
+    partition_by: tuple[str, ...]
+    order_by: tuple[tuple[str, str], ...]
+    tiebreak: tuple[tuple[str, str], ...]
+    k: int = 1
+
+    @classmethod
+    def from_mapping(cls, block: dict) -> ParsedKeepRank:
+        if not isinstance(block, dict):
+            raise ValueError(f"[keep_rank] expected a mapping, got {block!r}")
+        for key in block.keys() - {"partition_by", "order_by", "tiebreak", "k"}:
+            raise ValueError(f"[keep_rank] unknown field {key!r} with value {block[key]!r}")
+        return cls(block.get("partition_by"), block.get("order_by"), block.get("tiebreak"), block.get("k", 1))
+
+    def __post_init__(self):
+        import re
+        from skifer.core.constants import KEEP_RANK_COLUMN, RANK_IDENTIFIER
+
+        k = self.k
+        if type(k) is not int or k < 1:
+            raise ValueError(f"[keep_rank] k must be an integer >= 1, got {k!r}")
+
+        seen = set()
+        for field_name in ("partition_by", "order_by", "tiebreak"):
+            entries = getattr(self, field_name)
+            if not isinstance(entries, (list, tuple)) or not entries:
+                raise ValueError(f"[keep_rank] {field_name} must be a non-empty list, got {entries!r}")
+            for entry in entries:
+                column = entry
+                if field_name != "partition_by":
+                    if not isinstance(entry, (list, tuple)) or len(entry) != 2 or entry[1] not in ("asc", "desc"):
+                        raise ValueError(f"[keep_rank] {field_name} expects [column, asc|desc], got {entry!r}")
+                    column = entry[0]
+                if not isinstance(column, str) or not re.fullmatch(RANK_IDENTIFIER, column):
+                    raise ValueError(f"[keep_rank] {field_name} expects a column identifier, got {column!r}")
+                if column.casefold() == KEEP_RANK_COLUMN:
+                    raise ValueError(f"[keep_rank] {field_name} uses reserved column {column!r}")
+                if column.casefold() in seen:
+                    raise ValueError(f"[keep_rank] {field_name} repeats column {column!r}")
+                seen.add(column.casefold())
+            frozen = tuple(entries) if field_name == "partition_by" else tuple(tuple(pair) for pair in entries)
+            object.__setattr__(self, field_name, frozen)
+
+
+@dataclass(frozen=True)
 class ParsedMeasure:
     """A single aggregate measure in the ``aggregate:`` block (Plan 28).
 
@@ -302,6 +349,7 @@ class ParsedSchema:
         business_rules: Registered rule names in application order.
         select_final: Final output column specs (or empty if keep_all_columns).
         add_columns: Extra column specs added to an unchanged output.
+        keep_rank: Optional row selection after filters and added columns.
         keep_all_columns: When True, select_final is empty and all columns pass through.
         aggregate: Declarative GROUP BY spec (Plan 28), or None when absent.
         dev_limit: Optional row cap applied at schema level (overridden by table-level).
@@ -343,6 +391,7 @@ class ParsedSchema:
     contract_security: ParsedSecurity | None = None
     semantic: ParsedSemanticSeed | None = None
     raw: dict = field(default_factory=dict)
+    keep_rank: ParsedKeepRank | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -491,6 +540,7 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
         select_final=select_final,
         add_columns=add_columns,
         keep_all_columns=bool(schema_dict.get("keep_all_columns", False)),
+        keep_rank=ParsedKeepRank.from_mapping(schema_dict["keep_rank"]) if "keep_rank" in schema_dict else None,
         aggregate=aggregate,
         dev_limit=schema_dict.get("dev_limit"),
         sink=schema_dict.get("sink"),

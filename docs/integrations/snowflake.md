@@ -128,8 +128,8 @@ et les preuves restent gérées par le cœur.
 
 ## Capacités et preuves
 
-La matrice du cœur est l’unique source de capacités : **52 `Conditional`, 7 `Refused`,
-0 `Supported`**. Le motif par défaut est `parity not executed against a Snowflake account`.
+La matrice du cœur est l’unique source de capacités : **55 `Conditional`, 7 `Refused`,
+1 `Supported`** (`window:row_number`). Le motif par défaut est `parity not executed against a Snowflake account`.
 Les conditions particulières de `cast`, `split`, `to_date` et `literal:decimal_text`
 restent déclarées par le cœur.
 

@@ -2333,3 +2333,70 @@ select_final: [[amount, doubled, ["expr:amount * 2"]]]
         )
 
     assert raised.value.issues[0].path == "select_final[0].ops[0]"
+
+
+_RANK_FIELDS = {
+    "partition_by": ["ticker", "day"],
+    "order_by": [["scored_at", "desc"]],
+    "tiebreak": [["cycle_id", "asc"]],
+}
+
+
+def _rank_schema(block, **other):
+    import yaml
+
+    return parse_schema(yaml.safe_dump({
+        "tables": [{"name": "scores"}], "keep_rank": block,
+        "select_final": [["score", "score"]], **other,
+    }))
+
+
+def test_keep_rank_accepts_closed_identifiers_and_defaults_to_first():
+    from skifer.core.ir import parse_to_ir
+
+    assert parse_to_ir(_rank_schema(_RANK_FIELDS)).keep_rank.k == 1
+
+
+@pytest.mark.parametrize(("field", "value", "message"), [
+    ("partition_by", [], "partition_by must be a non-empty list, got []"),
+    ("order_by", [], "order_by must be a non-empty list, got []"),
+    ("tiebreak", [], "tiebreak must be a non-empty list, got []"),
+    ("order_by", [["score", "down"]], "order_by expects [column, asc|desc], got ['score', 'down']"),
+    ("tiebreak", [["cycle", "ASC"]], "tiebreak expects [column, asc|desc], got ['cycle', 'ASC']"),
+    ("order_by", ["score"], "order_by expects [column, asc|desc], got 'score'"),
+    ("order_by", [["day", "desc"]], "order_by repeats column 'day'"),
+    ("tiebreak", [["SCORED_AT", "asc"]], "tiebreak repeats column 'SCORED_AT'"),
+    ("partition_by", ["day", "day"], "partition_by repeats column 'day'"),
+    ("order_by", [["score + 1", "asc"]], "order_by expects a column identifier, got 'score + 1'"),
+    ("tiebreak", [["_skifer_keep_rank", "asc"]], "tiebreak uses reserved column '_skifer_keep_rank'"),
+    ("k", True, "k must be an integer >= 1, got True"),
+    ("k", 1.5, "k must be an integer >= 1, got 1.5"),
+    ("k", "2", "k must be an integer >= 1, got '2'"),
+    ("k", 0, "k must be an integer >= 1, got 0"),
+    ("k", -1, "k must be an integer >= 1, got -1"),
+    ("order", 42, "unknown field 'order' with value 42"),
+])
+def test_keep_rank_rejects_invalid_field(field, value, message):
+    with pytest.raises(ValueError) as error:
+        _rank_schema({**_RANK_FIELDS, field: value})
+    assert f"[keep_rank] {message}" in str(error.value)
+
+
+def test_keep_rank_requires_declared_tiebreak():
+    with pytest.raises(ValueError, match=r"\[keep_rank\] tiebreak .* got None"):
+        _rank_schema({key: value for key, value in _RANK_FIELDS.items() if key != "tiebreak"})
+
+
+@pytest.mark.parametrize(("other", "message"), [
+    ({"keep_all_columns": True}, "keep_all_columns: true"),
+    ({"select_final": []}, "explicit non-empty select_final or aggregate"),
+    ({"tables": [{"name": "scores", "streaming": True}]}, "streaming: true"),
+])
+def test_keep_rank_rejects_incompatible_pipeline(other, message):
+    with pytest.raises(ValueError, match=message):
+        _rank_schema(_RANK_FIELDS, **other)
+
+
+def test_keep_rank_reserves_its_output_name():
+    with pytest.raises(ValueError, match="reserved output column '_SKIFER_KEEP_RANK'"):
+        _rank_schema(_RANK_FIELDS, select_final=[["score", "_SKIFER_KEEP_RANK"]])

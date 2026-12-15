@@ -1,6 +1,10 @@
 """Shared constants for the Skifer core."""
 from __future__ import annotations
 
+# Reserved while selecting a row per partition.
+KEEP_RANK_COLUMN = "_skifer_keep_rank"
+RANK_IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
+
 # Ordered from least to most sensitive — index = severity rank (Plan 31.3.1).
 CLASSIFICATION_LEVELS: tuple[str, ...] = (
     "public",

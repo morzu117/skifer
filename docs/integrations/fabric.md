@@ -81,7 +81,7 @@ ni l'acceptation du T-SQL par Fabric ni sa sémantique.
 
 ## Matrice de capacités
 
-La matrice du cœur est l'unique source des statuts : **52 `Conditional`, 7 `Refused`,
+La matrice du cœur est l'unique source des statuts : **55 `Conditional`, 8 `Refused`,
 0 `Supported`**. Le motif par défaut est
 `parity not executed against a Fabric Warehouse`.
 
@@ -99,6 +99,7 @@ Principales conditions conservées par la compilation :
 | Capacité | Motif exact de la matrice |
 | --- | --- |
 | `op:cast` | `TRY_CAST returns NULL where Spark ANSI raises; sqlglot maps type names, and the Fabric guard refuses DECIMAL or BINARY without parameters` |
+| `window:row_number` | `T-SQL range dans la même partition deux clés texte qui ne diffèrent que par des espaces finales` |
 | `op:length` | `T-SQL LEN ignores trailing spaces` |
 | `op:round` | `Spark rounds a DOUBLE half-up on its decimal representation; T-SQL ROUND over FLOAT operates on the binary floating-point value` |
 | `agg:avg` | `T-SQL AVG over an integer expression returns an integer` |

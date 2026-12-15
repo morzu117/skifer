@@ -63,6 +63,74 @@
       "description": "Pass all source columns through unchanged. Mutually exclusive with select_final.",
       "type": "boolean"
     },
+    "keep_rank": {
+      "description": "Keep row k per partition after filtering and adding columns.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "partition_by",
+        "order_by",
+        "tiebreak"
+      ],
+      "properties": {
+        "partition_by": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+          }
+        },
+        "order_by": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            ]
+          }
+        },
+        "tiebreak": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              {
+                "enum": [
+                  "asc",
+                  "desc"
+                ]
+              }
+            ]
+          }
+        },
+        "k": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
     "aggregate": {
       "description": "Declarative GROUP BY (Plan 28) \u2014 mutually exclusive with select_final and keep_all_columns.",
       "$ref": "#/$defs/AggregateDef"
@@ -102,6 +170,42 @@
     "observability": {
       "description": "Additional data-quality checks evaluated on the pipeline output.",
       "$ref": "#/$defs/ObservabilityDef"
+    }
+  },
+  "if": {
+    "required": [
+      "keep_rank"
+    ]
+  },
+  "then": {
+    "anyOf": [
+      {
+        "required": [
+          "select_final"
+        ]
+      },
+      {
+        "required": [
+          "aggregate"
+        ]
+      }
+    ],
+    "properties": {
+      "select_final": {
+        "minItems": 1
+      },
+      "keep_all_columns": {
+        "const": false
+      },
+      "tables": {
+        "items": {
+          "properties": {
+            "streaming": {
+              "const": false
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {

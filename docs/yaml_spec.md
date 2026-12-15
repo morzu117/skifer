@@ -171,6 +171,38 @@ silently different rows or columns:
 
 ---
 
+## Pipeline row selection with `keep_rank`
+
+This batch pipeline keeps the latest score per ticker and day. When two scores share
+a timestamp, the smaller cycle ID wins.
+
+```yaml
+tables: [{name: scores}]
+keep_rank:
+  partition_by: [ticker, day]
+  order_by: [[scored_at, desc]]
+  tiebreak: [[cycle_id, asc]]
+  k: 1
+select_final: [[ticker, ticker], [day, day], [score, score]]
+```
+
+For the penultimate score, use the same ordering and set `k: 2`. A partition
+with fewer than two rows then contributes no row. With `aggregate:` in place
+of `select_final:`, the aggregation sees only the selected rows.
+
+Ranking runs after joins, `where:`, `where_groups:` and `add_columns:`. All three
+column lists must be non-empty. Use a simple column identifier once across the
+three lists and specify `asc` or `desc` in each ordering pair. Declare enough
+tiebreak columns to order tied rows uniquely. The loader checks the declaration.
+Actual uniqueness depends on the data. The optional `k` defaults to 1 and must
+be a positive integer. Booleans, unknown fields, streaming inputs and
+`keep_all_columns: true` are refused. Provide an explicit projection or aggregation.
+Missing source columns raise an error when the engine resolves the input.
+The name `_skifer_keep_rank` is reserved for the intermediate row number.
+
+Partition keys retain the target's native equality. Fabric places text keys
+such as `'A'` and `'A '` in the same partition.
+
 ## File location
 
 ```

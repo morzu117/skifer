@@ -137,6 +137,12 @@ column present on both sides must be renamed upstream via a table's `fields:`. R
 one table in `tables:`, enforced at load. Compiled into the `WHERE` clause of the joined `SELECT`
 by `core/sql_compiler.py`, so it also applies to materialized views.
 
+### YAML schema patterns — `keep_rank`
+
+`keep_rank: {partition_by: [customer_id], order_by: [[order_date, desc]], tiebreak: [[order_id, asc]], k: 1}`
+keeps the latest row per customer. Use `k: 2` for the penultimate row. Batch only,
+after filters and added columns, before explicit projection or aggregation.
+
 ### Nested partials (Plan 25)
 A top-level `partials:` block (`{alias, path}` entries) runs nested YAML schemas as sub-transformations
 and exposes each output under its `alias` (usable in `join`/`business_rules`) — a join can therefore depend

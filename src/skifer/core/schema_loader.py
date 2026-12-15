@@ -15,6 +15,7 @@ import yaml
 
 from skifer.core.constants import (
     CLASSIFICATION_LEVELS,
+    KEEP_RANK_COLUMN,
     DEFAULT_CONTRACT_STATUS,
     DEFAULT_STREAMING_TRIGGER,
     MATERIALIZATION_ALLOWED_KEYS,
@@ -1765,6 +1766,17 @@ def _normalize_schema(
     allow_raw_sql=False,
 ):
     """Apply all normalizations to a parsed schema dict."""
+    if "keep_rank" in schema_dict:
+        from skifer.core.ir import ParsedKeepRank
+
+        ParsedKeepRank.from_mapping(schema_dict["keep_rank"])
+        if schema_dict.get("keep_all_columns"):
+            raise ValueError("[keep_rank] keep_all_columns: true requires passing every column through")
+        if not (schema_dict.get("select_final") or schema_dict.get("aggregate")):
+            raise ValueError("[keep_rank] an explicit non-empty select_final or aggregate is required")
+        if any(table.get("streaming") for table in schema_dict.get("tables", [])):
+            raise ValueError("[keep_rank] streaming: true is incompatible with row ranking")
+
     # Validate mutual exclusion before normalization
     if schema_dict.get("keep_all_columns") and "select_final" in schema_dict:
         raise ValueError("'keep_all_columns' and 'select_final' are mutually exclusive.")
@@ -1956,6 +1968,10 @@ def _normalize_schema(
     # Declarative aggregations (Plan 28) — before materialization so the
     # aggregate block is already normalized for the cross-validations below.
     _normalize_aggregate(schema_dict)
+    if "keep_rank" in schema_dict:
+        for name in _explicit_output_names(schema_dict) or ():
+            if isinstance(name, str) and name.casefold() == KEEP_RANK_COLUMN:
+                raise ValueError(f"[keep_rank] reserved output column {name!r}")
 
     # Declarative observability checks run on the final output, so validate
     # their columns only after output projection and aggregation normalization.

@@ -1,12 +1,32 @@
 """Canonical rows and paired runtime types, shared by all three execution paths."""
 
+import csv
+from pathlib import Path
 from datetime import date
 from decimal import Decimal
 
 from pyspark.sql.types import BooleanType, DateType, DecimalType, DoubleType, IntegerType, StringType
 
 
+ATLAS_LAST_VALUE = Path(__file__).parents[1] / "fixtures" / "atlas" / "last_value"
+with (ATLAS_LAST_VALUE / "data/demo.scores.csv").open(newline="") as stream:
+    atlas_scores = [
+        (r["ticker"], r["scored_at"], float(r["score"]), i)
+        for i, r in enumerate(csv.DictReader(stream), start=1)
+    ]
+
+
 TABLES = {
+    "atlas_scores": (
+        (("ticker", StringType(), "VARCHAR"), ("scored_at", StringType(), "VARCHAR"),
+         ("score", DoubleType(), "DOUBLE"), ("cycle_id", IntegerType(), "INTEGER")),
+        atlas_scores,
+    ),
+    "rank_events": (
+        (("ticker", StringType(), "VARCHAR"), ("tick", IntegerType(), "INTEGER"),
+         ("cycle", IntegerType(), "INTEGER")),
+        [("A", 3, 9), ("A", 3, 1), ("A", 2, 4), ("A ", 3, 6), ("A", 4, 99)],
+    ),
     "orders": (
         (
             ("order_id", IntegerType(), "INTEGER"),

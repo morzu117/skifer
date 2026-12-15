@@ -229,3 +229,14 @@ def test_fabric_render_guard_alone_refuses_to_date(date_format):
 def test_fabric_render_guard_alone_refuses_indexed_split(sql):
     with pytest.raises(DialectError, match="REGEXP_SPLIT"):
         render(f"SELECT {sql} FROM t", "fabric")
+
+
+@pytest.mark.parametrize("expression", [
+    "ROW_NUMBER()",
+    "ROW_NUMBER() OVER (ORDER BY ts, cycle)",
+    "SUM(score) OVER (PARTITION BY ticker ORDER BY ts, cycle)",
+    "ROW_NUMBER() OVER (PARTITION BY ticker ORDER BY ts + 1, cycle)",
+])
+def test_fabric_window_guard_accepts_only_the_keep_rank_shape(expression):
+    with pytest.raises(DialectError, match="window|ROW_NUMBER"):
+        render(f"SELECT {expression} FROM scores", "fabric")

@@ -53,6 +53,49 @@ def _yaml(*, table=None, **parts):
     return yaml.safe_dump({"tables": [table or {"name": "orders", "alias": "ord"}], **parts})
 
 
+RANK_CASES = [
+    ParityCase(f"keep_rank_{k}", _yaml(
+        table={"name": "rank_events", "alias": "ev"},
+        where_groups=[["cycle:less_than:99"]],
+        add_columns=[["tick", "event_time"]],
+        keep_rank={"partition_by": ["ticker"], "order_by": [["event_time", "desc"]],
+                   "tiebreak": [["cycle", "asc"]], "k": k},
+        select_final=[["ticker", "ticker"], ["cycle", "cycle"]],
+    ))
+    for k in (1, 2)
+]
+
+
+@pytest.mark.parametrize("case,expected", list(zip(RANK_CASES, [
+    [(1, "A"), (6, "A ")], [(9, "A")],
+])), ids=["last", "penultimate"])
+def test_keep_rank_three_way(parity_spark, duck, case, expected):
+    outcome = assert_three_way(parity_spark, duck, case.yaml)
+    assert outcome.rows_dataframe == expected
+
+
+def test_atlas_daily_last_scores_three_way(parity_spark, duck):
+    import json
+    from tests.parity.dataset import ATLAS_LAST_VALUE
+
+    pipeline = _yaml(
+        table={"name": "atlas_scores", "alias": "s"},
+        add_columns=[["scored_at", "day", ["substring:1,10"]]],
+        keep_rank={"partition_by": ["ticker", "day"], "order_by": [["scored_at", "desc"]],
+                   "tiebreak": [["cycle_id", "asc"]]},
+        aggregate={"group_by": ["day"], "measures": [
+            ["score", "avg_last_score", "avg"], ["ticker", "tickers_scored", "count_distinct"],
+        ]},
+    )
+    outcome = assert_three_way(parity_spark, duck, pipeline)
+    expected = json.loads((ATLAS_LAST_VALUE / "expected.json").read_text())["by_day"]
+    assert outcome.columns == ("avg_last_score", "day", "tickers_scored")
+    assert set(expected) == {day for _, day, _ in outcome.rows_dataframe}
+    for avg, day, count in outcome.rows_dataframe:
+        assert float(avg) == pytest.approx(expected[day]["avg_last_score"])
+        assert count == expected[day]["tickers_scored"]
+
+
 CALC_CASES = [
     ParityCase("calc_large_integer", _yaml(
         table={"name": "orders", "alias": "ord", "fields": [["order_id", "a"]]},
@@ -320,7 +363,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
                 assert key not in case.condition, (case.id, key)
         exercised.update(keys)
         conditioned.update(case.condition)
-    for case in CALC_CASES:
+    for case in (*CALC_CASES, *RANK_CASES):
         keys = used_capabilities(parse_to_ir(parse_schema(case.yaml)))
         assert case.condition == {
             key: capability("duckdb", key).reason for key in keys
@@ -338,7 +381,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 62
+    assert len(MATRIX["duckdb"]) == 63
 
 
 def test_declared_schema_reports_missing_typed_column():
@@ -350,3 +393,62 @@ def test_declared_schema_reports_missing_typed_column():
     with pytest.raises(AssertionError) as error:
         _assert_declared_schema(declaration, spark_result, spark_result, [("amount", "DOUBLE")])
     assert "DuckDB missing column 'total'; present columns: ['amount']" in str(error.value)
+
+
+def test_keep_rank_uses_replaced_columns_in_order_and_projection(parity_spark, duck):
+    pipeline = _yaml(
+        table={"name": "rank_events", "alias": "ev"},
+        where=["cycle:less_than:99"],
+        add_columns=[["cycle", "rev", ["calc:-cycle"]], ["rev", "tick"]],
+        keep_rank={"partition_by": ["ticker"], "order_by": [["tick", "desc"]],
+                   "tiebreak": [["cycle", "asc"]]},
+        select_final=[["tick", "chosen", ["when:is_not_null", "then:col:rev", "else:lit:0"]],
+                      ["cycle", "value", ["calc:rev + tick"]]],
+    )
+    assert assert_three_way(parity_spark, duck, pipeline).rows_dataframe == [(-1, -2), (-6, -12)]
+
+
+def test_keep_rank_unknown_column_resolves_at_execution(parity_spark, duck, monkeypatch):
+    import duckdb
+    from pyspark.errors import AnalysisException
+    from skifer.core.spark_backend import SparkBackend
+    from tests.parity.test_divergences import _isolated_spark_loggers
+    from tests.test_sql_compiler import _make_engine
+
+    schema = parse_schema(_yaml(
+        table={"name": "rank_events", "alias": "ev"},
+        keep_rank={"partition_by": ["ticker"], "order_by": [["missing_tick", "desc"]],
+                   "tiebreak": [["cycle", "asc"]]},
+        select_final=[["cycle", "cycle"]],
+    ))
+    parsed = parse_to_ir(schema)
+    with monkeypatch.context() as loggers:
+        _isolated_spark_loggers(loggers)
+        with pytest.raises(AnalysisException, match="missing_tick"):
+            _make_engine(SparkBackend(spark=parity_spark, is_local=True)).process_schema(schema)
+        with pytest.raises(AnalysisException, match="missing_tick"):
+            parity_spark.sql(compile_select(parsed))
+    with pytest.raises(duckdb.BinderException, match="missing_tick"):
+        duck.execute(compile_select(parsed, dialect="duckdb"))
+
+
+def test_rank_helper_is_hidden_from_a_legacy_spark_projection(parity_spark, monkeypatch):
+    from pyspark.errors import AnalysisException
+    from tests.parity.test_divergences import _isolated_spark_loggers
+
+    def execute(expression):
+        schema = _yaml(
+            table={"name": "rank_events", "alias": "ev"},
+            where=["cycle:less_than:99"],
+            keep_rank={"partition_by": ["ticker"], "order_by": [["tick", "desc"]],
+                       "tiebreak": [["cycle", "asc"]]},
+            select_final=[["tick", "value", [f"expr:{expression}"]]],
+        )
+        parsed = parse_to_ir(parse_schema(schema, allow_raw_sql=True))
+        return parity_spark.sql(compile_select(parsed, allow_raw_sql=True))
+
+    assert sorted(row.value for row in execute("cycle + 1").collect()) == [2, 7]
+    with monkeypatch.context() as loggers:
+        _isolated_spark_loggers(loggers)
+        with pytest.raises(AnalysisException, match="_skifer_keep_rank"):
+            execute("_skifer_keep_rank")

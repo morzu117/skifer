@@ -17,6 +17,7 @@ from tests.parity.test_three_way_parity import CASES, _yaml
 
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
+    | {"window:row_number"}
     | {"calc:division"}
     | {f"op:{key}" for key in COLUMN_OPS}
     | {f"agg:{key}" for key in AGGREGATE_FUNCTIONS}
@@ -135,7 +136,9 @@ def test_matrix_entries_are_read_only(target):
 
 
 def test_snowflake_has_no_executed_parity_even_with_a_connector():
-    assert all(isinstance(status, (Conditional, Refused)) for status in MATRIX["snowflake"].values())
+    assert {key for key, status in MATRIX["snowflake"].items() if isinstance(status, Supported)} == {
+        "window:row_number",
+    }
     special = {"op:split", "op:to_date", "op:cast", "literal:decimal_text"}
     for key, status in MATRIX["snowflake"].items():
         if isinstance(status, Conditional) and key not in special:
@@ -170,6 +173,9 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
         ),
     }
     conditional = {
+        "window:row_number": Conditional(
+            "T-SQL range dans la même partition deux clés texte qui ne diffèrent que par des espaces finales"
+        ),
         "op:bool": Conditional(
             "T-SQL has no BOOLEAN type; boolean literals render as CAST(1 AS BIT) or CAST(0 AS BIT)"
         ),

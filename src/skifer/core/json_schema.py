@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from skifer.core.constants import (
     CLASSIFICATION_LEVELS,
+    RANK_IDENTIFIER,
     VALID_CONTRACT_STATUSES,
     VALID_MATERIALIZATION_TYPES,
     VALID_MV_REFRESH_MODES,
@@ -39,6 +40,15 @@ def generate_json_schema() -> dict:
     """
     filter_operator_enum = sorted(FILTER_OPERATORS.keys())
     column_op_enum = sorted(COLUMN_OPS.keys())
+
+    rank_column = {"type": "string", "pattern": f"^{RANK_IDENTIFIER}$"}
+    rank_order = {
+        "type": "array", "minItems": 1,
+        "items": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "items": [rank_column, {"enum": ["asc", "desc"]}],
+        },
+    }
 
     # Build the schema
     schema: dict = {
@@ -98,6 +108,18 @@ def generate_json_schema() -> dict:
                 "description": "Pass all source columns through unchanged. Mutually exclusive with select_final.",
                 "type": "boolean",
             },
+            "keep_rank": {
+                "description": "Keep row k per partition after filtering and adding columns.",
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["partition_by", "order_by", "tiebreak"],
+                "properties": {
+                    "partition_by": {"type": "array", "minItems": 1, "uniqueItems": True, "items": rank_column},
+                    "order_by": rank_order,
+                    "tiebreak": rank_order,
+                    "k": {"type": "integer", "minimum": 1, "default": 1},
+                },
+            },
             "aggregate": {
                 "description": (
                     "Declarative GROUP BY (Plan 28) — mutually exclusive with "
@@ -145,6 +167,15 @@ def generate_json_schema() -> dict:
             "observability": {
                 "description": "Additional data-quality checks evaluated on the pipeline output.",
                 "$ref": "#/$defs/ObservabilityDef",
+            },
+        },
+        "if": {"required": ["keep_rank"]},
+        "then": {
+            "anyOf": [{"required": ["select_final"]}, {"required": ["aggregate"]}],
+            "properties": {
+                "select_final": {"minItems": 1},
+                "keep_all_columns": {"const": False},
+                "tables": {"items": {"properties": {"streaming": {"const": False}}}},
             },
         },
         "$defs": {

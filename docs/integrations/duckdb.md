@@ -146,9 +146,10 @@ Fournir un connecteur explicite en `with`, comme dans l’exemple, permet d’en
 
 ## Limites issues de la matrice
 
-La seule source des statuts est `skifer.core.capability_matrix.MATRIX["duckdb"]` : 47 `Supported`,
-9 `Conditional`, 3 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
+La seule source des statuts est `skifer.core.capability_matrix.MATRIX["duckdb"]` : 50 `Supported`,
+10 `Conditional`, 3 `Refused`. Une capacité conditionnelle n'est pas une promesse générale de
 parité : `report(parsed)` expose le motif, et la compilation reste possible sous ces conditions.
+`window:row_number` est supportée. La parité couvre la dernière et l’avant-dernière ligne par partition.
 Les motifs ci-dessous sont ceux de la matrice, reproduits exactement.
 
 | Capacité conditionnelle | Motif exact |

@@ -489,6 +489,13 @@ aliases, so a typo fails before any Spark work.
 
 ---
 
+## Row of rank k per entity (`keep_rank`)
+
+After post-join filtering and `add_columns`, Spark DataFrame and compiled SQL
+number each partition by the declared order and tiebreak, then keep row `k`
+(default 1). The final projection or aggregation receives the selected rows.
+See the [YAML example](yaml_spec.md#pipeline-row-selection-with-keep_rank).
+
 ## Post-join filters (`where` / `where_groups`) — Plan 43
 
 A table's `filter:` runs **before** the join — on an outer join, filtering the joined
@@ -833,6 +840,10 @@ soumise à une condition ou en attente de parité exécutée, `Refused(reason)` 
 une capacité indisponible. `capability(target, key)` lève `KeyError` pour toute
 cible ou clé inconnue.
 
+`window:row_number` est `Supported` sur Databricks, DuckDB et Snowflake.
+Sur Fabric, son statut est `Conditional` car T-SQL regroupe les clés texte
+qui diffèrent uniquement par des espaces finales. Les clés gardent leur valeur d’origine.
+
 `used_capabilities(parsed)` collecte les opérations du pipeline, conditions
 imbriquées comprises. `capability_report(parsed, dialect)` retourne leurs statuts
 et motifs pour la cible, triés par clé, sans effet de bord. Après les refus
@@ -910,10 +921,10 @@ La promotion de la matrice DuckDB est mécanique :
 - Une clé `Refused` possède un YAML dont la compilation DuckDB lève `SqlCompilationError`
   en citant la clé. `filter:sql` et `op:expr` restent refusés.
 
-`test_duckdb_matrix_is_backed_by_executed_parity` vérifie sans démarrer Spark que les 59 clés
+`test_duckdb_matrix_is_backed_by_executed_parity` vérifie sans démarrer Spark que les 63 clés
 relèvent exactement d'une de ces catégories. Les clés exercées sont dérivées par
 `used_capabilities(parse_to_ir(parse_schema(yaml)))`, jamais déclarées à la main.
-Le bilan est **47 `Supported`, 9 `Conditional`, 3 `Refused`**. Les promotions sont
+Le bilan est **50 `Supported`, 10 `Conditional`, 3 `Refused`**. Les promotions sont
 énumérées dans `_DUCKDB_PROVEN` ; toute autre clé DuckDB est conditionnelle par défaut. Snowflake attend la parité
 exécutée de 46.6 ; un rendu SQL valide ne suffit pas à promouvoir une capacité.
 
