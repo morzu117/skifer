@@ -60,6 +60,24 @@ disclosure settings, filter values for columns supplied in
 `EvidencePolicy.sensitive_columns` are always rendered as `<redacted>`; callers
 use that set for `restricted` and `pii` fields.
 
+A pipeline may declare the following block under `contract`:
+
+```yaml
+  completeness:
+    entity_column: region
+    period_column: order_date
+    expected_entities: [North, South]
+```
+
+Both column names must be identifiers in the pipeline output. The block accepts
+exactly these three keys. Supply a non-empty list of distinct strings in manifest
+order. Certified publication records one count per expected entity for every
+observed non-null period, including zeros. An empty set of periods yields an empty
+list. The certification store retains the sorted JSON counts with the run. The
+warning check records an error above 10,000 pairs and permits promotion.
+Adding, removing or changing this block, including entity order, changes the
+contract hash and counts as a breaking change.
+
 Contract identity uses canonicalization version 2. `sla` and `security` are part
 of the SHA-256 definition hash. Lifecycle workflow metadata—`status`,
 `reviewers`, `effective_from`, and `effective_until`—is intentionally outside

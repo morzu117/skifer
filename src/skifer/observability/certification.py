@@ -8,7 +8,7 @@ import json
 import re
 
 from skifer.core.constants import CLASSIFICATION_RANK
-from skifer.core.ir import ParsedSchema
+from skifer.core.ir import ParsedCompleteness, ParsedSchema
 from skifer.core.ir import ParsedOutputField, ParsedSecurity, ParsedSla
 from skifer.observability.checks import FreshnessCheck
 
@@ -49,6 +49,7 @@ class ContractDiff:
     sla_changed: bool = False
     security_changed: bool = False
     breaking: bool = False
+    completeness_changed: bool = False
 
 
 def canonicalize_contract(schema: ParsedSchema) -> ContractDefinition:
@@ -115,6 +116,13 @@ def canonicalize_contract(schema: ParsedSchema) -> ContractDefinition:
             else None
         ),
     }
+    completeness = schema.contract_completeness
+    if completeness is not None:
+        payload["contract"]["completeness"] = {
+            "entity_column": completeness.entity_column,
+            "period_column": completeness.period_column,
+            "expected_entities": list(completeness.expected_entities),
+        }
     canonical_json = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     definition_hash = sha256(canonical_json.encode("utf-8")).hexdigest()
     return ContractDefinition(
@@ -198,6 +206,9 @@ def schema_from_definition(definition: ContractDefinition) -> ParsedSchema:
         contract_grain=list(raw_grain),
         contract_sla=sla,
         contract_security=security,
+        contract_completeness=(
+            ParsedCompleteness.from_mapping(contract["completeness"]) if "completeness" in contract else None
+        ),
     )
 
 
@@ -267,12 +278,14 @@ def diff_contracts(a: ParsedSchema, b: ParsedSchema) -> ContractDiff:
     # every join downstream, so there is no non-breaking direction to it.
     grain_a, grain_b = tuple(a.contract_grain), tuple(b.contract_grain)
     grain_changed = (grain_a, grain_b) if grain_a != grain_b else None
+    completeness_changed = a.contract_completeness != b.contract_completeness
     breaking = bool(
         removed
         or retyped
         or required_hardened
         or unique_hardened
         or classification_downgraded
+        or completeness_changed
         or grain_changed
         or sla_breaking
         or security_breaking
@@ -286,6 +299,7 @@ def diff_contracts(a: ParsedSchema, b: ParsedSchema) -> ContractDiff:
         unique_changed=tuple(unique_changed),
         entity_changed=tuple(entity_changed),
         grain_changed=grain_changed,
+        completeness_changed=completeness_changed,
         sla_changed=sla_changed,
         security_changed=security_changed,
         breaking=breaking,

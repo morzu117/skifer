@@ -308,6 +308,33 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "completeness": {
+          "type": "object",
+          "required": [
+            "entity_column",
+            "period_column",
+            "expected_entities"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "entity_column": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "period_column": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "expected_entities": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
         "grain": {
           "type": "array",
           "uniqueItems": true,

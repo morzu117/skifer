@@ -119,7 +119,7 @@ critical check. An exception after staging triggers `discard_staging`.
 
 The DuckDB pilot requires a file-backed database, an existing destination schema
 and a `DuckDBCertificationStore` in the same file (pass `store=publisher.store`).
-Its portable check profile supports `NullCheck` and `VolumeCheck`. Spark uses
+Its portable check profile supports `NullCheck`, `VolumeCheck` and `RowsPerEntityPeriodCheck`. Spark uses
 its configured monitor and requires the publisher’s own store instance.
 
 Publisher authors subclass `CertifiedPublicationConformance` in

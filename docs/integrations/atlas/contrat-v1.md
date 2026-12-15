@@ -46,6 +46,12 @@ inconnue est une erreur de schéma.
 - `completeness` porte dès v1 le dénominateur
   `expected_entities_x_periods`, le nombre de lignes attendu par couple, un seuil
   et un délai ISO restreint aux jours ou aux heures.
+  Le pont déclare `contract.completeness` avec `entity_column`, `period_column`
+  et la liste ordonnée `expected_entities`. À la publication certifiée,
+  `RowsPerEntityPeriodCheck` conserve dans le store du run le nombre de lignes
+  pour chaque entité attendue et chaque période observée, zéro compris.
+  Le contrôle est de sévérité `warning`. Au-delà de 10 000 couples, il enregistre
+  `ERROR` et la promotion reste possible. Les comptes restent privés au store.
 - Chaque entrée de `metrics` fixe l'unité, la devise si nécessaire,
   l'additivité explicite et le montage multi-entités. Une métrique
   `semi_additive` exige ses `non_additive_dimensions`. La conversion de devise
@@ -81,6 +87,7 @@ contrôles que le moteur effectue également en exécution.
 | R12 | Chaque verdict de cible est exactement celui de `capability(target, key)`; cible ou clé inconnue refusée. | `[R12-fabric-division-verdict]`, `[R12-unknown-capability]` | non — vérifiée sur la fixture (51.3) |
 | R13 | Unicité des chemins d'artefacts après `casefold()`, KPI de définitions, clés de calendriers et de modèles, identifiants d'entités, et noms de métriques par modèle. L'unicité `(grain, name)` et `(grain, value)` reste contrôlée par R5. | `[R13-duplicate-artifact]`, `[R13-duplicate-artifact-casefold]`, `[R13-duplicate-definition-kpi]`, `[R13-duplicate-calendar]`, `[R13-duplicate-model-key]`, `[R13-duplicate-entity-id]`, `[R13-duplicate-metric-name]` | non — vérifiée sur la fixture (51.3) |
 | R14 | Chaque métrique déclarant `last_value` exige le chemin `pipeline`. Le fichier `models[].pipeline` porte un `keep_rank` de même rang dont la première paire de `order_by` vaut `[last_value.order_by, last_value.direction]`. La relation de `last_value` est celle du modèle. | `[R14-view-path]`, `test_r14_requires_keep_rank` et `test_r14_checks_each_metric` (rang, colonne, sens, relation) | non — le moteur valide la forme de `last_value` et exécute le `keep_rank` du pipeline. Seul le vérificateur compare les deux fichiers. |
+| R15 | Pour chaque modèle déclarant `completeness`, le bloc du pont reprend `scope.entity_dimension`, le `time_dimension` du modèle et les identifiants de `scope.expected_entities` dans le même ordre. | `[R15-absent]`, `[R15-entity]`, `[R15-period]`, `[R15-members]`, `[R15-order]` | non — vérifiée sur la fixture |
 
 Les index sont construits après le signalement R13 et conservent la première
 occurrence. R1 contrôle donc uniquement cette première occurrence : le hash faux
@@ -98,8 +105,8 @@ L'additivité est aussi protégée hors de ce contrat :
 `SemanticValidator` refuse une métrique `semi_additive` sans liste non vide
 `non_additive_dimensions`, et le planner exige que ces dimensions soient groupées
 ou épinglées. Depuis 51.7, un modèle marqué Atlas sans `additivity` explicite est
-refusé au chargement. Les champs de complétude sont présents mais ne seront
-appliqués qu'en 51.9 et 51.16.
+refusé au chargement. La décision à la requête relève de 51.9 C2. Elle utilisera
+le certificat, la clôture de la période, le délai et le seuil du manifeste.
 
 ## Limites
 

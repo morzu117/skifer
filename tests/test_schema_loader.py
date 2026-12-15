@@ -2410,3 +2410,35 @@ def test_keep_rank_reserves_its_name_against_add_columns(field):
     # Spark resolves names case-insensitively: the technical column would overwrite this one.
     with pytest.raises(ValueError, match="reserved output column"):
         _rank_schema(_RANK_FIELDS, add_columns=[field])
+
+
+@pytest.mark.parametrize(("block", "message", "structurally_valid"), [
+    ("null", "mapping", False),
+    ("{extra: true, entity_column: e, period_column: p, expected_entities: [A]}", "exactly", False),
+    ("{period_column: p, expected_entities: [A]}", "exactly", False),
+    ("{entity_column: e, expected_entities: [A]}", "exactly", False),
+    ("{entity_column: e, period_column: p}", "exactly", False),
+    ("{entity_column: e.x, period_column: p, expected_entities: [A]}", "identifier", False),
+    ("{entity_column: e, period_column: 3, expected_entities: [A]}", "identifier", False),
+    ("{entity_column: e, period_column: p, expected_entities: A}", "list", False),
+    ("{entity_column: e, period_column: p, expected_entities: []}", "non-empty", False),
+    ("{entity_column: e, period_column: p, expected_entities: [1]}", "strings", False),
+    ("{entity_column: e, period_column: p, expected_entities: [A, A]}", "duplicates", False),
+    ("{entity_column: source_e, period_column: p, expected_entities: [A]}", "absent", True),
+    ("{entity_column: e, period_column: source_p, expected_entities: [A]}", "absent", True),
+])
+def test_contract_completeness_rejects_invalid_block(block, message, structurally_valid):
+    import jsonschema
+    import yaml
+    from skifer.core.json_schema import generate_json_schema
+
+    pipeline = f"""
+tables: [{{name: source}}]
+select_final: [[source_e, e], [source_p, p]]
+contract:
+  output: {{e: {{}}, p: {{}}}}
+  completeness: {block}
+"""
+    assert jsonschema.Draft7Validator(generate_json_schema()).is_valid(yaml.safe_load(pipeline)) == structurally_valid
+    with pytest.raises(ValueError, match=r"contract\.completeness.*" + message):
+        parse_schema(pipeline)

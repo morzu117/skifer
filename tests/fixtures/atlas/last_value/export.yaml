@@ -13,7 +13,7 @@ provenance:
 artifacts:
 - {path: kpi/avg-last-score-d1.yaml, role: definition, sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02}
 - {path: models/scores_daily_last.yaml, role: semantic_model, sha256: 1377bae90f5bb5d72771deb8d0bef7a066166d8f53f977d9652a5c90670dd5f5}
-- {path: bridge.yaml, role: pipeline, sha256: 9a6702b56076493ffa31031320f70996821d34d8f0602937fbf44362724568bf}
+- {path: bridge.yaml, role: pipeline, sha256: 18d0b0dda53504dfdb8b3f99f4342cfb5be166276b68b563b79bf82b48f3cb7b}
 - {path: calendars/civil_et.yaml, role: calendar, sha256: 3489e8f5659b566959fb36a2b92bb4e7dd207f759cc0941c7179d3fc232c61e6}
 build: {path: pipeline}
 targets:

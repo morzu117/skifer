@@ -2428,3 +2428,96 @@ def test_publish_certified_discard_failure_preserves_evaluation_error():
                           publisher=publisher, monitor=monitor, store=Mock())
     assert caught.value is original
     publisher.discard_staging.assert_called_once_with(publisher.stage.return_value)
+
+
+def _completeness_pipeline(source):
+    from skifer.core.schema_loader import parse_schema
+
+    return parse_to_ir(parse_schema(f"""
+data_product: {{id: demo.bridge, version: 1.0.0}}
+tables: [{{name: {source}}}]
+select_final: [[entity, e], [period, p]]
+contract:
+  output: {{e: {{}}, p: {{}}}}
+  completeness: {{entity_column: e, period_column: p, expected_entities: [B, A]}}
+"""))
+
+
+_COMPLETENESS_SOURCE = """SELECT * FROM VALUES
+    ('A', DATE '2026-01-01'), ('A', DATE '2026-01-01'), ('B', DATE '2026-01-02'),
+    ('outside', DATE '2026-01-03') AS facts(entity, period)"""
+
+
+def _verify_completeness(result, store, target, expected):
+    from skifer.observability.alerts import AlertDispatcher
+
+    assert result.state == "PROMOTED"
+    assert store.get_latest_promoted(target).run_id == result.run.run_id
+    assert store.get_certification(target).checks_passed
+    assert store.list_open_incidents(target) == []
+    stored, = store.get_check_results(result.run.run_id)
+    public, = result.report.results
+    assert public.actual_value is public.expected_value is None
+    assert public.message == stored.message
+    assert stored.check_type == "RowsPerEntityPeriodCheck" and stored.severity == "warning"
+    if expected is None:
+        assert stored.status is public.status is CheckStatus.ERROR
+        assert stored.actual_value is None
+        assert stored.message == "Entity-period pair limit exceeded."
+    else:
+        assert stored.status is public.status is CheckStatus.PASS
+        assert stored.actual_value == json.dumps(expected, separators=(",", ":"), sort_keys=True)
+        assert stored.message == "Entity-period counts recorded."
+    with patch.object(AlertDispatcher, "_send_webhook") as send:
+        assert AlertDispatcher().dispatch(result.report, {"webhook_url": "unused"}) == []
+        send.assert_not_called()
+
+
+_EXPECTED_PERIOD_COUNTS = [
+    {"entity": e, "period": f"2026-01-0{day}", "rows": count}
+    for e, counts in [("A", [2, 0, 0]), ("B", [0, 1, 0])]
+    for day, count in enumerate(counts, start=1)
+]
+
+
+@pytest.mark.parametrize(("limit", "empty", "expected"), [
+    (6, False, _EXPECTED_PERIOD_COUNTS), (5, False, None), (1, True, []),
+])
+def test_duckdb_certified_completeness(tmp_path, monkeypatch, limit, empty, expected):
+    from skifer_duckdb import DuckDBConnector
+    from skifer.observability.certified_publisher import publish_certified
+    from skifer.observability.checks import RowsPerEntityPeriodCheck
+
+    pilot = pytest.importorskip("skifer_duckdb.certified_publication", reason="requires the 49.11 certified pilot")
+    monkeypatch.setattr(RowsPerEntityPeriodCheck, "_max_pairs", limit)
+    target = "main.published"
+    with DuckDBConnector(path=str(tmp_path / "atlas.duckdb")) as connector:
+        with closing(pilot.DuckDBCertifiedPublisher(connector)) as publisher:
+            source = _COMPLETENESS_SOURCE + (" WHERE FALSE" if empty else "")
+            connector.execute_sql("CREATE TABLE source AS " + source)
+            with patch.object(connector, "fetch_rows", wraps=connector.fetch_rows) as fetch:
+                result = publish_certified(_completeness_pipeline("main.source"), target_fqn=target,
+                                           run_id=str(uuid4()), publisher=publisher, monitor=connector,
+                                           store=publisher.store)
+            assert fetch.call_count == 1 and fetch.call_args.kwargs == {"limit": 1}
+            _verify_completeness(result, publisher.store, target, expected)
+            assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (0 if empty else 4,)
+
+
+def test_spark_certified_completeness(spark, publication_target):
+    from skifer.observability.history import SqliteHistoryStore
+    from skifer.observability.monitor import DataMonitor
+
+    target, store, publisher = publication_target
+    parsed = _completeness_pipeline("facts")
+    frame = spark.sql(_COMPLETENESS_SOURCE).selectExpr("entity AS e", "period AS p")
+    with closing(SqliteHistoryStore(":memory:")) as history:
+        monitor = DataMonitor(publisher.backend, history)
+        result = PublicationCoordinator(publisher.backend, monitor, store).publish(
+            frame, target, parsed.raw, canonicalize_contract(parsed),
+        )
+        _verify_completeness(result, store, target, _EXPECTED_PERIOD_COUNTS)
+        historical, = history.get_latest(result.run.staging_fqn).results
+        assert historical.actual_value is None
+        assert historical.message == "Entity-period counts recorded."
+        assert spark.table(target).count() == 4

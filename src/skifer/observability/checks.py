@@ -8,6 +8,8 @@ The backend must expose a sql(query) method returning an object on which
 from __future__ import annotations
 
 from collections.abc import Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -502,10 +504,97 @@ def _malformed_count(check: DataContract, expected) -> CheckResult:
     )
 
 
+# Counts live only during certified validation. Reports (including monitor
+# history, alerts and lineage) receive the status before they leave the check.
+_publication_counts: ContextVar[dict[int, str] | None] = ContextVar("publication_counts", default=None)
+
+
+@contextmanager
+def _collect_publication_counts():
+    token = _publication_counts.set({})
+    try:
+        yield
+    finally:
+        _publication_counts.reset(token)
+
+
+def _stored_actual_value(result: CheckResult) -> str | None:
+    if isinstance(result.contract, RowsPerEntityPeriodCheck) and result.passed:
+        counts = _publication_counts.get()
+        if counts is None or id(result) not in counts:
+            raise ValueError("Missing entity-period counts for this publication.")
+        return counts.pop(id(result))
+    return str(result.actual_value) if result.actual_value is not None else None
+
+
+@dataclass
+class RowsPerEntityPeriodCheck(DataContract):
+    """Count the immutable stage in SQL and retain only one bounded JSON scalar."""
+
+    entity_column: str = ""
+    period_column: str = ""
+    expected_entities: list[str] = field(default_factory=list)
+    _max_pairs: ClassVar[int] = 10_000
+
+    def _query(self, fqn, dialect):
+        # Hex literals preserve arbitrary entity strings across both SQL parsers.
+        entities = self.expected_entities[:self._max_pairs + 1]
+        values = ", ".join(f"('{e.encode('utf-8').hex()}')" for e in entities)
+        entity = quote_ident(self.entity_column)
+        period = quote_ident(self.period_column)
+        # One excess period suffices to prove overflow, even if its only
+        # source rows belong to an entity outside the declared population.
+        period_limit = self._max_pairs // len(entities) + 1
+        return render(f"""
+            WITH expected AS (
+                SELECT DECODE(UNHEX(encoded), 'UTF-8') AS entity
+                FROM VALUES {values} AS ids(encoded)
+            ), observed AS (
+                SELECT CAST({entity} AS STRING) AS observed_entity,
+                       CAST({period} AS STRING) AS observed_period, COUNT(*) AS n
+                FROM {quote_fqn(fqn)} WHERE {period} IS NOT NULL
+                GROUP BY {entity}, {period}
+            ), periods AS (
+                SELECT DISTINCT observed_period AS period FROM observed LIMIT {period_limit}
+            ), pairs AS (
+                SELECT entity, period, COALESCE(n, 0) AS n
+                FROM periods CROSS JOIN expected LEFT JOIN observed
+                  ON observed_entity = entity AND observed_period = period
+                LIMIT {self._max_pairs + 1}
+            )
+            SELECT CASE WHEN COUNT(*) > {self._max_pairs} THEN NULL
+                   ELSE COALESCE(TO_JSON(SORT_ARRAY(COLLECT_LIST(
+                       NAMED_STRUCT('entity', entity, 'period', period, 'rows', n)
+                   ))), '[]') END AS counts
+            FROM pairs
+        """, dialect)
+
+    def _measure(self, fqn, dialect, fetch):
+        counts = _publication_counts.get()
+        if counts is None:
+            return CheckResult(self, CheckStatus.SKIPPED, message="Requires certified publication.")
+        try:
+            row, = fetch(self._query(fqn, dialect))
+            payload = row["counts"]
+            if payload is None:
+                return CheckResult(self, CheckStatus.ERROR, message="Entity-period pair limit exceeded.")
+            if not isinstance(payload, str):
+                raise ValueError
+        except Exception:
+            # Backend exceptions can quote data or the entire statement.
+            return CheckResult(self, CheckStatus.ERROR, message="Entity-period counts unavailable.")
+        result = CheckResult(self, CheckStatus.PASS, message="Entity-period counts recorded.")
+        counts[id(result)] = payload
+        return result
+
+    def evaluate(self, backend, fqn: str) -> CheckResult:
+        return self._measure(fqn, "databricks", lambda sql: backend.sql(sql).collect())
+
+
 def require_portable_checks(contracts: Iterable[DataContract]) -> None:
     """Validate the complete extracted contract list before staging."""
     for check in contracts:
-        if type(check) not in (NullCheck, VolumeCheck):
+        if type(check) not in (NullCheck, VolumeCheck, RowsPerEntityPeriodCheck):
             name = getattr(check, "name", None) or type(check).__name__
             raise ValueError(f"Certified publication does not support check '{name}'")
 
@@ -513,6 +602,11 @@ def require_portable_checks(contracts: Iterable[DataContract]) -> None:
 def evaluate_with_connector(check: DataContract, connector, fqn: str) -> CheckResult:
     """Evaluate a portable check on the supplied physical table."""
     require_portable_checks((check,))
+    if isinstance(check, RowsPerEntityPeriodCheck):
+        def fetch(sql):
+            result = connector.execute_sql_with_metadata(sql)
+            return connector.fetch_rows(result.dataframe, limit=1)
+        return check._measure(fqn, connector.capabilities.dialect, fetch)
     query = check._query(fqn, connector.capabilities.dialect)
     result = connector.execute_sql_with_metadata(query)
     return check._result(connector.fetch_rows(result.dataframe, limit=2))

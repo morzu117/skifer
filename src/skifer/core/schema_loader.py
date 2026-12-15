@@ -26,7 +26,7 @@ from skifer.core.constants import (
     VALID_SOURCE_TYPES,
     VALID_STREAMING_SOURCE_TYPES,
 )
-from skifer.core.ir import _normalise_join_type
+from skifer.core.ir import ParsedCompleteness, _normalise_join_type
 from skifer.core.op_catalog import (
     AGGREGATE_FUNCTIONS,
     FILTER_OPERATORS,
@@ -48,6 +48,7 @@ _DATA_PRODUCT_ALLOWED_KEYS = frozenset({"id", "version", "owner", "description",
 _OWNER_ALLOWED_KEYS = frozenset({"team", "steward", "domain", "contact"})
 _CONTRACT_ALLOWED_KEYS = frozenset(
     {
+        "completeness",
         "grain",
         "output",
         "status",
@@ -916,6 +917,19 @@ def _normalize_agent_ready_metadata(schema_dict: dict) -> None:
                             f"Explicit outputs: {sorted(explicit_outputs)}"
                         )
 
+            if "completeness" in contract:
+                try:
+                    completeness = ParsedCompleteness.from_mapping(contract["completeness"])
+                except ValueError as exc:
+                    errors.append(str(exc))
+                else:
+                    outputs = _known_observability_output_columns(schema_dict)
+                    if outputs is None:
+                        outputs = output_names
+                    for column in (completeness.entity_column, completeness.period_column):
+                        if column not in outputs:
+                            errors.append(f"  [contract.completeness] column '{column}' is absent from the output.")
+
             grain = contract.get("grain", [])
             if "grain" in contract and not isinstance(grain, list):
                 errors.append("  [contract.grain] must be a list of output field names.")
@@ -1009,6 +1023,8 @@ def _normalize_agent_ready_metadata(schema_dict: dict) -> None:
                     "output": normalized_output,
                     "status": normalized_status,
                 }
+                if "completeness" in contract:
+                    normalized_contract["completeness"] = contract["completeness"]
                 if "grain" in contract:
                     normalized_contract["grain"] = normalized_grain
                 if "reviewers" in contract:

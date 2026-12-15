@@ -3,6 +3,10 @@ data_product:
   version: 1.0.0
   owner: demo
 contract:
+  completeness:
+    entity_column: entite
+    period_column: day
+    expected_entities: [demo]
   grain: [ticker, day, entite]
   output:
     ticker: {logical_type: string, required: true}

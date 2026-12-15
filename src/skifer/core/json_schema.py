@@ -236,6 +236,19 @@ def generate_json_schema() -> dict:
                 "required": ["output"],
                 "additionalProperties": False,
                 "properties": {
+                    "completeness": {
+                        "type": "object",
+                        "required": ["entity_column", "period_column", "expected_entities"],
+                        "additionalProperties": False,
+                        "properties": {
+                            "entity_column": rank_column,
+                            "period_column": rank_column,
+                            "expected_entities": {
+                                "type": "array", "minItems": 1, "uniqueItems": True,
+                                "items": {"type": "string"},
+                            },
+                        },
+                    },
                     "grain": {
                         "type": "array",
                         "uniqueItems": True,

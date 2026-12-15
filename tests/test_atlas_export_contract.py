@@ -24,7 +24,7 @@ from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 ROOT = Path(__file__).parents[1]
 FIXTURE = Path(__file__).parent / "fixtures/atlas"
 SCHEMA_PATH = ROOT / "schemas/skifer-atlas-export.schema.json"
-RULE_IDS = {f"R{number}" for number in range(1, 15)}
+RULE_IDS = {f"R{number}" for number in range(1, 16)}
 IDENTIFIER = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -86,7 +86,7 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     )
     calendar_entries = _unique_index(errors, "calendar key", manifest["calendars"], lambda item: item["key"])
     models = _unique_index(errors, "model key", manifest["models"], lambda item: item["key"])
-    _unique_index(errors, "entity id", manifest["scope"]["expected_entities"], lambda item: item["id"])
+    entities = _unique_index(errors, "entity id", manifest["scope"]["expected_entities"], lambda item: item["id"])
     model_metrics = {}
     for model_entry in models.values():
         model_metrics[model_entry["key"]] = _unique_index(
@@ -212,6 +212,14 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 _error(errors, "R4", f"requested grain mismatch: {calendar.key}")
 
         bridge = _load(root / model_entry["pipeline"])
+        if "completeness" in model_entry:
+            expected_block = {
+                "entity_column": entity_dimension,
+                "period_column": model_entry["time_dimension"],
+                "expected_entities": list(entities),
+            }
+            if bridge.get("contract", {}).get("completeness") != expected_block:
+                _error(errors, "R15", f"bridge completeness differs from manifest: {model_entry['key']}")
         bridge_grain = bridge.get("contract", {}).get("grain", [])
         if (
             entity_dimension not in semantic_dimensions
@@ -632,6 +640,17 @@ def _r12_unknown(root, manifest):
     manifest["targets"][0]["capabilities"]["calc:unknown"] = "supported"
 
 
+def _r15_bridge(field=None, value=None):
+    def mutate(root, manifest):
+        def change(bridge):
+            if field is None:
+                del bridge["contract"]["completeness"]
+            else:
+                bridge["contract"]["completeness"][field] = value
+        _mutate_file(root, manifest, "bridge.yaml", change)
+    return mutate
+
+
 MUTATIONS = [
     pytest.param("R1", _r1_hash, id="R1-artifact-hash"),
     pytest.param("R1", _r1_missing_view, id="R1-view-missing-from-artifacts"),
@@ -676,11 +695,21 @@ MUTATIONS = [
     pytest.param("R13", _r13_entity, id="R13-duplicate-entity-id"),
     pytest.param("R13", _r13_metric, id="R13-duplicate-metric-name"),
     pytest.param("R14", _r14_view, id="R14-view-path"),
+    pytest.param("R15", _r15_bridge(), id="R15-absent"),
+    pytest.param("R15", _r15_bridge("entity_column", "mois_fiscal"), id="R15-entity"),
+    pytest.param("R15", _r15_bridge("period_column", "entite"), id="R15-period"),
+    pytest.param("R15", _r15_bridge("expected_entities", ["A"]), id="R15-members"),
+    pytest.param("R15", _r15_bridge("expected_entities", ["B", "A"]), id="R15-order"),
 ]
 
 
 def test_export_fixture_passes():
     assert check_export(FIXTURE, _manifest()) == []
+
+
+def test_last_value_export_fixture_passes():
+    root = FIXTURE / "last_value"
+    assert check_export(root, _load(root / "export.yaml")) == []
 
 
 def test_count_allows_entity_without_currency(tmp_path):
@@ -740,6 +769,7 @@ def test_single_entity_appended_after_group_by(tmp_path):
     root = _copy_fixture(tmp_path)
     manifest = _manifest()
     manifest["scope"]["expected_entities"].pop()
+    _r15_bridge("expected_entities", ["A"])(root, manifest)
     _remove_entity_from_group_by(root, manifest)
     def single_entity_view(sql):
         return (sql.replace("SELECT p.mois_fiscal, f.entite,", "SELECT p.mois_fiscal, 'A' AS entite,")

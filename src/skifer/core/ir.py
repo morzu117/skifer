@@ -305,6 +305,34 @@ class ParsedOutputField:
 
 
 @dataclass(frozen=True)
+class ParsedCompleteness:
+    """Columns and ordered entity population for the publication counts."""
+
+    entity_column: str
+    period_column: str
+    expected_entities: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, block: dict) -> ParsedCompleteness:
+        import re
+        from skifer.core.constants import RANK_IDENTIFIER
+
+        if not isinstance(block, dict):
+            raise ValueError("[contract.completeness] must be a mapping.")
+        if block.keys() != {"entity_column", "period_column", "expected_entities"}:
+            raise ValueError("[contract.completeness] requires exactly entity_column, period_column and expected_entities.")
+        for key in ("entity_column", "period_column"):
+            if not isinstance(block[key], str) or not re.fullmatch(RANK_IDENTIFIER, block[key]):
+                raise ValueError(f"[contract.completeness] {key} must be a column identifier.")
+        entities = block["expected_entities"]
+        if not isinstance(entities, list) or not entities or not all(isinstance(e, str) for e in entities):
+            raise ValueError("[contract.completeness] expected_entities must be a non-empty list of strings.")
+        if len(set(entities)) != len(entities):
+            raise ValueError("[contract.completeness] expected_entities contains duplicates.")
+        return cls(block["entity_column"], block["period_column"], tuple(entities))
+
+
+@dataclass(frozen=True)
 class ParsedSla:
     """Contract SLA metadata (Plan 31.3.3)."""
 
@@ -392,6 +420,7 @@ class ParsedSchema:
     semantic: ParsedSemanticSeed | None = None
     raw: dict = field(default_factory=dict)
     keep_rank: ParsedKeepRank | None = None
+    contract_completeness: ParsedCompleteness | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +583,9 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
         contract_effective_until=raw_contract.get("effective_until"),
         contract_sla=contract_sla,
         contract_security=contract_security,
+        contract_completeness=(
+            ParsedCompleteness.from_mapping(raw_contract["completeness"]) if "completeness" in raw_contract else None
+        ),
         semantic=semantic,
         raw=schema_dict,
     )

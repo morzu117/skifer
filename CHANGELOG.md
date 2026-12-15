@@ -110,6 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- (Plan 51.9 C1) Certified publication records private row counts by expected entity and observed period from the optional `contract.completeness` block. The Atlas export fixture checks the bridge against the manifest with R15.
+
 - (Plan 51.9 B) Atlas manifest metrics can declare a positive rank `k` and `direction` in `last_value`, defaulting to 1 and `desc`. Export rule R14 checks the model relation, pipeline build path, rank and first ordering pair against the model pipeline’s `keep_rank`.
 
 - Plan 51.9 A — `keep_rank` selects row `k` per entity with a declared tiebreak before projection or aggregation. Spark DataFrame and all four SQL targets implement the operation. Fabric follows T-SQL partition equality for trailing spaces.

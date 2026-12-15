@@ -40,6 +40,26 @@ par ticker et jour, dans l’ordre décroissant de `scored_at` avec départage p
 sans SQL écrit à la main pour `n03`. R14 vérifie la correspondance avec le
 `last_value` de chaque métrique du manifeste.
 
+### Comptes à la publication certifiée
+
+Les deux ponts déclarent les colonnes à compter dans leur contrat. Pour le pont
+de facturation, R15 vérifie sur la fixture que ce bloc correspond au manifeste.
+
+```yaml
+contract:
+  completeness:
+    entity_column: entite
+    period_column: mois_fiscal
+    expected_entities: [A, B]
+```
+
+`RowsPerEntityPeriodCheck` compte les lignes du pont après transformation. Si
+seule A a des lignes sur un mois, la certification enregistre zéro pour B sur
+ce mois. Les comptes restent dans le store du run. Au-delà de 10 000 couples,
+le contrôle enregistre une erreur de sévérité `warning` et la promotion peut
+aboutir. La décision à la requête selon le seuil, le délai et la politique de
+certification relève de 51.9 C2.
+
 ## 1. Nommer et vérifier la relation de sortie
 
 Le document `revenu-net` décrit les factures validées, le calcul
