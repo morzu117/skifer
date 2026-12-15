@@ -2901,7 +2901,7 @@ def run_atlas_check_export(directory: Path, *, as_json: bool = False) -> int:
     if error is not None:
         print(error, file=sys.stderr)
     if as_json:
-        print(json.dumps({"valid": valid, "violations": [
+        print(json.dumps({"valid": valid, "error": error, "violations": [
             {"rule": rule, "message": message} for rule, message in violations
         ]}, ensure_ascii=False))
     else:

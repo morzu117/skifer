@@ -31,7 +31,7 @@ def test_package_supplies_published_schema():
 def test_check_export_cli_valid(monkeypatch, capsys, root):
     code, output = _run(monkeypatch, capsys, root, "--json")
     assert code == 0
-    assert json.loads(output.out) == {"valid": True, "violations": []}
+    assert json.loads(output.out) == {"valid": True, "error": None, "violations": []}
     assert not output.err
 
 
@@ -58,7 +58,7 @@ def test_cli_preserves_checker_order(monkeypatch, capsys, tmp_path):
     code, output = _run(monkeypatch, capsys, root, "--json")
     assert code == 1
     assert json.loads(output.out) == {
-        "valid": False, "violations": [{"rule": r, "message": m} for r, m in expected],
+        "valid": False, "error": None, "violations": [{"rule": r, "message": m} for r, m in expected],
     }
     code, output = _run(monkeypatch, capsys, root)
     assert code == 1
@@ -73,8 +73,9 @@ def test_check_export_technical_failure(monkeypatch, capsys, tmp_path, content, 
         (tmp_path / "export.yaml").write_text(content)
     code, output = _run(monkeypatch, capsys, tmp_path, "--json")
     assert code == 1
-    assert json.loads(output.out) == {"valid": False, "violations": []}
-    assert message in output.err
+    report = json.loads(output.out)
+    assert report["valid"] is False and report["violations"] == []
+    assert message in report["error"] and message in output.err
     assert "Traceback" not in output.err
 
 
@@ -88,7 +89,9 @@ def test_check_export_requires_schema_extra(monkeypatch, capsys):
     code, output = _run(monkeypatch, capsys, FIXTURE, "--json")
     assert code == 1
     assert "skifer[schema]" in output.err
-    assert json.loads(output.out) == {"valid": False, "violations": []}
+    report = json.loads(output.out)
+    assert report["valid"] is False and report["violations"] == []
+    assert "skifer[schema]" in report["error"]
 
 
 @pytest.mark.parametrize("escape", ["absolute", "parent", "artifact-symlink", "directory-symlink", "manifest-symlink"])
