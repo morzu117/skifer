@@ -395,9 +395,28 @@ parties, trois commits :
   décrit exactement le bloc `keep_rank` du pipeline du modèle. La fixture 51.4 passe au chemin
   `pipeline` : la relation de `n03` est calculée par `keep_rank`, sans SQL écrit à la main, et
   rend les mêmes valeurs.
-- *51.9 C — la complétude* (délai depuis la clôture de la période, seuil, dénominateur) : la
-  façon de « marquer » une période incomplète (certificat, requête, sortie) reste à arbitrer avant
-  son brief.
+- *51.9 C — la complétude.* **Arbitré le 15 décembre 2026** (Julien, recommandation retenue) :
+  calcul à la publication, enregistré avec le certificat, appliqué à la requête par la politique de
+  certification ; pas de colonne ajoutée à la table publiée (les modèles Atlas ne se lisent qu'à
+  travers le moteur, 51.8 A) ; jamais de retrait silencieux des lignes d'une période incomplète.
+  Découpage retenu par l'orchestrateur, deux commits :
+  - *C1 — le fait, à la publication.* Le pipeline du pont déclare dans son `contract:` un bloc
+    `completeness: {entity_column, period_column, expected_entities}`. La publication certifiée en
+    dérive un contrôle **non bloquant** (sévérité `warning` : une période encore ouverte est
+    normale) qui enregistre le nombre de lignes par (entité attendue, période observée), zéro
+    compris, avec le résultat du run. Le bloc participe au hash du contrat ; tout changement du bloc
+    compte comme cassant dans `diff_contracts`. Règle R15 : le bloc du pont décrit exactement la
+    dimension entité, la dimension de temps et les entités attendues du manifeste.
+  - *C2 — la décision, à la requête.* Pour un modèle livré par Atlas qui déclare `completeness`,
+    le moteur lit les comptes du dernier run promu et le certificat. Une (entité, période) est
+    complète si la période est **close** — sa fin (période du calendrier du modèle au grain
+    demandé, sinon le jour même), plus le délai déclaré, est antérieure à la date du certificat —
+    **et** si son compte atteint `seuil × lignes attendues`. Les (entité, période) touchées par la
+    requête (après filtres d'entité et de temps ; toutes, sans filtre de temps) décident selon
+    `semantic_certification_policy` : `off` rien ; `warn` servi, `WARN` et motif
+    `INCOMPLETE_PERIOD` ; `enforce` `DENY` ; `supervised` `REQUIRE_HUMAN`. Comptes absents : refus
+    fermé (aucune période présumée complète). La preuve nomme les périodes et les entités
+    incomplètes, jamais un compte.
 
 **Spécification d'origine.** Selon D4 : la sortie du nœud qui choisit la ligne (dédoublonnage, rang
 fenêtré ou séquence fournie par la source) devient une relation nommée du pont, avec son grain. Le contrat déclare la règle « à date » et la condition de complétude :
