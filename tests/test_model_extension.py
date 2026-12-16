@@ -224,3 +224,20 @@ def test_cli_checks_extension_structure_local_and_remote_references(delivery, ca
     _write_yaml(path, extension)
     assert run_semantic_schema_validate([str(path)]) == 1
     assert "$.entities[0].type" in capsys.readouterr().out
+
+
+def test_merge_never_shares_nested_objects_with_the_cached_model(tmp_path):
+    from skifer.semantic.model_extension import merge_extension
+
+    model = {
+        "name": "sales", "key": "sales", "table": "main.sales",
+        "dimensions": [{"name": "entite", "sql": "entite", "type": "string"}],
+        "metrics": [{"name": "total", "sql": "amount", "type": "sum"}],
+    }
+    extension = {"extends": "sales", "entities": [{"name": "entite", "type": "foreign", "key": "entite"}]}
+    snapshot = repr(model)
+    merged = merge_extension(model, extension, tmp_path / "sales.extend.yaml", "sales")
+    merged["dimensions"][0]["name"] = "mutated"
+    merged["entities"][0]["key"] = "mutated"
+    assert repr(model) == snapshot
+    assert extension["entities"][0]["key"] == "entite"

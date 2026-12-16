@@ -1,6 +1,7 @@
 """Project-owned additions to a delivered semantic model."""
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 from .domain import parse_entities
@@ -22,7 +23,8 @@ def merge_extension(model: dict, extension: dict, path: Path, model_key: str) ->
     if not (extension.get("entities") or extension.get("relationships")):
         refuse("declare at least one entry in entities or relationships")
 
-    merged = dict(model)
+    # Deep copy: the delivered model stays cached and must never share a nested object.
+    merged = copy.deepcopy(model)
     for block, fields in (
         ("entities", {"name", "type", "key"}),
         ("relationships", {"name", "from_entity", "to_model", "to_entity",
@@ -44,7 +46,7 @@ def merge_extension(model: dict, extension: dict, path: Path, model_key: str) ->
         existing = model.get(block)
         if existing is not None and not isinstance(existing, list):
             refuse(f"{block} in the model must be a list")
-        merged[block] = [*(existing or []), *additions]
+        merged[block] = [*(merged.get(block) or []), *copy.deepcopy(additions)]
 
     result = SemanticValidator().validate_yaml({"models": [merged]})
     if result.errors:
