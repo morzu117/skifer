@@ -308,6 +308,22 @@ l'exporteur, sans changer ses assertions de valeurs, et que la CI d'Atlas appell
 
 **Jalon A1 — un KPI réel exporté, validé et recalculé par Skifer sans intervention à la main.**
 
+**Précisions arbitrées les 15 et 16 décembre 2026** (Julien, recommandations retenues). 51.6 se
+livre en trois parties côté `skifer` et un plan côté `skifer-atlas` (plan Atlas 0049,
+`atlas export`) :
+- *51.6 A* — le vérificateur R1–R15 passe dans le moteur, commande `skifer atlas check-export`
+  (appelée par la CI d'Atlas).
+- *51.6 C* — **extension de modèle appartenant au projet.** Une jointure vers un référentiel du
+  projet (par exemple `revenu_net` → `entites`) relève du projet, pas d'Atlas, et le modèle livré
+  par Atlas doit rester identique à l'octet (R1). Un fichier `<modèle>.extend.yaml`, à côté du
+  fichier du modèle, ne peut porter que des `entities` de type `foreign` et des `relationships` ;
+  le moteur le fusionne au chargement. Il ne peut ni redéfinir une entité, une dimension, une
+  métrique ou le grain, ni contourner une règle (R8–R10, D3, fanout). Écartées : relations
+  déclarées dans le KPI Atlas (Atlas devrait connaître les modèles du projet) ; modèle
+  reconstruit à côté de l'export (le modèle chargé ne serait plus la sortie d'Atlas).
+- *51.6 B* — la fixture reconstruite est remplacée par la sortie réelle de l'exporteur ; la
+  jointure vers `entites` passe par une extension du projet ; aucune assertion de valeur ne change.
+
 ## 9. Lot B — Le sens protégé par le moteur
 
 ### 51.7 ⚖ D2, D3 — Sommabilité explicite et `non_additive` sur un seul modèle (M, 5 à 8 h) · `skifer` · après 51.3
