@@ -247,6 +247,39 @@ configurer sa politique de certification (`enforce` ou `supervised` selon le cas
 Une création de vue ou une validation statique ne constitue jamais un certificat.
 Voir [publication et certification](../../semantic.md) pour le gate et ses refus.
 
+## Relier un modèle livré au référentiel du projet
+
+Si Atlas livre `models/revenu_net.yaml` avec la dimension `entite`, le projet
+peut joindre son modèle `entites` en créant `models/revenu_net.extend.yaml`.
+Le référentiel déclare l’entité cible `entite` et la dimension `segment`.
+
+```yaml
+extends: revenu_net
+entities:
+  - {name: entite, type: foreign, key: entite}
+relationships:
+  - name: revenu_entites
+    from_entity: entite
+    to_model: entites
+    to_entity: entite
+    cardinality: many_to_one
+    join_type: left
+```
+
+Si le modèle livré déclare déjà l’entité locale, omettre le bloc `entities`
+et reprendre son nom dans `from_entity`. Depuis le dossier de l’export,
+vérifier le contrat livré, puis la jointure du projet.
+
+```bash
+skifer atlas check-export .
+skifer semantic validate --schema models/revenu_net.yaml models/revenu_net.extend.yaml models/entites.yaml
+```
+
+Une requête sur `revenu_net` peut alors grouper par `entite` et
+`entites.segment`. R1 porte sur les octets du modèle livré. Au chargement,
+Skifer vérifie R8–R10 sur ce modèle, puis applique l’extension en mémoire.
+Le recheck vérifie le certificat de chaque table du plan de jointure.
+
 ## Sortie Groupe
 
 Dans le bloc de l’environnement actif de `config.yaml`, l’opérateur déclare le

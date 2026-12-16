@@ -424,6 +424,11 @@ and follow `docs/strict_authoring.md`.
 ### SemanticEngine: catalog-first, lazy loading
 Only `semantic_catalog.yaml` loads at startup. Individual model YAMLs load on-demand and cache. **Never pre-load all models.**
 
+On model access, `_get_model` checks the sibling `<stem>.extend.yaml` for project-owned
+foreign entities and relationships. Validate the delivered Atlas document with `checked_entry`
+before merging. Extension edits invalidate the model cache and domain graph. Certification
+and source evidence use the published table contract. See [model extensions](docs/yaml_spec.md#project-owned-model-extensions).
+
 ### QueryResolver: zero LLM SQL
 `QueryResolver` builds SQL exclusively from names defined in semantic YAML models. Unknown names raise `SemanticQueryError` with Levenshtein suggestions. Never generate raw SQL directly.
 

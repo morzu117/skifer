@@ -1,0 +1,127 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://skifer.io/schemas/semantic-extension/v1",
+  "title": "Skifer project-owned semantic model extension",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "extends"
+  ],
+  "properties": {
+    "extends": {
+      "type": "string",
+      "minLength": 1
+    },
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "key"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+          },
+          "type": {
+            "const": "foreign"
+          },
+          "key": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+                },
+                "minItems": 1,
+                "uniqueItems": true
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "relationships": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "from_entity",
+          "to_model",
+          "to_entity",
+          "cardinality",
+          "join_type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+          },
+          "from_entity": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+          },
+          "to_model": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+          },
+          "to_entity": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*$(?![\\s\\S])"
+          },
+          "cardinality": {
+            "enum": [
+              "many_to_many",
+              "many_to_one",
+              "one_to_many",
+              "one_to_one"
+            ],
+            "description": "The validator explicitly refuses unknown cardinality."
+          },
+          "join_type": {
+            "enum": [
+              "inner",
+              "left"
+            ]
+          },
+          "verified_by_contract": {
+            "description": "Legacy validator uses truthiness, without a type restriction."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "entities"
+      ],
+      "properties": {
+        "entities": {
+          "minItems": 1
+        }
+      }
+    },
+    {
+      "required": [
+        "relationships"
+      ],
+      "properties": {
+        "relationships": {
+          "minItems": 1
+        }
+      }
+    }
+  ]
+}

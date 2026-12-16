@@ -652,6 +652,7 @@ class SemanticValidator:
             elif from_entity not in entity_names:
                 result.add_error(
                     f"[semantic.relationships] relationship '{relationship.name or '?'}' references unknown local entity '{from_entity}'."
+                    " Check from_entity."
                 )
 
             to_model = relationship.to_entity.model_key

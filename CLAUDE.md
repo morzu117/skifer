@@ -484,6 +484,14 @@ résolue, datetime naïf → refus, jamais un ALLOW silencieux. Migration recomm
 sous 4h ; chaque usage est journalisé (WARNING). Le serving ne peuple **jamais** `scopes` depuis les `params`
 client — un client ne peut pas s'auto-attribuer le scope.
 
+### Extension de modèle du projet (Plan 51.6 C)
+
+Au chargement du modèle, `_get_model` fusionne le fichier voisin `<stem>.extend.yaml`
+après le contrôle du modèle livré par `checked_entry`. L’extension ajoute des entités
+`foreign` et des relations. Sa modification invalide le cache du modèle et les signatures
+du graphe. Le certificat et le hash des sources dans les preuves attestent le contrat
+de la table publiée. [Format et bornes](docs/yaml_spec.md#project-owned-model-extensions)
+
 ### Graphe de domaine & jointures sémantiques (Plan 29 — feature 6)
 
 Un modèle peut déclarer `grain:`, `entities:` et `relationships:` (voir `docs/yaml_spec.md`).
