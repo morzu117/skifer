@@ -321,6 +321,12 @@ livre en trois parties côté `skifer` et un plan côté `skifer-atlas` (plan At
   métrique ou le grain, ni contourner une règle (R8–R10, D3, fanout). Écartées : relations
   déclarées dans le KPI Atlas (Atlas devrait connaître les modèles du projet) ; modèle
   reconstruit à côté de l'export (le modèle chargé ne serait plus la sortie d'Atlas).
+  Identité (précisé après l'arrêt de l'agent de dev) : le certificat atteste la **table** publiée
+  (le contrat du pipeline), pas le modèle sémantique ; une extension ne change pas les données de
+  la table et ne l'invalide pas. Chaque source jointe par une extension reste contrôlée par son
+  propre certificat au recheck. Seules les identités du côté requête couvrent l'extension (cache du
+  modèle, graphe de domaine, hashes calculés à partir du modèle sémantique) ; les preuves et
+  l'adaptatif, qui recopient le hash du certificat, sont inchangés.
 - *51.6 B* — la fixture reconstruite est remplacée par la sortie réelle de l'exporteur ; la
   jointure vers `entites` passe par une extension du projet ; aucune assertion de valeur ne change.
 
