@@ -152,6 +152,9 @@ dev = [
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"skifer.semantic" = ["skifer-atlas-export.schema.json"]
+
 [project.scripts]
 skifer = "skifer.cli:main"
 

@@ -251,7 +251,12 @@ class DomainGraph:
     def _model_definition_hash(model: dict) -> str:
         metadata = model.get("metadata") or {}
         if metadata.get("source_definition_hash"):
-            return str(metadata["source_definition_hash"])
+            # A generated model keeps its pipeline hash when a project adds joins.
+            model = {
+                "source_definition_hash": metadata["source_definition_hash"],
+                "entities": model.get("entities"),
+                "relationships": model.get("relationships"),
+            }
         encoded = json.dumps(model, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

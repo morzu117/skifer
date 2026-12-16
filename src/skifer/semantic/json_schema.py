@@ -126,3 +126,28 @@ def generate_semantic_json_schema() -> dict:
         "properties": {"models": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/Model"}}},
         "$defs": {"Model": model, "Dimension": dimension, "Metric": metric, "Entity": entity, "Relationship": relationship},
     }
+
+
+def generate_extension_json_schema() -> dict:
+    """Return the closed schema for a sibling .extend.yaml document."""
+    definitions = generate_semantic_json_schema()["$defs"]
+    entity = definitions["Entity"]
+    entity["properties"]["type"] = {"const": "foreign"}
+    blocks = {"entities": entity, "relationships": definitions["Relationship"]}
+    for item in blocks.values():
+        item["additionalProperties"] = False
+    return {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://skifer.io/schemas/semantic-extension/v1",
+        "title": "Skifer project-owned semantic model extension",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["extends"],
+        "properties": {
+            "extends": {"type": "string", "minLength": 1},
+            **{block: {"type": "array", "items": item} for block, item in blocks.items()},
+        },
+        "anyOf": [
+            {"required": [block], "properties": {block: {"minItems": 1}}} for block in blocks
+        ],
+    }

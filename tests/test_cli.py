@@ -1733,10 +1733,18 @@ def test_semantic_validate_schema_malformed_yaml(tmp_path):
     ("nominal", 0, "valid (JSON Schema + SemanticValidator)"),
 ])
 def test_semantic_validate_schema_cross_file_targets(tmp_path, mutation, code, fragment):
+    from skifer.semantic.model_extension import merge_extension
+
     fixture = Path(__file__).parent / "fixtures/atlas/models"
-    payloads = [yaml.safe_load(path.read_text()) for path in sorted(fixture.glob("*.yaml"))
-                if path.name != "semantic_catalog.yaml"]
-    models = [model for payload in payloads for model in payload["models"]]
+    catalog = yaml.safe_load((fixture / "semantic_catalog.yaml").read_text())
+    models = []
+    for entry in catalog["models"]:
+        path = fixture / entry["file"]
+        model, = yaml.safe_load(path.read_text())["models"]
+        extension = path.with_suffix(".extend.yaml")
+        if extension.exists():
+            model = merge_extension(model, yaml.safe_load(extension.read_text()), extension, entry["key"])
+        models.append(model)
     source = next(model for model in models if model.get("relationships"))
     target_key = source["relationships"][0]["to_model"]
     target = next(model for model in models if model["key"] == target_key)

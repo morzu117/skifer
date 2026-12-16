@@ -17,6 +17,7 @@ from functools import partial
 import logging
 import os
 from pathlib import Path
+from threading import Lock
 import time
 import unicodedata
 from typing import Any
@@ -65,6 +66,7 @@ from .evidence import (
     hash_sql,
 )
 
+from .model_extension import merge_extension
 from .validator import _SAFE_IDENTIFIER
 
 
@@ -146,6 +148,8 @@ class SemanticEngine:
         self.certification_warning_count = 0
         self._catalog: dict[str, dict] = self._load_catalog()
         self._cache: dict[str, dict] = {}  # cache des YAML complets chargés
+        self._model_cache_lock = Lock()
+        self._extension_bytes: dict[str, bytes] = {}
         self._atlas_manifests: dict[Path, AtlasManifest] = {}
         self._atlas_entries: dict[str, tuple[AtlasModel, AtlasScope]] = {}
         self._calendar_cache: dict[str | tuple[str, Path], CalendarDef] = {}
@@ -265,11 +269,13 @@ class SemanticEngine:
 
     def reload_catalog(self) -> None:
         """Recharge le catalogue depuis le disque (après un SemanticBuilder.build())."""
-        self._catalog = self._load_catalog()
-        self._cache.clear()
-        self._atlas_manifests.clear()
-        self._atlas_entries.clear()
-        self._calendar_cache.clear()
+        with self._model_cache_lock:
+            self._catalog = self._load_catalog()
+            self._cache.clear()
+            self._extension_bytes.clear()
+            self._atlas_manifests.clear()
+            self._atlas_entries.clear()
+            self._calendar_cache.clear()
         print(
             f"🔄 [SemanticEngine] Catalogue rechargé — "
             f"{len(self._catalog)} modèles."
@@ -280,6 +286,12 @@ class SemanticEngine:
     # ------------------------------------------------------------------
 
     def _get_model(self, model_key: str) -> dict:
+        # Keep the extension identity and the cached model from different reads
+        # from being published together when requests share this engine.
+        with self._model_cache_lock:
+            return self._load_cached_model(model_key)
+
+    def _load_cached_model(self, model_key: str) -> dict:
         """
         Retourne le modèle complet (YAML chargé).
         Charge le fichier uniquement si pas déjà en cache.
@@ -287,8 +299,21 @@ class SemanticEngine:
         Raises:
             ValueError: Si la clé n'existe pas dans le catalogue.
         """
+        entry = self._catalog.get(model_key)
+        extension = None
+        if entry and entry.get("file"):
+            extension_path = Path(self.models_dir, entry["file"]).with_suffix(".extend.yaml")
+            try:
+                extension = extension_path.read_bytes()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                self._cache.pop(model_key, None)
+                raise ValueError(f"{extension_path.name}: cannot read extension") from exc
+        if extension != self._extension_bytes.get(model_key):
+            self._cache.pop(model_key, None)
+
         if model_key not in self._cache:
-            entry = self._catalog.get(model_key)
             if entry is None:
                 available = self.list_models(summary=True)
                 raise ValueError(
@@ -326,8 +351,20 @@ class SemanticEngine:
                         f"Model '{model_key}', Atlas manifest '{link}': {exc}. "
                         "Correct the atlas-export/v1 declaration."
                     ) from None
+            if extension is not None:
+                try:
+                    document = yaml.safe_load(extension)
+                except (yaml.YAMLError, RecursionError, ValueError) as exc:
+                    raise ValueError(f"{extension_path.name}: malformed extension YAML") from exc
+                model = merge_extension(model, document, extension_path, model_key)
+                self._extension_bytes[model_key] = extension
+            else:
+                self._extension_bytes.pop(model_key, None)
+            if is_atlas_model(model):
                 self._atlas_manifests[manifest_path] = manifest
                 self._atlas_entries[model_key] = atlas_entry, manifest.scope
+            else:
+                self._atlas_entries.pop(model_key, None)
             self._cache[model_key] = model
 
         return self._cache[model_key]
@@ -759,6 +796,9 @@ class SemanticEngine:
             model = self._cache.get(model_key) or (
                 root_model if model_key == root_model.get("key") else None
             )
+            if model is None and model_key in self._catalog:
+                # An extension edit can evict a joined model after compilation.
+                model = self._get_model(model_key)
             if model is None:
                 continue
             for dependency in resolve_dependencies(model):

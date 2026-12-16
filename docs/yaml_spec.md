@@ -442,6 +442,18 @@ key column must match `^[A-Za-z_][A-Za-z0-9_]*$`.
 `unknown` cardinality is not queryable: validation rejects it with an explicit
 actionable error so ambiguous or unsafe joins fail closed.
 
+#### Project-owned model extensions
+
+For a model file `<stem>.yaml`, place `<stem>.extend.yaml` in the same directory.
+Its required `extends` field names the model key, which can differ from the
+filename. The only other fields are `entities` and `relationships`. Supply at
+least one entry across the two lists. Each new entity has type `foreign` and
+its ordered key consists of physical columns exposed by the model's dimensions.
+Entity names must be unique among the merged entities. The same uniqueness
+rule applies to relationship names. Use the relationship fields above and
+set `from_entity` to an entity in the base model or the extension. An invalid
+extension prevents the model from loading. [Example and validation command](semantic.md#adding-a-project-owned-join)
+
 #### How relationships are planned
 
 `SemanticPlanner` resolves a query of names into a join path before any SQL

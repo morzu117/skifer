@@ -15,6 +15,7 @@ src/skifer/
   databricks/
     warehouse.py       # Databricks SQL warehouse connector over a borrowed DB-API connection
   semantic/     # SemanticEngine (catalog-first, lazy), SemanticBuilder (LLM), SemanticValidator
+                # atlas_export.py — check_export validates atlas-export/v1 across files (R1–R15)
                 # json_schema.py — generated semantic document JSON Schema, necessary not sufficient (Plan 46.5)
                 # metric_views.py — pure translation to Unity Catalog metric views, for Genie (Plan 42)
                 # llm_provider.py — LLMProvider ABC + DatabricksProvider / OpenAI / Anthropic / Google
@@ -65,6 +66,7 @@ Public API exported from `__init__.py`: `SkiferEngine`, `RuleRegistry`, `Configu
 pip install -e ".[dev]"            # dev install
 pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
 pip install -e ".[api]"            # FastAPI + Uvicorn local API
+skifer atlas check-export DIR [--json]  # DIR contains export.yaml; [schema], plus [dialects] for SQL views
 pytest                             # full test suite (no live cluster or API key needed)
 pytest tests/test_core.py          # single module
 uv run --extra api --extra spark --extra dev pytest  # API + Spark + dev test environment
@@ -421,6 +423,11 @@ and follow `docs/strict_authoring.md`.
 
 ### SemanticEngine: catalog-first, lazy loading
 Only `semantic_catalog.yaml` loads at startup. Individual model YAMLs load on-demand and cache. **Never pre-load all models.**
+
+On model access, `_get_model` checks the sibling `<stem>.extend.yaml` for project-owned
+foreign entities and relationships. Validate the delivered Atlas document with `checked_entry`
+before merging. Extension edits invalidate the model cache and domain graph. Certification
+and source evidence use the published table contract. See [model extensions](docs/yaml_spec.md#project-owned-model-extensions).
 
 ### QueryResolver: zero LLM SQL
 `QueryResolver` builds SQL exclusively from names defined in semantic YAML models. Unknown names raise `SemanticQueryError` with Levenshtein suggestions. Never generate raw SQL directly.

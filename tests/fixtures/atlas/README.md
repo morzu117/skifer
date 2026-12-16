@@ -1,37 +1,36 @@
-# Contrat Atlas — fixture reconstruite
+# Contrat Atlas — export de Revenu net sur DuckDB
 
-Cette fixture est **reconstruite**. Le checkout Atlas étudié ne contient pas de
-pont générant des modèles sémantiques Skifer ; il décrit des documents KPI
-`kind: kpi` sous forme de graphes. Les modèles et les vues ci-dessous représentent
-la forme que le futur pont devrait émettre. Les remplacer par ses sorties réelles
-quand il existera, en conservant les tests de valeurs.
+Les six fichiers de l’export sont copiés à l’octet depuis
+`core/tests/fixtures/export/contrat-moteur.expected/` de `skifer-atlas`, au commit
+`d3a57c3` (plan Atlas 0049, P3). L’espace miroir `core/tests/fixtures/export/contrat-moteur/`
+reprend les factures, les entités A et B et les périodes du jeu de test du moteur.
+Atlas produit la référence avec `atlas export revenu-net --target duckdb --schema main`.
 
-| Fichier | Provenance et rôle |
+| Fichier livré par Atlas | Rôle |
 |---|---|
-| `kpi/revenu-net.yaml` | Copie de référence du dépôt skifer-atlas, `core/tests/fixtures/documents/revenu-net.yaml`, commit `b6af79908409ff998499925779249b0ac5d321d1`. Le hash gèle les octets de cette copie ; le test ne compare pas un checkout Atlas externe. Document jamais interprété comme pipeline Skifer. |
-| `kpi/revenu-net-d1.yaml` | Copie identique à la référence sauf `fiscal-nordis` remplacé par l'identifiant SQL `fiscal_nordis`, conformément à D1. |
-| `export.yaml` | Manifeste `atlas-export/v1` reconstruit : provenance, artefacts, capacités, calendrier, périmètre et modèle reliés par les règles R1–R12. |
-| `views/revenu_net.sql` | Reconstruction manuelle des nœuds n01 à n05 : source, factures validées, déduction taxes/avoirs, périodes fiscales déclarées, somme par mois/entité. |
-| `views/entites.sql` | Vue de référentiel illustrative pour exercer la jointure ; aucune prétention de provenance KPI Atlas. |
-| `models/revenu_net.yaml` | Modèle reconstruit sur `main.atlas_revenu_net`, avec grain composite et relation `many_to_one` vers `entites`. |
+| `export.yaml` | Manifeste du KPI et SHA-256 des cinq artefacts. La provenance de la référence porte `atlas_commit: 27ad8bb1c7b05a000c2d27dc3697a51c604fc956` et l’exporteur `skifer-atlas` version `0.2.11`. |
+| `kpi/revenu-net.yaml` | Définition v4 de l’espace miroir, avec la clé de calendrier `fiscal_nordis` dès la source. |
+| `calendars/fiscal_nordis.yaml` | Calendrier 2026.1, périodes mensuelles à bornes incluses et valeur de chaque mois. |
+| `views/revenu_net.sql` | Vue DuckDB sur `main.fact_facturation`. Elle joint la CTE de calendrier `cal_fiscal_nordis_month` et filtre les entités avant la somme. |
+| `models/revenu_net.yaml` | Modèle sur la vue, au grain d’une observation par mois fiscal et entité. |
+| `bridge.yaml` | Projection des trois colonnes, contrat de grain et de complétude, déclaration sémantique. |
+
+Le projet fournit le catalogue, la jointure vers ses segments et les données de
+test. Ces fichiers restent donc hors du manifeste Atlas.
+
+| Fichier du projet | Rôle |
+|---|---|
+| `models/revenu_net.extend.yaml` | Entité étrangère `entite` et relation `revenu_entites` de cardinalité `many_to_one`. |
+| `views/entites.sql` | Vue du référentiel synthétique des segments Nord et Sud. |
 | `models/entites.yaml` | Référentiel pur sur `main.atlas_entites`, une ligne par entité, sans snapshot. |
 | `models/effectifs.yaml`, `views/effectifs.sql` | Snapshots synthétiques séparés, métrique d'effectif `semi_additive` par mois. |
 | `models/semantic_catalog.yaml` | Catalogue reconstruit, limité aux résumés nécessaires à la découverte paresseuse. |
-| `bridge.yaml` | Pipeline reconstruit : projection de la vue, contrat et déclaration sémantique, cible Delta `gold.atlas_revenu_net`. |
 | [Seconde fixture](last_value/README.md) | Dernier score par ticker et par jour, issu de skifer-atlas#270. |
 | `../../test_atlas_contract.py` | Données synthétiques et assertions de projection, validation et valeurs sur DuckDB brut en mémoire. |
 
-Les périodes fiscales sont des **données illustratives explicites** par entité
-(début inclus, fin exclue). Le KPI nomme `fiscal-nordis` version `2026.1` mais ne
-fournit pas ses bornes ; la fixture n'invente pas une définition de ce calendrier.
-Elle fournit seulement les bornes nécessaires à son propre jeu de données.
-L'effectif et les segments (Nord/Sud) sont également synthétiques. Le référentiel
-contient exactement une ligne par entité ; les deux mois de snapshots vivent dans
-`effectifs`, pour ne pas multiplier le revenu lors de la jointure.
-
-Le manifeste inventorie seulement la sortie KPI `revenu_net`. Les vues et modèles
-illustratifs `entites` et `effectifs` ne sont pas des sorties Atlas et restent hors
-de ce manifeste.
+La table de test historique `periodes_fiscales` fournit des bornes indépendantes pour
+vérifier le calendrier intégré à la vue. Le référentiel contient exactement une ligne
+par entité. Les deux mois de snapshots vivent dans `effectifs`.
 
 Attendus : revenu janvier A = 140, janvier B = 180, février A = 75 ; total = 395 ;
 par relation vers le segment, Nord = 215 et Sud = 180 ; effectif janvier = 26 et février = 30.
@@ -44,7 +43,9 @@ pas une relation et ne prouve pas son identité physique. Après publication ré
 le modèle de consommation doit viser la table promue et son certificat.
 
 ```bash
+skifer atlas check-export tests/fixtures/atlas
 skifer semantic validate --schema tests/fixtures/atlas/models/revenu_net.yaml \
+  tests/fixtures/atlas/models/revenu_net.extend.yaml \
   tests/fixtures/atlas/models/entites.yaml tests/fixtures/atlas/models/effectifs.yaml
 pytest tests/test_atlas_contract.py -q
 ```
@@ -62,10 +63,8 @@ non fournies et donc non vérifiées.
 `test_kpi_output_matches_view_bridge_and_semantic_columns` compare la sortie du
 nœud KPI (`group_by` et alias de mesures), les colonnes réelles via `DESCRIBE`, la
 projection du pont et les dimensions/métriques de `revenu_net`.
-`test_kpi_reference_copy_is_frozen_by_hash` garantit seulement le gel de la copie.
+`test_kpi_reference_copy_is_frozen_by_hash` épingle les octets du manifeste et du KPI
+ainsi que la provenance écrite par Atlas. R1 vérifie les cinq empreintes du manifeste.
 
-Limite préexistante épinglée par
-`test_effectifs_iso_equality_filter_currently_refused_before_sql` : une date ISO
-avec tirets dans un filtre `eq` est refusée par le résolveur avant DuckDB.
-Le mois de février est exécuté avec `group_by` et les bornes de date dédiées ;
-`test_effectifs_two_snapshots_pinned_by_group_by` en vérifie la valeur 30.
+`test_effectifs_iso_equality_filter_compiles_and_runs` vérifie aussi l’effectif de
+février (30) sur DuckDB avec un filtre d’égalité sur la date ISO.

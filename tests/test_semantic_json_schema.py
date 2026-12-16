@@ -165,3 +165,11 @@ def test_atlas_manifest_link_validated_without_file_access(link):
     assert SemanticValidator().validate(model).ok
     model["metadata"] = {"atlas_manifest": link}
     assert SemanticValidator().validate(model).ok
+
+
+def test_committed_extension_schema_matches_generator():
+    from skifer.semantic.json_schema import generate_extension_json_schema
+
+    schema = generate_extension_json_schema()
+    assert schema == json.loads((ROOT / "schemas/skifer-semantic-extension.schema.json").read_text())
+    jsonschema.Draft7Validator.check_schema(schema)

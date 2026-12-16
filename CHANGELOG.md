@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- (Plan 51.6 B, tests and fixtures) Replaced the reconstructed revenue fixture with the six DuckDB files from Atlas `contrat-moteur` at `d3a57c3`. The project extension supplies the segment join. Tests retain the revenue and headcount expectations and exercise R1–R15 against the export.
 - (Plan 51.9 B) The synthetic skifer-atlas#270 fixture now computes each ticker’s last daily score from raw cycles with a compiled YAML pipeline and an explicit `cycle_id` tiebreaker. DuckDB reproduces the six reference rows and both daily metrics.
 - (Plan 51.4 A) Broadened `atlas-export/v1` to accept non-monetary KPIs without entity currencies, empty date-column lists for views without calendar date comparisons, and calendars without a grain or join relation for definitions without a temporal node. A single-entity KPI can append its entity dimension after the output grouping columns. Previously valid exports remain valid.
 - (Plan 51.8 B) Atlas `combine_results` totals in queries and semantic views return NULL when a group lacks an expected entity or any raw metric value is NULL. A single entity `in` filter selects the expected subset. Grouping by entity or pinning it with `eq` retains per-entity aggregation.
@@ -110,6 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.6 C — Projects can add foreign entities and joins to a delivered semantic model in a sibling `<stem>.extend.yaml`. The engine reloads edited extensions on model access, and `skifer semantic validate --schema` checks the extension with its model and any supplied join targets.
+
+- (Plan 51.6 A) `skifer atlas check-export DIR [--json]` validates the packaged `atlas-export/v1` schema and checks cross-file rules R1–R15 for Atlas CI. With `--json`, the report is `{"valid", "error", "violations"}`: `error` names a technical failure (unreadable file, schema violation, missing extra) so a CI reading stdout can tell it from a rule violation.
 - (Plan 51.9 C2) Atlas semantic queries apply the certification policy to open or underfilled periods in the selected entity and time scope. Warning evidence identifies affected pairs while row counts stay private.
 
 - (Plan 51.9 C1) Certified publication records private row counts by expected entity and observed period from the optional `contract.completeness` block. The Atlas export fixture checks the bridge against the manifest with R15.

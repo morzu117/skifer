@@ -66,6 +66,7 @@ derby.log
 *.crc
 *.parquet
 *.json
+!src/skifer/semantic/skifer-atlas-export.schema.json
 !schemas/*.json
 !features/**/*.json
 !tests/data/openapi_snapshot.json

@@ -337,7 +337,11 @@ skifer semantic validate PIPELINE MODEL       # cross-validate a model against a
 skifer semantic validate --schema MODEL [MODEL ...]  # standalone full model validation
 ```
 
-With `--schema`, every positional argument is a model document, without a pipeline.
+For Atlas exports, run `skifer atlas check-export DIR [--json]` on the directory
+containing `export.yaml`. It validates the manifest and checks R1–R15 across its
+files. [Atlas CI setup and exit codes](integrations/atlas/README.md)
+
+With `--schema`, pass model documents and any project-owned extension files.
 The release containing this command is not published yet; from a Git clone
 containing these commits, install with
 `python -m pip install "skifer[schema] @ git+file://$(git rev-parse --show-toplevel)"`.
@@ -358,6 +362,40 @@ The historical `PIPELINE MODEL` command keeps its output and exit codes. See the
 (draft-07, `$id: https://skifer.io/schemas/semantic-model/v1`) and the
 [Atlas integration recipe](integrations/atlas/README.md).
 Schema `v1` remains `v1` for widening changes; any tightening requires `v2`.
+
+### Adding a project-owned join
+
+Place `orders.extend.yaml` beside `orders.yaml` when the project owns a
+relationship from delivered orders to its customer directory.
+
+```yaml
+extends: orders
+entities:
+  - {name: buyer, type: foreign, key: customer_id}
+relationships:
+  - name: orders_customers
+    from_entity: buyer
+    to_model: customers
+    to_entity: customer
+    cardinality: many_to_one
+    join_type: left
+```
+
+Here the orders model exposes the physical column `customer_id` as a dimension,
+and the customers model declares the entity `customer`. A query rooted at
+`orders` can now group an order metric by `customers.segment`. To check both
+ends of the join before running it, pass all three files together.
+
+```bash
+skifer semantic validate --schema orders.yaml orders.extend.yaml customers.yaml
+```
+
+At startup the engine reads the catalog. On first access to orders it reads
+and merges the sibling file in memory. Adding, editing or removing the extension
+refreshes the cached model and the graph on the next access. The planner applies
+its grain and fanout checks to the resulting joins. Under `enforce`, each joined
+table needs its own valid certificate. Source evidence records the definition
+hash of the certified table contract.
 
 Exit codes are the CI contract:
 

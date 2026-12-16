@@ -12,12 +12,12 @@ from skifer.cli import run_semantic_schema_validate
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import parse_schema
 from skifer.core.sql_compiler import compile_select
+from skifer.semantic.atlas_export import check_export
 from skifer.semantic.output_projection import OutputProjector
 from skifer.semantic.resolver import SemanticQuery, SemanticQueryError
 from skifer.semantic.semantic import SemanticEngine
 from skifer.semantic.validator import SemanticValidator
 from tests.test_atlas_contract import DuckBackend
-from tests.test_atlas_export_contract import check_export
 
 ROOT = Path(__file__).parent / "fixtures/atlas/last_value"
 MODEL = "scores_daily_last"

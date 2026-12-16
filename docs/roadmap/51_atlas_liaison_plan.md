@@ -308,6 +308,28 @@ l'exporteur, sans changer ses assertions de valeurs, et que la CI d'Atlas appell
 
 **Jalon A1 — un KPI réel exporté, validé et recalculé par Skifer sans intervention à la main.**
 
+**Précisions arbitrées les 15 et 16 décembre 2026** (Julien, recommandations retenues). 51.6 se
+livre en trois parties côté `skifer` et un plan côté `skifer-atlas` (plan Atlas 0049,
+`atlas export`) :
+- *51.6 A* — le vérificateur R1–R15 passe dans le moteur, commande `skifer atlas check-export`
+  (appelée par la CI d'Atlas).
+- *51.6 C* — **extension de modèle appartenant au projet.** Une jointure vers un référentiel du
+  projet (par exemple `revenu_net` → `entites`) relève du projet, pas d'Atlas, et le modèle livré
+  par Atlas doit rester identique à l'octet (R1). Un fichier `<modèle>.extend.yaml`, à côté du
+  fichier du modèle, ne peut porter que des `entities` de type `foreign` et des `relationships` ;
+  le moteur le fusionne au chargement. Il ne peut ni redéfinir une entité, une dimension, une
+  métrique ou le grain, ni contourner une règle (R8–R10, D3, fanout). Écartées : relations
+  déclarées dans le KPI Atlas (Atlas devrait connaître les modèles du projet) ; modèle
+  reconstruit à côté de l'export (le modèle chargé ne serait plus la sortie d'Atlas).
+  Identité (précisé après l'arrêt de l'agent de dev) : le certificat atteste la **table** publiée
+  (le contrat du pipeline), pas le modèle sémantique ; une extension ne change pas les données de
+  la table et ne l'invalide pas. Chaque source jointe par une extension reste contrôlée par son
+  propre certificat au recheck. Seules les identités du côté requête couvrent l'extension (cache du
+  modèle, graphe de domaine, hashes calculés à partir du modèle sémantique) ; les preuves et
+  l'adaptatif, qui recopient le hash du certificat, sont inchangés.
+- *51.6 B* — la fixture reconstruite est remplacée par la sortie réelle de l'exporteur ; la
+  jointure vers `entites` passe par une extension du projet ; aucune assertion de valeur ne change.
+
 ## 9. Lot B — Le sens protégé par le moteur
 
 ### 51.7 ⚖ D2, D3 — Sommabilité explicite et `non_additive` sur un seul modèle (M, 5 à 8 h) · `skifer` · après 51.3
@@ -648,4 +670,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), sur branche, sans PR. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
 | 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
-| 51.6, 51.10 – 51.17 (hors script de 51.11) | Non commencés |
+| 51.6 | Livré sur branches. Skifer fournit le vérificateur R1–R15 (A), l’extension du projet pour la jointure vers `entites` (C) et la fixture issue de l’export réel avec ses assertions de valeurs (B). Côté Atlas, le plan 0049 livre `atlas export` et la référence DuckDB de l’espace miroir `contrat-moteur` (`d3a57c3`). |
+| 51.10 – 51.17 (hors script de 51.11) | Non commencés |

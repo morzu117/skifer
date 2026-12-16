@@ -396,7 +396,7 @@ def main() -> None:
     )
     semantic_validate_parser.add_argument(
         "--schema", action="store_true",
-        help="Validate MODEL [MODEL ...] with JSON Schema and semantic rules, without a pipeline.",
+        help="Validate semantic model and .extend.yaml files with JSON Schema and semantic rules.",
     )
     semantic_validate_parser.add_argument(
         "paths", nargs="+", metavar="PATH",
@@ -751,6 +751,12 @@ def main() -> None:
         default=".skifer_certification.db",
     )
 
+    atlas_parser = subparsers.add_parser("atlas", help="Validate Atlas exports.")
+    atlas_commands = atlas_parser.add_subparsers(required=True)
+    check_export_parser = atlas_commands.add_parser("check-export", help="Check an atlas-export/v1 directory.")
+    check_export_parser.add_argument("directory", type=Path, metavar="DIR", help="Directory containing export.yaml.")
+    check_export_parser.add_argument("--json", action="store_true", help="Print the validation report as JSON.")
+
     contract_parser = subparsers.add_parser(
         "contract",
         help="Data-contract utilities (Plan 31).",
@@ -817,6 +823,8 @@ def main() -> None:
         sys.exit(run_candidates_command(args))
     elif args.command == "incidents":
         _run_incidents(args)
+    elif args.command == "atlas":
+        sys.exit(run_atlas_check_export(args.directory, as_json=args.json))
     elif args.command == "contract":
         _run_contract(args)
     else:
@@ -2863,6 +2871,45 @@ def _record_candidate_certified(candidate_id: str, model_key: str, models_dir: s
                 pass
 
 
+def run_atlas_check_export(directory: Path, *, as_json: bool = False) -> int:
+    """Check one export, preserving the checker's diagnostic order."""
+    import yaml
+
+    from skifer.semantic.atlas_export import check_export, export_file
+
+    violations = []
+    error = None
+    try:
+        import jsonschema
+
+        manifest = yaml.safe_load(export_file(directory, "export.yaml").read_text(encoding="utf-8"))
+        try:
+            violations = check_export(directory, manifest)
+        except jsonschema.ValidationError as exc:
+            error = f"export.yaml: {exc.json_path}: {exc.message}"
+    except ModuleNotFoundError as exc:
+        if exc.name == "jsonschema":
+            error = "Atlas export validation requires jsonschema. Install 'skifer[schema]'."
+        elif exc.name == "sqlglot":
+            error = "SQL view validation requires sqlglot. Install 'skifer[schema,dialects]'."
+        else:
+            error = str(exc)
+    except Exception as exc:
+        error = str(exc)
+
+    valid = error is None and not violations
+    if error is not None:
+        print(error, file=sys.stderr)
+    if as_json:
+        print(json.dumps({"valid": valid, "error": error, "violations": [
+            {"rule": rule, "message": message} for rule, message in violations
+        ]}, ensure_ascii=False))
+    else:
+        for rule, message in violations:
+            print(f"{rule}: {' '.join(message.splitlines())}")
+    return 0 if valid else 1
+
+
 def run_semantic_schema_validate(model_paths: list[str]) -> int:
     """Validate complete model documents locally: JSON Schema, then semantic rules."""
     try:
@@ -2872,10 +2919,13 @@ def run_semantic_schema_validate(model_paths: list[str]) -> int:
             print(f"{path}: JSON Schema validation requires jsonschema. Install: pip install 'skifer[schema]'.")
         return SEMANTIC_EXIT_ERROR
 
-    from skifer.semantic.json_schema import generate_semantic_json_schema
+    from skifer.semantic.json_schema import generate_extension_json_schema, generate_semantic_json_schema
+    from skifer.semantic.model_extension import merge_extension
     from skifer.semantic.validator import SemanticValidator
 
-    schema_validator = jsonschema.Draft7Validator(generate_semantic_json_schema())
+    model_validator = jsonschema.Draft7Validator(generate_semantic_json_schema())
+    extension_validator = jsonschema.Draft7Validator(generate_extension_json_schema())
+    extensions = []
     failed_paths: set[str] = set()
     models = []
     origins: list[tuple[str, int]] = []
@@ -2883,6 +2933,8 @@ def run_semantic_schema_validate(model_paths: list[str]) -> int:
     for path in model_paths:
         try:
             payload = _load_yaml_file(path)
+            is_extension = str(path).endswith(".extend.yaml")
+            schema_validator = extension_validator if is_extension else model_validator
             errors = sorted(schema_validator.iter_errors(payload), key=lambda error: error.json_path)
             if errors:
                 failed_paths.add(path)
@@ -2894,9 +2946,33 @@ def run_semantic_schema_validate(model_paths: list[str]) -> int:
             print(f"{path}: {type(exc).__name__}: {exc}")
             continue
         loaded_paths.append(path)
+        if is_extension:
+            extensions.append((path, payload))
+            continue
         for local_index, model in enumerate(payload["models"]):
             models.append(model)
             origins.append((path, local_index))
+
+    paired_extensions = {}
+    for path, extension in extensions:
+        sibling = Path(path).with_suffix("").with_suffix(".yaml").resolve()
+        target_key = extension["extends"]
+        siblings = [i for i, (origin, _) in enumerate(origins) if Path(origin).resolve() == sibling]
+        targets = [i for i, model in enumerate(models) if (model.get("key") or model["name"]) == target_key]
+        if not siblings and not targets:
+            continue  # Standalone validation covers the extension's structure.
+        matches = set(siblings).intersection(targets)
+        if len(matches) != 1:
+            failed_paths.add(path)
+            print(f"{path}: extends '{target_key}' must match one model in the sibling file {sibling.name}")
+            continue
+        index, = matches
+        try:
+            models[index] = merge_extension(models[index], extension, Path(path), target_key)
+            paired_extensions[index] = path
+        except ValueError as exc:
+            failed_paths.add(path)
+            print(f"{path}: {exc}")
 
     if models:
         # One semantic validation sees every supplied target. Keep origin indices
@@ -2909,6 +2985,10 @@ def run_semantic_schema_validate(model_paths: list[str]) -> int:
                 path, local_index = origins[index]
                 if kind == "error":
                     failed_paths.add(path)
+                    if index in paired_extensions:
+                        failed_paths.add(paired_extensions[index])
+                if index in paired_extensions:
+                    path = f"{path} + {paired_extensions[index]}"
                 print(f"{path}: {kind}: [model #{local_index}] {detail}")
 
         by_key: dict[str, list[int]] = {}
@@ -2931,7 +3011,10 @@ def run_semantic_schema_validate(model_paths: list[str]) -> int:
 
     for path in loaded_paths:
         if path not in failed_paths:
-            print(f"{path}: valid (JSON Schema + SemanticValidator).")
+            if str(path).endswith(".extend.yaml"):
+                print(f"{path}: valid extension structure.")
+            else:
+                print(f"{path}: valid (JSON Schema + SemanticValidator).")
     return SEMANTIC_EXIT_ERROR if failed_paths else SEMANTIC_EXIT_OK
 
 

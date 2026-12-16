@@ -62,6 +62,7 @@ src/skifer/
     renderer.py        # LineageRenderer — Mermaid/JSON export
     classification.py  # public→pii classification propagation over lineage (Plan 31)
   semantic/
+    atlas_export.py    # check_export — atlas-export/v1 cross-file checks R1–R15
     resolver.py        # QueryResolver — deterministic SQL builder, zero LLM, no hallucinated SQL (moved from agentic/ in Plan 46.1; shim with DeprecationWarning)
     builder.py         # SemanticBuilder — LLM-based YAML model generation
     semantic.py        # SemanticEngine — catalog-first, lazy-load, query/create_view/publish_metric_views
@@ -419,6 +420,7 @@ génération** — pas un diff entre deux fichiers. `SyncReport` expose `.change
 **CLI / CI** — les codes de sortie sont le contrat :
 
 ```bash
+skifer atlas check-export DIR [--json]        # export.yaml et artefacts, [schema] et [dialects] pour les vues
 skifer semantic sync PIPELINE --check         # 0 à jour | 2 dérive | 3 conflit — n'écrit jamais rien
 skifer semantic sync PIPELINE --write-draft   # applique si le rapport est propre
 skifer semantic sync PIPELINE --promote       # draft → modèle curé + catalogue
@@ -481,6 +483,14 @@ résolue, datetime naïf → refus, jamais un ALLOW silencieux. Migration recomm
 `certification_override` dans `ConsumerContext.scopes`, `actor == consumer_id`, un `expires_at` timezone-aware
 sous 4h ; chaque usage est journalisé (WARNING). Le serving ne peuple **jamais** `scopes` depuis les `params`
 client — un client ne peut pas s'auto-attribuer le scope.
+
+### Extension de modèle du projet (Plan 51.6 C)
+
+Au chargement du modèle, `_get_model` fusionne le fichier voisin `<stem>.extend.yaml`
+après le contrôle du modèle livré par `checked_entry`. L’extension ajoute des entités
+`foreign` et des relations. Sa modification invalide le cache du modèle et les signatures
+du graphe. Le certificat et le hash des sources dans les preuves attestent le contrat
+de la table publiée. [Format et bornes](docs/yaml_spec.md#project-owned-model-extensions)
 
 ### Graphe de domaine & jointures sémantiques (Plan 29 — feature 6)
 
