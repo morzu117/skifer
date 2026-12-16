@@ -84,7 +84,7 @@ La dernière colonne précise à quel moment le moteur effectue chaque contrôle
 | R9 | `combine_results` refuse une métrique `non_additive`, une non-additivité sur la dimension entité, ou des calendriers d'entités différents. Une métrique `semi_additive` uniquement sur le temps reste permise. | `[R9-combine-non-additive]`, `[R9-combine-entity-non-additive]`, `[R9-combine-different-calendars]` | Par la commande et au chargement du modèle marqué Atlas, avant cache |
 | R10 | Toute métrique d'unité `currency` exige une devise sur chaque entité attendue, même avec conversion. Quel que soit le mode multi-entités, chaque devise doit correspondre à celle de la métrique ou une conversion vers cette dernière doit être déclarée. | `[R10-mixed-currencies-without-conversion]`, `[R10-entity-currency-missing]` | Par la commande et au chargement du modèle marqué Atlas, avant cache |
 | R11 | Dans une vue, toute colonne de date comparée à une relation calendrier, où que soit la comparaison (`ON`, `WHERE`, `HAVING` ou sous-requête, comparaison simple ou `BETWEEN`), est qualifiée, déclarée et porte le même fuseau que cette colonne dans le nœud `source` et que le calendrier. Une telle comparaison rend `date_columns: []` invalide. Une relation calendrier sans `JOIN … ON` est refusée. | `[R11-empty-date-columns]`, `[R11-date-column-missing]`, `[R11-timezone-divergent]`, `[R11-calendar-timezone-divergent]`, `[R11-between-undeclared]`, `[R11-date-comparison-in-where]`, `[R11-unqualified-column]`, `[R11-implicit-calendar-join]`, `[R11-definition-timezone-missing]` | Par la commande. À la requête de période, le moteur vérifie aussi le fuseau de la dimension. |
-| R12 | Chaque verdict de cible est exactement celui de `capability(target, key)`; cible ou clé inconnue refusée. | `[R12-fabric-division-verdict]`, `[R12-unknown-capability]` | Par la commande |
+| R12 | Chaque verdict de cible est exactement celui de `capability(target, key)`; cible ou clé inconnue refusée. | `[R12-duckdb-projection-verdict]`, `[R12-unknown-capability]` | Par la commande |
 | R13 | Unicité des chemins d'artefacts après `casefold()`, KPI de définitions, clés de calendriers et de modèles, identifiants d'entités, et noms de métriques par modèle. L'unicité `(grain, name)` et `(grain, value)` reste contrôlée par R5. | `[R13-duplicate-artifact]`, `[R13-duplicate-artifact-casefold]`, `[R13-duplicate-definition-kpi]`, `[R13-duplicate-calendar]`, `[R13-duplicate-model-key]`, `[R13-duplicate-entity-id]`, `[R13-duplicate-metric-name]` | Par la commande |
 | R14 | Chaque métrique déclarant `last_value` exige le chemin `pipeline`. Le fichier `models[].pipeline` porte un `keep_rank` de même rang dont la première paire de `order_by` vaut `[last_value.order_by, last_value.direction]`. La relation de `last_value` est celle du modèle. | `[R14-view-path]`, `test_r14_requires_keep_rank` et `test_r14_checks_each_metric` (rang, colonne, sens, relation) | Par la commande. À l’exécution du pipeline, le moteur applique `keep_rank`. |
 | R15 | Pour chaque modèle déclarant `completeness`, le bloc du pont reprend `scope.entity_dimension`, le `time_dimension` du modèle et les identifiants de `scope.expected_entities` dans le même ordre. | `[R15-absent]`, `[R15-entity]`, `[R15-period]`, `[R15-members]`, `[R15-order]` | Par la commande |
@@ -124,12 +124,10 @@ exécution. `off` désactive la lecture du store.
 
 ## Limites
 
-La fixture est reconstruite : elle décrit la sortie attendue d'un exporteur qui
-n'existe pas encore dans le checkout Atlas étudié. Le commit Atlas épinglé ne
-contient donc pas `revenu-net-d1.yaml`; cette copie applique manuellement le
-renommage D1 de `fiscal-nordis` en `fiscal_nordis`, et seulement ce renommage.
-Les versions de `duckdb` et `sqlglot` sont déclaratives dans cette fixture : le
-test ne tente pas d'en déduire la version des modules chargés.
+Le manifeste de Revenu net provient de l’export DuckDB de l’espace miroir
+`contrat-moteur` (référence Atlas `d3a57c3`). Il déclare l’exporteur
+`skifer-atlas` 0.2.11, le parseur `sqlglot` 30.26.0 et le moteur DuckDB
+avec la version `unpinned`. La définition exportée emploie la clé `fiscal_nordis`.
 R12 ne contrôle que les clés de capacité déclarées; il ne les relie pas aux
 opérations de la vue, dont le chemin reste opaque. R10 exige une conversion dès
 que les devises diffèrent pour une métrique monétaire, y compris en `union_rows`.

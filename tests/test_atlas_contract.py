@@ -1,4 +1,4 @@
-"""Reconstructed Atlas bridge acceptance, executed on raw in-memory DuckDB."""
+"""Atlas exporter acceptance, executed on raw in-memory DuckDB."""
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
@@ -26,7 +26,7 @@ def _payload(key):
 
 
 @pytest.mark.parametrize("key", MODEL_KEYS)
-def test_reconstructed_models_validate(key):
+def test_fixture_models_validate(key):
     payload = _payload(key)
     jsonschema.Draft7Validator(generate_semantic_json_schema()).validate(payload)
     result = SemanticValidator().validate_yaml(payload)
@@ -114,7 +114,7 @@ def atlas_runtime():
         connection.close()
 
 
-def test_reconstructed_named_views_and_semantic_values(atlas_runtime):
+def test_exported_revenue_view_and_semantic_values(atlas_runtime):
     engine, backend = atlas_runtime
     assert backend.connection.execute(
         "SELECT * FROM main.atlas_revenu_net ORDER BY mois_fiscal, entite"
@@ -219,8 +219,9 @@ def test_daily_distincts_cannot_be_summed_to_month_above_declared_grain(atlas_ru
     ))) == [(date(2026, 1, 1), "A", 2), (date(2026, 1, 2), "A", 2)]
 
 
-def test_combined_atlas_validation_rejects_mutated_remote_entity():
-    combined = {"models": [m for key in MODEL_KEYS for m in _payload(key)["models"]]}
+def test_combined_atlas_validation_rejects_mutated_remote_entity(atlas_runtime):
+    engine, _ = atlas_runtime
+    combined = {"models": [engine._get_model(key) for key in MODEL_KEYS]}
     assert SemanticValidator().validate_yaml(combined).ok
     changed = deepcopy(combined)
     changed["models"][0]["relationships"][0]["to_entity"] = "missing_entite"
@@ -232,7 +233,13 @@ def test_combined_atlas_validation_rejects_mutated_remote_entity():
 def test_kpi_reference_copy_is_frozen_by_hash():
     import hashlib
 
-    assert hashlib.sha256((FIXTURE / "kpi/revenu-net.yaml").read_bytes()).hexdigest() == 'd34f03649d065bbb36d7df34cf7e093ea316d347c2280623c1693714b921d9fb'
+    manifest = (FIXTURE / "export.yaml").read_bytes()
+    assert hashlib.sha256(manifest).hexdigest() == "a1f2a59f8e009e440f1451ef04ac9e3c196d1d1fa5515378025cea428d770dc3"
+    provenance = yaml.safe_load(manifest)["provenance"]
+    assert provenance["atlas_commit"] == "27ad8bb1c7b05a000c2d27dc3697a51c604fc956"
+    assert provenance["exporter"] == {"name": "skifer-atlas", "version": "0.2.11"}
+
+    assert hashlib.sha256((FIXTURE / "kpi/revenu-net.yaml").read_bytes()).hexdigest() == '86918e1688fba332aaa7e1744771f91e1cb611acd6951d25d4a9755c39a25fe0'
 
 
 @pytest.mark.parametrize("method", ["query", "create_view"])

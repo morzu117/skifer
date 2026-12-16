@@ -6,7 +6,7 @@ sur l'ancienne machine ; ce qui suit en reprend l'essentiel. La source de vérit
 [`51_atlas_liaison_plan.md`](51_atlas_liaison_plan.md) ; en cas de contradiction, le plan
 l'emporte.
 
-## 0 quater. Mise à jour du 15 décembre 2026 — lire d'abord
+## 0 quater. Mise à jour du 16 décembre 2026 — lire d'abord
 
 - **Pile 51.3 → 51.8 fusionnée** dans `main` (#84, merge `e44a10b`).
 - **51.4 livré** (#85, empilée sur #84) : la partie A (`8ea51ed`) élargit `atlas-export/v1` pour un
@@ -22,7 +22,11 @@ l'emporte.
   51.11, 51.16, §12, §13). D6 et D9 arbitrés par Julien le 14 décembre.
 - **skifer-atlas** : lot 0 (51.0 – 51.2) en une PR (#294) ; script de mesure de 51.11 (#297, plan
   Atlas 0048).
-- **Suite** : lancer le script de 51.11 sur le corpus réel, hors dépôt, puis 51.6 (premier export réel). Règle du 15 décembre : le
+- **51.6 livré sur branches.** Le plan Atlas 0049 fournit l’exporteur et la référence DuckDB
+  de `contrat-moteur` (`d3a57c3`). Skifer livre `atlas check-export` (A), la jointure
+  via l’extension du projet (C) et les six fichiers exportés à l’octet (B).
+  Les tests retrouvent le total de 395 et les montants Nord 215 et Sud 180.
+- **Suite** : lancer le script de 51.11 sur le corpus réel, hors dépôt. Règle du 15 décembre : le
   moins de PR et de runs de CI possible, une PR par plan ou par pile, gate local d'abord.
 
 ## 0 ter. Mise à jour du 14 décembre 2026, après-midi (historique)

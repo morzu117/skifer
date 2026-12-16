@@ -670,4 +670,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), sur branche, sans PR. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
 | 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
-| 51.6, 51.10 – 51.17 (hors script de 51.11) | Non commencés |
+| 51.6 | Livré sur branches. Skifer fournit le vérificateur R1–R15 (A), l’extension du projet pour la jointure vers `entites` (C) et la fixture issue de l’export réel avec ses assertions de valeurs (B). Côté Atlas, le plan 0049 livre `atlas export` et la référence DuckDB de l’espace miroir `contrat-moteur` (`d3a57c3`). |
+| 51.10 – 51.17 (hors script de 51.11) | Non commencés |

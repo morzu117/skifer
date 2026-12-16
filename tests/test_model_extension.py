@@ -32,8 +32,7 @@ def delivery(tmp_path):
     path = root / "models/revenu_net.yaml"
     doc = _load(path)
     model = doc["models"][0]
-    extension = {"extends": MODEL, "entities": [model["entities"].pop()],
-                 "relationships": model.pop("relationships")}
+    extension = _load(path.with_suffix(".extend.yaml"))
     model["metadata"]["source_definition_hash"] = "fixed-pipeline-hash"
     _write_yaml(path, doc)
     manifest = _load(root / "export.yaml")

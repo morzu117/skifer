@@ -7,14 +7,12 @@ puis se repropage dans la vue et le modèle. Skifer ne propose pas d'override du
 
 ## État du pont
 
-Le générateur de modèles Skifer côté Atlas **n'existe pas encore** dans le checkout
-étudié. Atlas y décrit des documents `kind: kpi`, avec un graphe de transformations.
-La [fixture de contrat](https://github.com/morzu117/skifer/tree/main/tests/fixtures/atlas)
-est **reconstruite** : elle montre la forme attendue du futur pont, pas une sortie
-actuelle de ce générateur. Son README donne la provenance et le SHA Atlas du KPI
-dont les octets copiés sont gelés par hash (sans comparaison à un checkout externe).
-Remplacer ces reconstructions par des sorties réelles lorsque
-le pont existera, en conservant les assertions de valeurs.
+Le plan Atlas 0049 livre `atlas export`. La fixture de Revenu net reprend à l’octet
+les six fichiers produits pour DuckDB depuis l’espace miroir `contrat-moteur`
+de `skifer-atlas`, au commit de référence `d3a57c3`. Le projet Skifer fournit
+le catalogue, les modèles illustratifs `entites` et `effectifs` et l’extension
+qui relie le revenu aux segments Nord et Sud.
+[Fixture de contrat et provenance](https://github.com/morzu117/skifer/tree/main/tests/fixtures/atlas)
 
 Le [contrat d'export Atlas v1](contrat-v1.md) décrit le manifeste strict qui lie
 la définition, la vue, le modèle, le pont, le calendrier et leurs hashes.
@@ -96,17 +94,17 @@ main.atlas_revenu_net(mois_fiscal, entite, revenu_net)
 
 La vue doit porter les transformations du graphe, les filtres et la politique de
 nulls. Le calendrier fiscal doit avoir des bornes explicites, fournies par Atlas ;
-il ne se déduit pas du mot « mois ». La fixture emploie des périodes illustratives
-par entité, avec début inclus et fin exclue. Le document KPI ne fournit pas les
-bornes du calendrier `fiscal-nordis` : ces données de test ne prétendent pas les
-reproduire. Les variations nationales de formule restent une responsabilité Atlas.
+il ne se déduit pas du mot « mois ». Dans l’espace miroir, les entités A et B partagent le
+calendrier `fiscal_nordis` version `2026.1`. La vue exportée joint la date de
+facture aux bornes incluses de chaque période et projette sa `value` dans
+`mois_fiscal`. Les variations nationales de formule restent une responsabilité Atlas.
 
 Le test crée les vues sur **DuckDB brut en mémoire**, sans `skifer-duckdb`, sans
 Spark et sans LLM. Il vérifie le revenu total (395), la répartition via une relation
 entre modèles (Nord 215, Sud 180) et l'effectif de deux snapshots (janvier 26,
 février 30). Le référentiel `entites` contient une ligne par entité ; les snapshots
 sont dans `effectifs`, un troisième modèle indépendant. Le test
-`test_reconstructed_named_views_and_semantic_values` prouve que la jointure vers
+`test_exported_revenue_view_and_semantic_values` prouve que la jointure vers
 le référentiel conserve le revenu malgré ces deux mois d'effectif.
 `test_kpi_output_matches_view_bridge_and_semantic_columns` relie les colonnes du
 nœud de sortie KPI à `DESCRIBE` de la vue, à la projection du pont et aux membres
@@ -153,7 +151,7 @@ et de [`QueryResolver`](https://github.com/morzu117/skifer/blob/main/src/skifer/
 
 | Déclaration | Comportement prouvé | Test nommé |
 |---|---|---|
-| `additive` et `union_rows` | Le revenu reste par entité après jointure au référentiel (A/Nord 215, B/Sud 180). | `test_atlas_contract.py::test_reconstructed_named_views_and_semantic_values` |
+| `additive` et `union_rows` | Le revenu reste par entité après jointure au référentiel (A/Nord 215, B/Sud 180). | `test_atlas_contract.py::test_exported_revenue_view_and_semantic_values` |
 | Grain et jointure | Un parcours `one_to_many` qui multiplie le grain de la métrique est refusé. | `test_semantic_planner.py::test_one_to_many_fanout_is_refused_with_mandatory_message` |
 | `semi_additive` | Le mois dans `group_by` permet la requête (26 en janvier, 30 en février) ; sans mois épinglé, refus avant SQL. | `test_atlas_contract.py::test_effectifs_two_snapshots_pinned_by_group_by`, `test_effectifs_without_pinned_month_is_refused_before_sql` |
 | `non_additive` | Refus au-dessus du grain déclaré, avec ou sans jointure ; accepté au grain ou si chaque dimension du grain est épinglée par `eq` ; refusé sans grain déclaré ou si le grain ne se résout pas en dimensions. | `test_semantic_planner.py::test_non_additive_metric_is_refused_across_join`, `test_non_additive_metric_is_refused_above_grain_without_join`, `test_non_additive_metric_is_allowed_at_declared_grain`, `test_non_additive_metric_grain_is_pinned_by_equality_filter`, `test_non_additive_metric_grain_key_matches_a_dimension_by_sql`, `test_non_additive_metric_without_declared_grain_fails_closed`, `test_non_additive_metric_grain_entity_never_falls_back_to_homonym_dimension`, `test_non_additive_metric_grain_key_without_dimension_fails_closed` |
@@ -233,14 +231,13 @@ réseau. Les erreurs de schéma indiquent aussi le chemin JSON ; le fichier
 skifer semantic validate pipeline.yaml modele.yaml
 ```
 
-Le pipeline de pont déclare `data_product`, `contract` et `semantic`. Dans la
-fixture, il projette les trois colonnes de la vue vers une future table Delta
-`gold.atlas_revenu_net`. `OutputProjector` et
+Le pont exporté projette les trois colonnes de la vue et déclare `contract`
+et `semantic`. `OutputProjector` et
 `SemanticValidator.validate_against_projection` vérifient les sorties sans runtime.
 Les modèles de test interrogent les vues nommées : ce test **ne certifie pas** ces
 vues et ne simule pas une publication Delta.
 
-Pour publier, exécuter le pipeline sur le runtime de publication supporté, avec
+Pour publier sous certification, déclarer le `data_product` du projet et exécuter le pipeline sur le runtime de publication supporté, avec
 un monitor et un certification store : staging, checks, promotion ou quarantaine.
 Faire pointer le modèle de consommation vers la **table physique promue** et
 configurer sa politique de certification (`enforce` ou `supervised` selon le cas).

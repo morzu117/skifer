@@ -9,17 +9,21 @@ data_product:
 label: Revenu net
 synonyms: [CA net, net revenue]
 semantics:
-  calendar: {key: fiscal-nordis, version: '2026.1'}
+  calendar: {key: fiscal_nordis, version: '2026.1'}
   timezone: Europe/Paris
   currency: EUR
+entity_column: entite
+metrics:
+  - {name: revenu_net, unit: currency, additivity: additive, multi_entity: union_rows}
+completeness: {rows_per_entity_period: 1, threshold: 1.0, delay: P3D}
 variation_points: [n03, n04]
 graph:
   nodes:
     - id: n01
       type: source
       label: Factures
-      platform: databricks
-      table: gold.finance.fact_facturation
+      platform: duckdb
+      table: main.fact_facturation
       owner: claire.m
       columns:
         - {name: facture_id, type: string}

@@ -1,4 +1,4 @@
-"""Contract tests for the reconstructed ``atlas-export/v1`` fixture."""
+"""Contract tests for the exported ``atlas-export/v1`` fixture."""
 
 from __future__ import annotations
 
@@ -74,13 +74,13 @@ def _r2_version(root, manifest):
 
 
 def _r2_measure(root, manifest):
-    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", lambda d: d["graph"]["nodes"][-1]["measures"][0].__setitem__(1, "autre"))
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", lambda d: d["graph"]["nodes"][-1]["measures"][0].__setitem__(1, "autre"))
 
 
 def _r2_definition_hash(root, manifest):
-    payload = (root / "kpi/revenu-net-d1.yaml").read_text(encoding="utf-8")
-    (root / "kpi/revenu-net-d1.yaml").write_text(payload + "\n", encoding="utf-8")
-    digest = _sha256(root / "kpi/revenu-net-d1.yaml")
+    payload = (root / "kpi/revenu-net.yaml").read_text(encoding="utf-8")
+    (root / "kpi/revenu-net.yaml").write_text(payload + "\n", encoding="utf-8")
+    digest = _sha256(root / "kpi/revenu-net.yaml")
     next(item for item in manifest["artifacts"] if item["role"] == "definition")["sha256"] = digest
 
 
@@ -93,7 +93,7 @@ def _remove_entity_from_group_by(root, manifest):
         graph = document["graph"]
         output = next(node for node in graph["nodes"] if node["id"] == graph["output"])
         output["group_by"].remove(manifest["scope"]["entity_dimension"])
-    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", mutate)
 
 
 def _r3_version(root, manifest):
@@ -106,12 +106,10 @@ def _r3_version(root, manifest):
 
 
 def _r3_frozen_key(root, manifest):
-    source = root / "kpi/revenu-net.yaml"
-    relative = "kpi/revenu-net.yaml"
-    manifest["provenance"]["definitions"][0]["path"] = relative
-    manifest["provenance"]["definitions"][0]["sha256"] = _sha256(source)
-    artifact = next(item for item in manifest["artifacts"] if item["role"] == "definition")
-    artifact.update(path=relative, sha256=_sha256(source))
+    relative = manifest["provenance"]["definitions"][0]["path"]
+    path = root / relative
+    path.write_bytes(path.read_bytes().replace(b"key: fiscal_nordis", b"key: fiscal-nordis"))
+    _refresh_artifact(manifest, root, relative)
 
 
 def _r4_grain(root, manifest):
@@ -130,7 +128,7 @@ def _compute_month_without_period(root, manifest):
         node.update(type="compute", column=node.pop("target"), column_type="date",
                     expr="CAST(DATE_TRUNC('month', date_facture) AS DATE)")
         del node["operation"], node["grain"]
-    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", mutate)
 
 
 def _r5_gap(root, manifest):
@@ -239,6 +237,7 @@ def _r11_missing(root, manifest):
 
 
 def _r11_timezone(root, manifest):
+    _rewrite_view(root, manifest, lambda sql: sql.replace(_DATE_BETWEEN, _DATE_BOUNDS))
     manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
 
 
@@ -247,7 +246,7 @@ def _r11_calendar_timezone(root, manifest):
     def mutate(document):
         source = next(node for node in document["graph"]["nodes"] if node["type"] == "source")
         next(column for column in source["columns"] if column["name"] == "date_facture")["timezone"] = "UTC"
-    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", mutate)
 
 
 def _rewrite_view(root, manifest, replace):
@@ -259,23 +258,21 @@ def _rewrite_view(root, manifest, replace):
     _refresh_artifact(manifest, root, "views/revenu_net.sql")
 
 
-def _between_sql(sql):
-    return sql.replace(
-        "f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin",
-        "f.date_facture BETWEEN p.date_debut AND p.date_fin",
-    )
+_DATE_BETWEEN = "i.date_facture BETWEEN c.start_date AND c.end_date"
+_DATE_BOUNDS = "i.date_facture >= c.start_date AND i.date_facture <= c.end_date"
+_CALENDAR_JOIN = "LEFT JOIN cal_fiscal_nordis_month AS c\n    ON " + _DATE_BETWEEN
 
 
 def _r11_between_undeclared(root, manifest):
-    _rewrite_view(root, manifest, _between_sql)
+    assert _DATE_BETWEEN in (root / "views/revenu_net.sql").read_text()
     manifest["models"][0]["date_columns"][0]["timezone"] = "UTC"
 
 
 def _where_sql(sql):
     return sql.replace(
-        "ON f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\nWHERE f.statut = 'validée'",
-        "ON f.entite = p.entite\nWHERE f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\n AND f.statut = 'validée'",
-    )
+        _CALENDAR_JOIN,
+        "JOIN cal_fiscal_nordis_month AS c ON TRUE\n  WHERE " + _DATE_BOUNDS,
+    ).replace(_DATE_BETWEEN, _DATE_BOUNDS)
 
 
 def _r11_date_comparison_in_where(root, manifest):
@@ -286,23 +283,19 @@ def _r11_date_comparison_in_where(root, manifest):
 
 
 def _r11_unqualified(root, manifest):
-    _rewrite_view(root, manifest, lambda sql: sql.replace("f.date_facture >=", "date_facture >="))
+    _rewrite_view(root, manifest, lambda sql: sql.replace(_DATE_BETWEEN, _DATE_BETWEEN.removeprefix("i.")))
 
 
 def _r11_implicit(root, manifest):
-    def replace(sql):
-        return sql.replace(
-            "JOIN main.periodes_fiscales AS p\n  ON f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\nWHERE f.statut = 'validée'",
-            ", main.periodes_fiscales AS p\nWHERE f.entite = p.entite\n AND f.date_facture >= p.date_debut\n AND f.date_facture < p.date_fin\n AND f.statut = 'validée'",
-        )
-    _rewrite_view(root, manifest, replace)
+    implicit = ", cal_fiscal_nordis_month AS c\n  WHERE " + _DATE_BETWEEN
+    _rewrite_view(root, manifest, lambda sql: sql.replace(_CALENDAR_JOIN, implicit))
 
 
 def _r11_definition_timezone_missing(root, manifest):
     def mutate(document):
         source = next(node for node in document["graph"]["nodes"] if node["type"] == "source")
         next(column for column in source["columns"] if column["name"] == "date_facture").pop("timezone")
-    _mutate_file(root, manifest, "kpi/revenu-net-d1.yaml", mutate)
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", mutate)
 
 
 def _r13_artifact(root, manifest):
@@ -347,7 +340,7 @@ def _r14_view(root, manifest):
 
 
 def _r12_verdict(root, manifest):
-    next(item for item in manifest["targets"] if item["target"] == "fabric")["capabilities"]["calc:division"] = "supported"
+    next(item for item in manifest["targets"] if item["target"] == "duckdb")["capabilities"]["op:col"] = "refused"
 
 
 def _r12_unknown(root, manifest):
@@ -399,7 +392,7 @@ MUTATIONS = [
     pytest.param("R11", _r11_unqualified, id="R11-unqualified-column"),
     pytest.param("R11", _r11_implicit, id="R11-implicit-calendar-join"),
     pytest.param("R11", _r11_definition_timezone_missing, id="R11-definition-timezone-missing"),
-    pytest.param("R12", _r12_verdict, id="R12-fabric-division-verdict"),
+    pytest.param("R12", _r12_verdict, id="R12-duckdb-projection-verdict"),
     pytest.param("R12", _r12_unknown, id="R12-unknown-capability"),
     pytest.param("R13", _r13_artifact, id="R13-duplicate-artifact"),
     pytest.param("R13", _r13_calendar, id="R13-duplicate-calendar"),
@@ -486,9 +479,9 @@ def test_single_entity_appended_after_group_by(tmp_path):
     _r15_bridge("expected_entities", ["A"])(root, manifest)
     _remove_entity_from_group_by(root, manifest)
     def single_entity_view(sql):
-        return (sql.replace("SELECT p.mois_fiscal, f.entite,", "SELECT p.mois_fiscal, 'A' AS entite,")
-                .replace("WHERE f.statut", "WHERE f.entite = 'A' AND f.statut")
-                .replace("GROUP BY p.mois_fiscal, f.entite", "GROUP BY p.mois_fiscal"))
+        return (sql.replace("    entite,\n    SUM(montant_ht)", "    'A' AS entite,\n    SUM(montant_ht)")
+                .replace("entite IN ('A', 'B')", "entite = 'A'")
+                .replace("GROUP BY\n    mois_fiscal,\n    entite", "GROUP BY\n    mois_fiscal"))
 
     _rewrite_view(root, manifest, single_entity_view)
     assert check_export(root, manifest) == []
@@ -641,7 +634,7 @@ def test_combine_results_allows_time_only_semi_additivity(tmp_path):
 def test_between_with_declared_date_column_passes(tmp_path):
     root = _copy_fixture(tmp_path)
     manifest = _manifest()
-    _rewrite_view(root, manifest, _between_sql)
+    assert _DATE_BETWEEN in (root / manifest["models"][0]["view"]).read_text()
     assert check_export(root, manifest) == []
 
 
@@ -690,12 +683,29 @@ def test_exported_calendar_exactly_matches_joined_calendar(atlas_runtime):  # no
         observed = [(value, start, end - timedelta(days=1)) for key, value, start, end in actual if key == entity["id"]]
         assert observed == expected
 
+    # Execute the calendar CTE actually used by the exported view on DuckDB.
+    from sqlglot import exp, parse_one
 
-def test_d1_definition_differs_only_by_calendar_key():
-    original_path = FIXTURE / "kpi/revenu-net.yaml"
-    d1_path = FIXTURE / "kpi/revenu-net-d1.yaml"
+    view = (FIXTURE / manifest["models"][0]["view"]).read_text()
+    tree = parse_one(view, read="duckdb")
+    for item in manifest["calendars"]:
+        cte, = [cte for cte in tree.find_all(exp.CTE) if cte.alias == item["relation"]]
+        periods = backend.connection.sql(cte.this.sql(dialect="duckdb")).fetchall()
+        calendar, grain = calendars[item["key"]]
+        assert sorted(periods) == sorted(
+            (p.name, p.start, p.end, p.value) for p in calendar.periods if p.grain == grain
+        )
+
+
+def test_d1_definition_differs_only_by_calendar_key(tmp_path):
+    root, manifest = _copy_fixture(tmp_path), _manifest()
+    relative = manifest["provenance"]["definitions"][0]["path"]
+    d1_path = FIXTURE / relative
+    _r3_frozen_key(root, manifest)
+    original_path = root / relative
     original = _load(original_path)
     d1 = _load(d1_path)
+    assert original["semantics"]["calendar"]["key"] == "fiscal-nordis"
     original["semantics"]["calendar"]["key"] = "fiscal_nordis"
     assert original == d1
     original_lines = original_path.read_text(encoding="utf-8").splitlines()
