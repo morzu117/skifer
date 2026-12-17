@@ -1,0 +1,31 @@
+models:
+- calendar: fiscal_nordis
+  description: Chiffre d'affaires facturé, taxes déduites, net des avoirs, sur le
+    calendrier fiscal de l'entité.
+  dimensions:
+  - name: mois_fiscal
+    sql: mois_fiscal
+    timezone: Europe/Paris
+    type: date
+  - name: entite
+    sql: entite
+    type: string
+  entities:
+  - key:
+    - mois_fiscal
+    - entite
+    name: observation
+    type: primary
+  grain:
+  - observation
+  key: revenu_net
+  metadata:
+    atlas_manifest: ../export.yaml
+    delivered_by: atlas-export/v1
+  metrics:
+  - additivity: additive
+    name: revenu_net
+    sql: revenu_net
+    type: sum
+  name: revenu_net
+  table: main.atlas_revenu_net

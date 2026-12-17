@@ -1,0 +1,23 @@
+models:
+- key: revenu_net
+  file: revenu_net.yaml
+  dimensions:
+  - mois_fiscal
+  - entite
+  metrics:
+  - revenu_net
+  entities:
+  - observation
+  - entite
+  related_models:
+  - entites
+- key: entites
+  file: entites.yaml
+  dimensions:
+  - entite
+  - segment
+  metrics:
+  - nombre_entites
+  entities:
+  - entite
+  related_models: []

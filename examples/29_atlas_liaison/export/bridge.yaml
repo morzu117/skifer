@@ -1,0 +1,36 @@
+contract:
+  completeness:
+    entity_column: entite
+    expected_entities:
+    - A
+    - B
+    period_column: mois_fiscal
+  grain:
+  - mois_fiscal
+  - entite
+  output:
+    entite:
+      logical_type: string
+    mois_fiscal:
+      logical_type: date
+    revenu_net:
+      logical_type: decimal
+select_final:
+- - mois_fiscal
+  - mois_fiscal
+  - - col
+- - entite
+  - entite
+  - - col
+- - revenu_net
+  - revenu_net
+  - - col
+semantic:
+  default_time_dimension: mois_fiscal
+  dimensions:
+  - mois_fiscal
+  - entite
+  model_key: revenu_net
+tables:
+- alias: revenu_net
+  name: main.atlas_revenu_net

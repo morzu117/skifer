@@ -1,0 +1,62 @@
+format: atlas-export/v1
+provenance:
+  atlas_commit: 740e6aa176aec6f6806f59861e2872e4f2c0af12
+  definitions:
+  - kpi: avg-last-score
+    version: 1
+    path: kpi/avg-last-score-d1.yaml
+    sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02
+  exporter: {name: fixture-reconstruite, version: "0"}
+  components:
+    sql_engine: {name: duckdb, version: "2.0.1"}
+    sql_parser: {name: sqlglot, version: "30.39.0"}
+artifacts:
+- {path: kpi/avg-last-score-d1.yaml, role: definition, sha256: f0f182261d017e59ecd76f859933ceca8e47efab0e40bbc32aed5e6ff729af02}
+- {path: models/scores_daily_last.yaml, role: semantic_model, sha256: 1377bae90f5bb5d72771deb8d0bef7a066166d8f53f977d9652a5c90670dd5f5}
+- {path: bridge.yaml, role: pipeline, sha256: 18d0b0dda53504dfdb8b3f99f4342cfb5be166276b68b563b79bf82b48f3cb7b}
+- {path: calendars/civil_et.yaml, role: calendar, sha256: 3489e8f5659b566959fb36a2b92bb4e7dd207f759cc0941c7179d3fc232c61e6}
+build: {path: pipeline}
+targets:
+- target: duckdb
+  capabilities:
+    agg:avg: conditional
+    agg:count_distinct: supported
+    window:row_number: supported
+- target: fabric
+  capabilities:
+    agg:avg: conditional
+    agg:count_distinct: conditional
+    window:row_number: conditional
+calendars:
+- {key: civil_et, path: calendars/civil_et.yaml}
+scope:
+  entity_dimension: entite
+  application: view_before_aggregation
+  expected_entities:
+  - {id: demo, calendar: civil_et}
+models:
+- key: scores_daily_last
+  kpi: avg-last-score
+  model: models/scores_daily_last.yaml
+  pipeline: bridge.yaml
+  relation: demo.scores_daily_last
+  time_dimension: day
+  calendar: civil_et
+  date_columns: []
+  completeness:
+    denominator: {basis: expected_entities_x_periods, rows_per_entity_period: 1}
+    threshold: 1.0
+    delay: P3D
+  metrics:
+  - name: avg_last_score
+    unit: quantity
+    additivity: semi_additive
+    non_additive_dimensions: [day]
+    multi_entity: combine_results
+    last_value: {relation: demo.scores_daily_last, order_by: scored_at, as_of: period_end, k: 1, direction: desc}
+  - name: tickers_scored
+    unit: count
+    additivity: semi_additive
+    non_additive_dimensions: [day]
+    multi_entity: combine_results
+    last_value: {relation: demo.scores_daily_last, order_by: scored_at, as_of: period_end, k: 1, direction: desc}
