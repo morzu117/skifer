@@ -17,6 +17,7 @@ from importlib import import_module
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -312,3 +313,34 @@ def test_atlas_example_ships_the_reference_export():
     assert {p.relative_to(delivered).as_posix() for p in delivered.rglob("*") if p.is_file()} == paths
     for path in sorted(paths):
         assert (delivered / path).read_bytes() == (fixture / path).read_bytes(), path
+
+
+def _run_atlas_recette(env_overrides):
+    script = EXAMPLES_DIR / "29_atlas_liaison" / "run.py"
+    return script, subprocess.run([sys.executable, str(script)], cwd=REPO_ROOT, capture_output=True, text=True,
+                                  timeout=600, env={**os.environ, **env_overrides})
+
+
+def test_atlas_recette_publishes_a_fresh_export_into_a_kept_file(tmp_path):
+    pytest.importorskip("skifer_duckdb.certified_publication", reason="requires the 49.11 certified pilot")
+    duckdb = pytest.importorskip("duckdb")
+    export = tmp_path / "export"
+    shutil.copytree(EXAMPLES_DIR / "29_atlas_liaison" / "export", export)
+    kept = tmp_path / "publication.duckdb"
+    script, completed = _run_atlas_recette({"ATLAS_EXPORT": str(export), "RECETTE_DUCKDB": str(kept)})
+    assert completed.returncode == 0, _failure(script, completed)
+    with duckdb.connect(str(kept), read_only=True) as connection:
+        assert connection.execute(
+            "SELECT entite, COUNT(*) FROM reports.revenu_net GROUP BY entite ORDER BY entite"
+        ).fetchall() == [("A", 2), ("B", 1)]
+
+    script, again = _run_atlas_recette({"RECETTE_DUCKDB": str(kept)})
+    assert again.returncode != 0 and "RECETTE_DUCKDB existe déjà" in again.stderr
+
+
+def test_atlas_recette_reads_the_export_it_is_given(tmp_path):
+    export = tmp_path / "export"
+    export.mkdir()
+    script, completed = _run_atlas_recette({"ATLAS_EXPORT": str(export)})
+    assert completed.returncode != 0
+    assert "Export Atlas valide" not in completed.stdout
