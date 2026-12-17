@@ -2516,7 +2516,7 @@ def test_duckdb_certified_completeness(tmp_path, monkeypatch, limit, empty, expe
             if empty:
                 assert not connector.table_exists(target)
             else:
-                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (4,)
+                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchall() == [(4,)]
             if expected == _EXPECTED_PERIOD_COUNTS:
                 from skifer.services import GovernanceService, local_request_context
 
@@ -2531,7 +2531,7 @@ def test_duckdb_certified_completeness(tmp_path, monkeypatch, limit, empty, expe
                 assert refused.report.results[-1].status is CheckStatus.FAIL
                 assert publisher.store.get_latest_promoted(target).run_id == result.run.run_id
                 assert governance.get_control_totals(ctx, target) == {"A": 2, "B": 1}
-                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (4,)
+                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchall() == [(4,)]
 
 
 def test_spark_certified_completeness(spark, publication_target):
