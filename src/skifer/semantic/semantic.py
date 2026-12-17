@@ -14,6 +14,7 @@ import datetime
 import copy
 from dataclasses import is_dataclass, replace
 from functools import partial
+from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -48,6 +49,7 @@ from .access_policy import (
     SemanticAccessDenied,
     evaluate,
 )
+from .atlas_export import export_provenance
 from .atlas_manifest import AtlasManifest, AtlasModel, AtlasScope, checked_entry, load_manifest, manifest_link
 from .atlas_manifest import incomplete_periods
 from .domain import is_atlas_model
@@ -862,6 +864,8 @@ class SemanticEngine:
                 load_age_seconds=None,
                 data_age_seconds=None,
                 certification_run_id=None,
+                certification_level=getattr(certification, "certification_level", None),
+                certification_target=getattr(certification, "certification_target", None),
             )
             for dataset in resolved.sources
             for certification in (certification_by_dataset.get(dataset),)
@@ -1284,6 +1288,7 @@ class SemanticEngine:
                 for dep in deps
             )
         )
+        changed, certifications = self._query_provenance(model_key, model, resolved, certifications)
         incomplete, pairs = self._query_completeness(model_key, model, semantic_query, resolved, certifications)
         max_age = self._semantic_certification_max_age()
         evaluation = evaluate(
@@ -1293,6 +1298,7 @@ class SemanticEngine:
             now=self._utc_now(),
             override=override,
             max_age=max_age,
+            provenance_changed=changed,
             incomplete=incomplete,
             incomplete_periods=pairs,
             count_warning=count_warning,
@@ -1324,6 +1330,59 @@ class SemanticEngine:
             )
 
         return mode, context, deps, certifications, evaluation
+
+    def _query_provenance(self, root_key, root_model, resolved, certifications):
+        keys = getattr(resolved, "model_keys", ()) or (root_key,)
+        atlas_keys = [key for key in keys if (
+            is_atlas_model(root_model) if key == root_key else key in self._atlas_entries
+        )]
+        if not atlas_keys:
+            return False, certifications
+        changed = False
+        snapshots = {c.dataset: c for c in certifications if getattr(c, "dataset", None)}
+        for key in atlas_keys:
+            model = root_model if key == root_key else self._get_model(key)
+            dataset = self._bind_model(model).get("table")
+            cert = snapshots.get(dataset)
+            try:
+                if cert is None or not cert.definition_hash:
+                    changed = True
+                    continue
+                store = self.certification_store
+                # Older connectors return the hash and promotion time without a run locator.
+                run = store.get_run(cert.run_id) if cert.run_id else store.get_latest_promoted(dataset)
+                physical = dataset if self._resolve_fqn is not None else self._physical_dataset(dataset)
+                if (run is None or (run.target_fqn or run.dataset) not in (dataset, physical)
+                        or run.definition_hash != cert.definition_hash
+                        or run.occurred_at != cert.certified_at or run.state != "PROMOTED"):
+                    changed = True
+                    continue
+                if cert.run_id is None:
+                    cert = replace(cert, run_id=run.run_id)
+                    snapshots[dataset] = cert
+                definition = store.get_contract_by_hash(run.contract_id, cert.definition_hash)
+                if (definition is None or definition.contract_id != run.contract_id
+                        or definition.definition_hash != cert.definition_hash
+                        or definition.contract_version != cert.contract_version
+                        or sha256(definition.canonical_json.encode()).hexdigest() != cert.definition_hash):
+                    changed = True
+                    continue
+                stored = definition.provenance
+                if stored is None:
+                    changed = True
+                    continue
+                snapshots[dataset] = replace(cert, certification_level=stored.level,
+                                             certification_target=stored.target)
+                file = Path(self.models_dir, self._catalog[key]["file"]).resolve()
+                current = export_provenance(
+                    (file.parent / manifest_link(model)).resolve(), self.core._get_backend(),
+                    self.dialect, definition.contract_version, model_key=key, model_file=file,
+                )
+                changed |= stored != current
+            except Exception:
+                # A store or connector failure is a closed policy reason. Its text can contain data.
+                changed = True
+        return changed, tuple(snapshots.get(getattr(c, "dataset", None), c) for c in certifications)
 
     def _query_completeness(self, root_key, root_model, query, resolved, certifications):
         from .planner import SemanticPlanner

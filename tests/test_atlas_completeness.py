@@ -1,6 +1,7 @@
 """Query-time completeness over the two DuckDB exports and the promoted SQLite run."""
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +14,7 @@ from skifer.serving._markdown_renderer import _provenance_block
 from skifer.serving._response_serializer import _provenance_line
 from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 from tests.test_atlas_manifest import export, _revenue  # noqa: F401
-from tests.test_atlas_export_contract import _load, _write_yaml
+from tests.test_atlas_export_contract import _load, _refresh_artifact, _write_yaml
 from tests.test_atlas_last_value import backend, engine, MODEL  # noqa: F401
 
 DAY1 = "2026-12-01"
@@ -25,14 +26,36 @@ SCORES = "demo.scores_daily_last"
 REVENUE = "main.atlas_revenu_net"
 
 
-def promoted(store, dataset, at, records, *, status="PASS", run_id="promoted"):
-    store.append_run_event(RunEvent(run_id, run_id, dataset, "PROMOTED", "contract", "1",
-                                    "definition", at, target_fqn=dataset))
+def promoted(runtime, dataset, at, records, *, status="PASS", run_id="promoted"):
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.schema_loader import load_schema
+    from skifer.observability.certification import canonicalize_contract
+    from skifer.semantic.atlas_export import export_provenance
+
+    store = runtime.certification_store
+    definition_hash = "definition"
+    if dataset in (REVENUE, SCORES):
+        root = Path(runtime.models_dir).parent
+        bridge = load_schema(root / "bridge.yaml")
+        bridge["data_product"] = {"id": "contract", "version": "1.0.0"}
+        provenance = export_provenance(root / "export.yaml", runtime.core._get_backend(),
+                                       runtime.dialect, "1.0.0", pipeline="bridge.yaml")
+        definition = canonicalize_contract(parse_to_ir(bridge), provenance=provenance)
+        store.register_contract(definition)
+        definition_hash = definition.definition_hash
+    store.append_run_event(RunEvent(run_id, run_id, dataset, "PROMOTED", "contract", "1.0.0",
+                                    definition_hash, at, target_fqn=dataset))
     if records is not None:
         store.append_check_results([StoredCheckResult(
             run_id + "-check", run_id, "RowsPerEntityPeriodCheck", ContractScope.DATASET, "warning",
             CheckStatus(status), records if isinstance(records, str) else json.dumps(records), None, "",
         )])
+
+
+def _rehash(root, path):
+    manifest = _load(root / "export.yaml")
+    _refresh_artifact(manifest, root, str(path.relative_to(root)))
+    _write_yaml(root / "export.yaml", manifest)
 
 
 def counts(*rows):
@@ -43,7 +66,7 @@ def configure(engine, mode, dataset, at, records, **kwargs):
     engine.core.config = {"environments": {"DEV": {"semantic_certification_policy": mode}}}
     engine._utc_now = lambda: CLOSE + timedelta(days=100)
     engine.certification_store = SqliteCertificationStore(":memory:")
-    promoted(engine.certification_store, dataset, at, records, **kwargs)
+    promoted(engine, dataset, at, records, **kwargs)
 
 
 def daily(**kwargs):
@@ -61,6 +84,8 @@ def test_close_uses_certificate_not_query_clock(engine, backend, mode, decision,
         assert evidence.policy.decision == decision
         assert engine.certification_warning_count == 1
         payload = evidence.to_dict()
+        source, = payload["sources"]
+        assert (source["certification_level"], source["certification_target"]) == ("pipeline", "duckdb")
         assert payload["incomplete_periods"] == [{"entity": "demo", "period": DAY2}]
         assert evidence.policy.reasons == ("INCOMPLETE_PERIOD",)
         assert "périodes incomplètes" in _provenance_line(payload)
@@ -134,6 +159,7 @@ def test_calendar_matches_only_value_at_requested_grain(export, value, decision)
     calendar = _load(path)
     calendar["periods"][0]["value"] = "2026-01-26"  # also start of m2026_02
     _write_yaml(path, calendar)
+    _rehash(root, path)
     january_close = datetime(2026, 1, 28, 23, tzinfo=timezone.utc)
     configure(runtime, "warn", REVENUE, january_close, counts(("A", value, 1), ("B", value, 1)))
     evidence = runtime.query_with_evidence(_revenue(group_by=["entite"])).evidence
@@ -145,7 +171,7 @@ def test_recheck_uses_new_promoted_run(engine, backend):
     resolve = QueryResolver.resolve
 
     def promote_then_compile(*args, **kwargs):
-        promoted(engine.certification_store, SCORES, CLOSE + timedelta(seconds=1),
+        promoted(engine, SCORES, CLOSE + timedelta(seconds=1),
                  counts(("demo", DAY1, 0)), run_id="second")
         return resolve(*args, **kwargs)
 
@@ -194,6 +220,7 @@ def test_period_filter_checks_only_the_named_interval(export):
     model["models"][0]["calendar"] = "fiscal_nordis"
     model["models"][0]["dimensions"][0]["timezone"] = "Europe/Paris"
     _write_yaml(model_path, model)
+    _rehash(root, model_path)
     (root / "models/calendars").symlink_to(root / "calendars")
     configure(runtime, "enforce", REVENUE, CLOSE,
               counts(("A", JAN, 1), ("B", JAN, 1), ("A", FEB, 1), ("B", FEB, 0)))
@@ -209,15 +236,17 @@ def test_historical_calendar_matches_start_and_dimension_timezone(export):
     del calendar["grains"], calendar["timezone"]
     calendar["periods"][0]["start"] = JAN
     _write_yaml(path, calendar)
+    _rehash(root, path)
     path = root / "models/revenu_net.yaml"
     model = _load(path)
     model["models"][0]["dimensions"][0]["timezone"] = "America/New_York"
     _write_yaml(path, model)
+    _rehash(root, path)
     close = datetime(2026, 1, 29, 5, tzinfo=timezone.utc)
     configure(runtime, "warn", REVENUE, close - timedelta(microseconds=1), counts(("A", JAN, 1), ("B", JAN, 1)))
     query = _revenue(group_by=["entite"])
     assert runtime.query_with_evidence(query).evidence.policy.decision == "WARN"
-    promoted(runtime.certification_store, REVENUE, close, counts(("A", JAN, 1), ("B", JAN, 1)), run_id="new")
+    promoted(runtime, REVENUE, close, counts(("A", JAN, 1), ("B", JAN, 1)), run_id="new")
     assert runtime.query_with_evidence(query).evidence.policy.decision == "ALLOW"
 
 

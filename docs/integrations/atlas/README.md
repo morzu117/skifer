@@ -242,6 +242,13 @@ un monitor et un certification store : staging, checks, promotion ou quarantaine
 Faire pointer le modèle de consommation vers la **table physique promue** et
 configurer sa politique de certification (`enforce` ou `supervised` selon le cas).
 Une création de vue ou une validation statique ne constitue jamais un certificat.
+Le fichier du pont et le manifeste doivent provenir du même export. Lors de la
+promotion, Skifer lie au contrat les empreintes des artefacts, les versions et
+le calendrier. La preuve nomme la cible de publication et le niveau de chaque
+source. Le niveau `view` couvre la sortie de la vue fournie par Atlas. Le
+niveau `pipeline` couvre la transformation déclarée dans le pont. Un changement
+de provenance demande une nouvelle publication pour retrouver un verdict `ALLOW`.
+
 Voir [publication et certification](../../semantic.md) pour le gate et ses refus.
 
 ## Relier un modèle livré au référentiel du projet

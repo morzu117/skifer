@@ -103,3 +103,210 @@ def test_unproven_file_refused_before_staging(product, change, error):
         publish_certified(parsed, target_fqn=TARGET, run_id=str(uuid4()), publisher=publisher,
                           store=Mock(), monitor=Mock())
     publisher.stage.assert_not_called()
+
+
+def _runtime(root, connector, store, mode):
+    from skifer.semantic.semantic import SemanticEngine
+    return SemanticEngine.from_backend(
+        connector, models_dir=root / "models", certification_store=store,
+        config={"environments": {"DEV": {"semantic_certification_policy": mode}}},
+    )
+
+
+def _query():
+    from skifer.semantic.resolver import SemanticQuery
+    return SemanticQuery("revenu_net", metrics=["revenu_net"], group_by=["entite"])
+
+
+def _change(root, connector, field, monkeypatch):
+    manifest = _load(root / "export.yaml")
+    if field == "engine":
+        monkeypatch.setattr(connector, "engine_version", lambda: "different-version", raising=False)
+    elif field == "calendar":
+        _mutate_file(root, manifest, "calendars/fiscal_nordis.yaml", lambda c: c.update(version="2026.2"))
+    elif field == "view":
+        from tests.test_atlas_export_contract import _refresh_artifact
+        relative = "views/revenu_net.sql"
+        with (root / relative).open("a") as stream:
+            stream.write("\n-- revised view\n")
+        _refresh_artifact(manifest, root, relative)
+    _write_yaml(root / "export.yaml", manifest)
+
+
+@pytest.mark.parametrize("field", ["view", "calendar", "engine"])
+def test_changed_provenance_expires_certificate(publication, field, monkeypatch):
+    from unittest.mock import patch
+    from skifer.semantic.access_policy import SemanticAccessDenied
+    from skifer.semantic.resolver import QueryResolver
+
+    root, connector, store = publication
+    runtime = _runtime(root, connector, store, "enforce")
+    result = runtime.query_with_evidence(_query())
+    assert result.evidence.policy.decision == "ALLOW"
+    assert len(connector.fetch_rows(result.dataframe, 10)) == 2
+    source, = result.evidence.to_dict()["sources"]
+    assert (source["certification_level"], source["certification_target"]) == ("view", "duckdb")
+    _change(root, connector, field, monkeypatch)
+    with patch.object(QueryResolver, "resolve", side_effect=AssertionError("compiled a changed export")) as compile_sql, \
+            patch.object(connector, "execute_sql_with_metadata") as execute:
+        with pytest.raises(SemanticAccessDenied) as refused:
+            runtime.query(_query())
+        assert refused.value.reasons == ("PROVENANCE_CHANGED",)
+        assert refused.value.decision == "DENY"
+        compile_sql.assert_not_called()
+        execute.assert_not_called()
+
+
+def test_warn_and_supervised_after_change(publication, monkeypatch):
+    from skifer.semantic.access_policy import SemanticAccessDenied
+    from skifer.serving._markdown_renderer import _provenance_block
+    from skifer.serving._response_serializer import _provenance_line
+    root, connector, store = publication
+    _change(root, connector, "engine", monkeypatch)
+    result = _runtime(root, connector, store, "warn").query_with_evidence(_query())
+    assert len(connector.fetch_rows(result.dataframe, 10)) == 2
+    assert result.evidence.policy.decision == "WARN"
+    assert result.evidence.policy.reasons == ("PROVENANCE_CHANGED",)
+    for render in (_provenance_line, _provenance_block):
+        line = render(result.evidence.to_dict())
+        assert f"{TARGET} (niveau view, cible duckdb)" in line and "provenance modifiée" in line.lower()
+    with pytest.raises(SemanticAccessDenied) as exc:
+        _runtime(root, connector, store, "supervised").query(_query())
+    assert exc.value.decision == "REQUIRE_HUMAN"
+
+
+def test_recheck_detects_changed_version(publication, monkeypatch):
+    from unittest.mock import patch
+    from skifer.semantic.access_policy import SemanticAccessDenied
+    from skifer.semantic.resolver import QueryResolver
+
+    root, connector, store = publication
+    runtime = _runtime(root, connector, store, "enforce")
+    resolve = QueryResolver.resolve
+
+    def change_after_preflight(*args, **kwargs):
+        _change(root, connector, "engine", monkeypatch)
+        return resolve(*args, **kwargs)
+
+    with patch.object(QueryResolver, "resolve", change_after_preflight), \
+            patch.object(connector, "execute_sql_with_metadata") as execute, \
+            pytest.raises(SemanticAccessDenied, match="PROVENANCE_CHANGED"):
+        runtime.query(_query())
+    execute.assert_not_called()
+
+
+def test_off_skips_provenance_and_store(publication):
+    from unittest.mock import Mock, patch
+    root, connector, _ = publication
+    store = Mock()
+    runtime = _runtime(root, connector, store, "off")
+    with patch("skifer.semantic.semantic.export_provenance") as digest:
+        result = runtime.query_with_evidence(_query())
+    assert result.evidence.policy.decision == "ALLOW"
+    assert "certification_level" not in result.evidence.to_dict()["sources"][0]
+    assert len(connector.fetch_rows(result.dataframe, 10)) == 2
+    digest.assert_not_called()
+    assert store.mock_calls == []
+
+
+@pytest.mark.parametrize("failure", ["missing", "legacy", "illegible", "store_error", "missing_manifest"])
+def test_unreadable_provenance_is_a_closed_reason(publication, failure, monkeypatch):
+    from unittest.mock import patch
+    from skifer.semantic.access_policy import SemanticAccessDenied
+
+    root, connector, store = publication
+    runtime = _runtime(root, connector, store, "enforce")
+    cert = store.get_certification(TARGET)
+    stored = store.get_contract_by_hash("revenue", cert.definition_hash)
+    if failure == "missing_manifest":
+        runtime._get_model("revenu_net")
+        (root / "export.yaml").unlink()
+    else:
+        def lookup(contract_id, definition_hash):
+            assert (contract_id, definition_hash) == ("revenue", cert.definition_hash)
+            if failure == "missing":
+                return None
+            if failure == "legacy":
+                return canonicalize_contract(parse_to_ir(load_schema(root / "bridge.yaml")))
+            if failure == "illegible":
+                return replace(stored, canonical_json="broken")
+            raise RuntimeError("private store diagnostic")
+        monkeypatch.setattr(store, "get_contract_by_hash", lookup)
+    with patch.object(connector, "execute_sql_with_metadata") as execute, pytest.raises(SemanticAccessDenied) as exc:
+        runtime.query(_query())
+    assert exc.value.reasons == ("PROVENANCE_CHANGED",)
+    assert "private store diagnostic" not in str(exc.value)
+    execute.assert_not_called()
+
+
+def test_recheck_expires_joined_atlas_source(publication, monkeypatch):
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    from skifer.observability.certification_store import RunEvent
+    from skifer.semantic.access_policy import SemanticAccessDenied
+    from skifer.semantic.resolver import SemanticQuery
+
+    root, connector, store = publication
+    runtime = _runtime(root, connector, store, "enforce")
+    path = root / "models/entites.yaml"
+    directory = _load(path)
+    directory["models"][0]["relationships"] = [{
+        "name": "entity_revenue", "from_entity": "entite", "to_model": "revenu_net",
+        "to_entity": "entite", "cardinality": "one_to_many", "join_type": "left",
+        "verified_by_contract": True,
+    }]
+    _write_yaml(path, directory)
+    dataset = "main.atlas_entites"
+    run_id = str(uuid4())
+    store.append_run_event(RunEvent(run_id, run_id, dataset, "PROMOTED", "directory", "1.0.0",
+                                    "directory-definition", datetime.now(timezone.utc), target_fqn=dataset))
+    query = SemanticQuery("entites", metrics=["revenu_net.revenu_net"], group_by=["revenu_net.entite", "segment"])
+    _change(root, connector, "engine", monkeypatch)
+    with patch.object(connector, "execute_sql_with_metadata") as execute, pytest.raises(SemanticAccessDenied) as exc:
+        runtime.query(query)
+    assert exc.value.reasons == ("PROVENANCE_CHANGED",)
+    assert set(exc.value.datasets) == {TARGET, dataset}
+    execute.assert_not_called()
+
+
+def test_legacy_certificate_combines_provenance_and_completeness(publication):
+    from datetime import datetime, timezone
+    from skifer.observability.certification_store import RunEvent
+    from skifer.semantic.access_policy import SemanticAccessDenied
+
+    root, connector, store = publication
+    legacy = canonicalize_contract(parse_to_ir(load_schema(root / "bridge.yaml")))
+    store.register_contract(legacy)
+    run_id = str(uuid4())
+    store.append_run_event(RunEvent(run_id, run_id, TARGET, "PROMOTED", legacy.contract_id,
+                                    legacy.contract_version, legacy.definition_hash,
+                                    datetime.now(timezone.utc), target_fqn=TARGET))
+    with pytest.raises(SemanticAccessDenied) as exc:
+        _runtime(root, connector, store, "enforce").query(_query())
+    assert exc.value.reasons == ("PROVENANCE_CHANGED", "INCOMPLETE_PERIOD")
+
+
+def test_republication_binds_reported_duckdb_version(publication, monkeypatch):
+    import duckdb
+    from skifer_duckdb.certified_publication import DuckDBCertifiedPublisher
+    from skifer.semantic.access_policy import SemanticAccessDenied
+
+    root, connector, store = publication
+    first = store.get_certification(TARGET)
+    monkeypatch.setattr(connector, "engine_version", lambda: duckdb.__version__, raising=False)
+    runtime = _runtime(root, connector, store, "enforce")
+    with pytest.raises(SemanticAccessDenied, match="PROVENANCE_CHANGED"):
+        runtime.query(_query())
+    with closing(DuckDBCertifiedPublisher(connector)) as publisher:
+        publish_certified(parse_to_ir(load_schema(root / "bridge.yaml")), publisher=publisher,
+                          monitor=connector, store=publisher.store, run_id=str(uuid4()), target_fqn=TARGET)
+    second = store.get_certification(TARGET)
+    assert first.contract_version == second.contract_version
+    assert first.definition_hash != second.definition_hash
+    result = runtime.query_with_evidence(_query())
+    assert result.evidence.policy.decision == "ALLOW"
+    assert result.evidence.sources[0].definition_hash == second.definition_hash
+    assert len(connector.fetch_rows(result.dataframe, 10)) == 2
+    monkeypatch.setattr(connector, "engine_version", lambda: "another-pinned-version")
+    with pytest.raises(SemanticAccessDenied, match="PROVENANCE_CHANGED"):
+        runtime.query(_query())

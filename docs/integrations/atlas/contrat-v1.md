@@ -64,6 +64,27 @@ inconnue est une erreur de schéma.
 Les dates doivent rester des chaînes YAML entre guillemets. Sans guillemets,
 `yaml.safe_load` produit un objet `date`, qui ne satisfait pas le schéma JSON.
 
+## Empreinte de publication
+
+Pour certifier un pont chargé depuis un fichier, Skifer cherche `export.yaml`
+dans son dossier. Le manifeste doit citer ce fichier dans `models[].pipeline`
+et déclarer son rôle `pipeline` et le SHA-256 des octets chargés. Skifer
+vérifie les fichiers de l’export avant le staging.
+
+Le contrat stocké inclut une empreinte `sha256:v1:` du JSON canonique, le
+niveau `build.path` et le dialecte du connecteur. Le JSON lie le format, la
+version du produit de données, le commit Atlas, les définitions et l’exporteur,
+les composants SQL déclarés, les artefacts triés par chemin avec leur rôle et
+leur hash, les calendriers avec leur clé, version et hash, la construction et
+la cible. Le connecteur fournit sa version de moteur à la publication et à
+la requête. En l’absence de méthode `engine_version()`, la valeur comparée est
+`unpinned`.
+
+Le gate compare l’export courant à la définition identifiée par le hash du
+certificat. Une empreinte différente, manquante ou illisible déclenche
+`PROVENANCE_CHANGED`. La preuve indique le niveau et la cible enregistrés
+pour chaque source certifiée.
+
 ## Règles entre fichiers
 
 La commande `skifer atlas check-export DIR` valide d'abord le schéma du manifeste,

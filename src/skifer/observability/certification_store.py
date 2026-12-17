@@ -73,6 +73,8 @@ class Certification:
     checks_passed: bool = True
     # Locator for the promoted run’s checks. Preserve certification value equality.
     run_id: str | None = field(default=None, compare=False, repr=False)
+    certification_level: str | None = field(default=None, compare=False, repr=False)
+    certification_target: str | None = field(default=None, compare=False, repr=False)
 
 
 class CertificationStore(Protocol):

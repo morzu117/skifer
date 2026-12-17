@@ -119,6 +119,17 @@ mode the gate denies the query. In `supervised` mode it requires human review.
 The gate runs before compilation and again before execution. With policy `off`
 the engine skips the certification store. Row counts stay in the store.
 
+For an Atlas-delivered model, the gate reads the contract definition by the
+promoted certificate’s hash. Before compilation and again for the sources in
+the resolved plan, it compares that definition with the current export and
+connector engine version. A missing, unreadable or different digest adds
+`PROVENANCE_CHANGED`. With `warn` the query returns rows and a warning.
+`enforce` denies the query and `supervised` requires human review. With `off`
+the gate skips these reads. Each certified Atlas source in the evidence names
+its `certification_level` (`view` or `pipeline`) and `certification_target`
+(publication dialect). Both appear in the text and Markdown provenance lines.
+
+
 With `union_rows`, group by `scope.entity_dimension` on the metric's model
 or pin that dimension with an `eq` filter. Both queries and semantic views
 require this before SQL compilation. Use these governed entry points for Atlas

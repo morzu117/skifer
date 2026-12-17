@@ -229,6 +229,22 @@ entité, les valeurs FR/DE/AT selon les lignes présentes et le calcul sur la da
 comptable de la démo. Les chiffres A/B appartiennent au miroir DuckDB. Cette
 recette locale ne soumet aucune instruction au warehouse.
 
+## Vérifier le certificat de provenance sur DuckDB
+
+Le test se lance à la racine du dépôt Skifer avec le pilote DuckDB de
+publication certifiée 49.11 installé dans l’environnement de développement.
+
+```bash
+pytest -q tests/test_atlas_provenance.py
+```
+
+Le test publie le pont depuis une copie de l’export, avec un `data_product`
+versionné et un modèle qui lit la table promue. Les deux entités répondent en
+`ALLOW`, avec le niveau `view` et la cible `duckdb`. Trois essais indépendants
+modifient la vue, le calendrier ou la version du moteur. Chacun donne `DENY`
+avec `PROVENANCE_CHANGED` avant la compilation de la requête. En `warn`, les
+deux lignes sont servies et la preuve signale le changement.
+
 ## Limites connues
 
 - Atlas épingle Skifer à `f6afd889e10ad35b3f14105555c5836ded4d7b4b` dans
@@ -238,7 +254,6 @@ recette locale ne soumet aucune instruction au warehouse.
 - 51.10 reste à livrer : le filtre d’entité est visible avant l’agrégation
   dans la vue canonique. La parité des vues de deux déclinaisons avec les
   totaux de la comparaison Atlas reste à démontrer.
-- 51.15–51.17 restent à livrer : certificat lié à la provenance et au chemin
-  `view` ou `pipeline`, contrôle D9 par lecteur, puis comparaison dans Atlas
-  de la définition avec la table servie. Une table Groupe ou une validation
-  de manifeste ne constitue pas ce certificat. Fabric reste hors de l’essai.
+- 51.16 et 51.17 restent à livrer pour le contrôle D9 par lecteur et la
+  comparaison dans Atlas de la définition avec la table servie. Fabric reste
+  hors de l’essai.

@@ -21,6 +21,7 @@ from typing import Any, Mapping
 
 from skifer.serving._response_serializer import (
     CANDIDATE_WARNING_LINE,
+    _atlas_certificate_labels,
     _candidate_metric_text,
     _oldest_age,
     hub_response_to_text,
@@ -240,6 +241,9 @@ def _provenance_block(evidence: dict[str, Any]) -> str:
     lines.append(
         f"- Certification : {_certification(sources, evidence.get('metrics') or [])}"
     )
+    lines.extend(f"- {label}" for label in _atlas_certificate_labels(sources))
+    if "PROVENANCE_CHANGED" in evidence["policy"].get("reasons", ()):
+        lines.append("- Provenance modifiée")
     lines.append(f"- Fraîcheur : {_freshness(_oldest_age(sources))}")
 
     decision = evidence["policy"]["decision"]

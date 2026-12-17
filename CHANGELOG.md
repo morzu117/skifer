@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.15 (part B) — Atlas queries recheck the certified provenance before SQL. Evidence names each certified source’s build level and target, and reports `PROVENANCE_CHANGED` when the export or engine changes.
 - Plan 51.15 (part A) — Certified Atlas file publications bind the verified export, build level, target dialect and execution engine version to the stored contract definition.
 
 - Plan 51.6 C — Projects can add foreign entities and joins to a delivered semantic model in a sibling `<stem>.extend.yaml`. The engine reloads edited extensions on model access, and `skifer semantic validate --schema` checks the extension with its model and any supplied join targets.
