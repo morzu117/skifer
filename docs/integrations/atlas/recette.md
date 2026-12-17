@@ -201,7 +201,7 @@ la vue et met à jour son SHA-256 dans le manifeste. La même requête sur janvi
 est refusée avant la compilation et l’exécution du SQL sémantique.
 
 ```text
-revenu-net 4.0.0 · niveau view · cible duckdb · moteur 1.5.6 · ALLOW
+revenu-net 4.0.0 · niveau view · cible duckdb · ALLOW
 Vue modifiée et manifeste rehaché : DENY / PROVENANCE_CHANGED avant compilation SQL
 ```
 

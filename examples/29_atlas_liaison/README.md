@@ -31,7 +31,7 @@ reports.revenu_net PROMOTED · RowsPerEntityPeriodCheck PASS · certificat du 20
 Sans filtre : WARN / INCOMPLETE_PERIOD · A/2026-02-01, B/2026-02-01
 Janvier seul : ALLOW
 Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
-revenu-net 4.0.0 · niveau view · cible duckdb · moteur 1.5.6 · ALLOW
+revenu-net 4.0.0 · niveau view · cible duckdb · ALLOW
 Vue modifiée et manifeste rehaché : DENY / PROVENANCE_CHANGED avant compilation SQL
 ```
 

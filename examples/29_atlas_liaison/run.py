@@ -136,7 +136,9 @@ def check_provenance(engine, reader, delivery, january, definition):
     assert (provenance.level, provenance.target) == ("view", "duckdb")
     assert result.evidence.policy.decision == "ALLOW"
     print(f"{definition.contract_id} {definition.contract_version} · niveau {provenance.level}"
-          f" · cible {provenance.target} · moteur {reader.engine_version()} · {result.evidence.policy.decision.value}")
+          f" · cible {provenance.target} · {result.evidence.policy.decision.value}")
+    # The installed DuckDB version varies (CI runs 1.x and 2.x): printed, never promised.
+    print(f"Moteur lié au certificat : DuckDB {reader.engine_version()}")
 
     # Change only the delivered view and its artifact hash in the temporary export.
     manifest_path = delivery / "export.yaml"
