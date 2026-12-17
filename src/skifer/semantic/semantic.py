@@ -14,7 +14,6 @@ import datetime
 import copy
 from dataclasses import is_dataclass, replace
 from functools import partial
-from hashlib import sha256
 import logging
 import os
 from pathlib import Path
@@ -31,6 +30,7 @@ from skifer.core.connector import CatalogContract, PublicationContract
 from skifer.core.connector import ExecutionContract
 from skifer.core.dialect import TARGETS
 
+from ..observability.certification_store import _provenance_for_run
 from ..observability.tracing import (
     TRACE_FORMAT_VERSION,
     NoOpTracer,
@@ -1354,20 +1354,14 @@ class SemanticEngine:
                 physical = dataset if self._resolve_fqn is not None else self._physical_dataset(dataset)
                 if (run is None or (run.target_fqn or run.dataset) not in (dataset, physical)
                         or run.definition_hash != cert.definition_hash
+                        or run.contract_version != cert.contract_version
                         or run.occurred_at != cert.certified_at or run.state != "PROMOTED"):
                     changed = True
                     continue
                 if cert.run_id is None:
                     cert = replace(cert, run_id=run.run_id)
                     snapshots[dataset] = cert
-                definition = store.get_contract_by_hash(run.contract_id, cert.definition_hash)
-                if (definition is None or definition.contract_id != run.contract_id
-                        or definition.definition_hash != cert.definition_hash
-                        or definition.contract_version != cert.contract_version
-                        or sha256(definition.canonical_json.encode()).hexdigest() != cert.definition_hash):
-                    changed = True
-                    continue
-                stored = definition.provenance
+                stored = _provenance_for_run(store, run)
                 if stored is None:
                     changed = True
                     continue
@@ -1376,9 +1370,9 @@ class SemanticEngine:
                 file = Path(self.models_dir, self._catalog[key]["file"]).resolve()
                 current = export_provenance(
                     (file.parent / manifest_link(model)).resolve(), self.core._get_backend(),
-                    self.dialect, definition.contract_version, model_key=key, model_file=file,
+                    self.dialect, run.contract_version, model_key=key, model_file=file,
                 )
-                changed |= stored != current
+                changed |= stored.digest != current.digest
             except Exception:
                 # A store or connector failure is a closed policy reason. Its text can contain data.
                 changed = True

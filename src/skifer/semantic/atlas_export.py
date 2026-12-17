@@ -323,15 +323,63 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
 
 @dataclass(frozen=True)
+class AtlasExporter:
+    name: str
+    version: str
+
+    def __post_init__(self):
+        if not all(isinstance(value, str) and value.strip() for value in (self.name, self.version)):
+            raise ValueError("Invalid certified Atlas exporter.")
+
+
+@dataclass(frozen=True)
 class AtlasProvenance:
     digest: str
     level: str
     target: str
+    atlas_commit: str
+    exporter: AtlasExporter
+    definitions: tuple[tuple[str, int | str, str, str], ...]
+    artifacts: tuple[tuple[str, str, str], ...]
+    engine_version: str
 
     def __post_init__(self):
         if (not re.fullmatch(r"sha256:v1:[0-9a-f]{64}", self.digest)
-                or self.level not in ("pipeline", "view") or self.target not in TARGETS):
+                or self.level not in ("pipeline", "view") or self.target not in TARGETS
+                or not re.fullmatch(r"[a-f0-9]{40}", self.atlas_commit)
+                or not isinstance(self.exporter, AtlasExporter)
+                or not isinstance(self.engine_version, str) or not self.engine_version.strip()):
             raise ValueError("Invalid certified Atlas provenance.")
+
+        roles = {"view", "semantic_model", "pipeline", "definition", "calendar"}
+        by_path = {}
+        for path, role, digest in self.artifacts:
+            if (not valid_relative_path(path) or path.casefold() in by_path
+                    or role not in roles or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ValueError("Invalid certified Atlas artifact.")
+            by_path[path.casefold()] = (role, digest)
+
+        kpis = set()
+        for kpi, version, digest, path in self.definitions:
+            if (not isinstance(kpi, str) or not kpi.strip() or kpi in kpis
+                    or not (type(version) is int or isinstance(version, str) and version.strip())
+                    or not valid_relative_path(path) or by_path.get(path.casefold()) != ("definition", digest)):
+                raise ValueError("Invalid certified Atlas definition.")
+            kpis.add(kpi)
+        if (not kpis or self.definitions != tuple(sorted(self.definitions))
+                or self.artifacts != tuple(sorted(self.artifacts))):
+            raise ValueError("Expected non-empty, sorted certified Atlas definitions and artifacts.")
+
+    @classmethod
+    def from_record(cls, *, exporter, definitions, artifacts, **fields):
+        """Decode the closed JSON representation written in the contract definition."""
+        def rows(items):
+            if not isinstance(items, list) or not all(isinstance(item, list) for item in items):
+                raise ValueError("Expected certified Atlas records as JSON arrays.")
+            return tuple(tuple(item) for item in items)
+
+        return cls(exporter=AtlasExporter(**exporter), definitions=rows(definitions),
+                   artifacts=rows(artifacts), **fields)
 
 
 def export_provenance(manifest_path, connector, target, product_version, *,
@@ -382,11 +430,9 @@ def export_provenance(manifest_path, connector, target, product_version, *,
         components = provenance["components"]
         if set(components) != {"sql_engine", "sql_parser"}:
             raise ValueError("Expected Atlas sql_engine and sql_parser components")
-        for component in (provenance["exporter"], *components.values()):
+        for component in components.values():
             if not all(isinstance(component[k], str) and component[k] for k in ("name", "version")):
-                raise ValueError("Unreadable Atlas exporter or component version")
-        if not re.fullmatch(r"[a-f0-9]{40}", provenance["atlas_commit"]):
-            raise ValueError("Invalid Atlas commit")
+                raise ValueError("Unreadable Atlas component version")
         payload = {
             "format": manifest["format"], "product_version": product_version,
             "atlas_commit": provenance["atlas_commit"], "exporter": provenance["exporter"],
@@ -396,7 +442,13 @@ def export_provenance(manifest_path, connector, target, product_version, *,
             "calendars": sorted(calendar_ids), "build": manifest["build"], "target": target,
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        return AtlasProvenance("sha256:v1:" + hashlib.sha256(canonical.encode()).hexdigest(),
-                               manifest["build"]["path"], target)
+        return AtlasProvenance(
+            digest="sha256:v1:" + hashlib.sha256(canonical.encode()).hexdigest(),
+            level=payload["build"]["path"], target=target, atlas_commit=payload["atlas_commit"],
+            exporter=AtlasExporter(**payload["exporter"]), engine_version=payload["engine_version"],
+            definitions=tuple(sorted((d["kpi"], d["version"], d["sha256"], d["path"])
+                                     for d in payload["definitions"])),
+            artifacts=tuple((a["path"], a["role"], a["sha256"]) for a in payload["artifacts"]),
+        )
     except (OSError, KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Unreadable Atlas provenance in {manifest_path.name}: {exc}") from exc

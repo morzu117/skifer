@@ -80,10 +80,22 @@ la cible. Le connecteur fournit sa version de moteur à la publication et à
 la requête. En l’absence de méthode `engine_version()`, la valeur comparée est
 `unpinned`.
 
-Le gate compare l’export courant à la définition identifiée par le hash du
-certificat. Une empreinte différente, manquante ou illisible déclenche
+La provenance certifiée expose `digest`, `level` et `target`, ainsi que les
+identifiants relevés lors du calcul de l’empreinte.
+
+| Champ | Valeur certifiée |
+|---|---|
+| `atlas_commit` | SHA du commit Atlas (40 caractères hexadécimaux). |
+| `exporter` | Nom et version de l’exporteur, accessibles par `.name` et `.version`. |
+| `definitions` | Tuple trié par KPI de tuples `(kpi, version, sha256, path)`. La version conserve son type du manifeste, entier ou chaîne. |
+| `artifacts` | Tuple trié par chemin de tuples `(path, role, sha256)` pour tous les artefacts de l’export. |
+| `engine_version` | Version fournie par le connecteur à la publication, ou `unpinned`. |
+
+Le gate compare l’empreinte courante au `digest` de la définition identifiée
+par le hash du certificat. Une différence, une provenance mal formée ou un
+ancien certificat limité à `digest`, `level` et `target` déclenche
 `PROVENANCE_CHANGED`. La preuve indique le niveau et la cible enregistrés
-pour chaque source certifiée.
+pour chaque source certifiée. Un contrat sans provenance conserve son hash historique.
 
 ## Règles entre fichiers
 

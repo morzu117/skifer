@@ -264,6 +264,24 @@ source. Le niveau `view` couvre la sortie de la vue fournie par Atlas. Le
 niveau `pipeline` couvre la transformation déclarée dans le pont. Un changement
 de provenance demande une nouvelle publication pour retrouver un verdict `ALLOW`.
 
+Atlas peut relire le certificat avec l’adaptateur de registre de l’utilisateur.
+La fonction suit la dernière promotion du dataset physique et retrouve sa
+définition par hash. Elle renvoie `None` si la promotion, sa définition ou une
+provenance valide manque. Les erreurs d’accès du registre remontent à l’appelant.
+
+```python
+from skifer.observability import get_certified_provenance
+
+provenance = get_certified_provenance(store, dataset)
+if provenance is not None:
+    for kpi, version, sha256, path in provenance.definitions:
+        print(kpi, version, provenance.atlas_commit, sha256, path)
+```
+
+Le SHA-256 permet de comparer la définition relue à la version certifiée.
+Pour repérer une modification ailleurs dans l’export, comparer aussi les tuples
+`(path, role, sha256)` de `provenance.artifacts` au manifeste courant.
+
 Voir [publication et certification](../../semantic.md) pour le gate et ses refus.
 
 ## Relier un modèle livré au référentiel du projet

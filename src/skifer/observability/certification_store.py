@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import sqlite3
 from typing import Protocol, Sequence
@@ -10,6 +11,7 @@ from typing import Protocol, Sequence
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.checks import CheckStatus, ContractScope
 from skifer.observability.incidents import Incident, IncidentStatus
+from skifer.semantic.atlas_export import AtlasProvenance
 
 
 @dataclass(frozen=True)
@@ -115,6 +117,28 @@ class CertificationStore(Protocol):
         target_fqn: str | None = None,
         limit: int = 50,
     ) -> list[Incident]: ...
+
+
+def _provenance_for_run(store: CertificationStore, run: RunEvent) -> AtlasProvenance | None:
+    definition = store.get_contract_by_hash(run.contract_id, run.definition_hash)
+    if (definition is None or definition.contract_id != run.contract_id
+            or definition.contract_version != run.contract_version
+            or definition.definition_hash != run.definition_hash or not isinstance(definition.canonical_json, str)):
+        return None
+    try:
+        if sha256(definition.canonical_json.encode()).hexdigest() != run.definition_hash:
+            return None
+        return definition.provenance
+    except (ValueError, RecursionError):
+        return None
+
+
+def get_certified_provenance(store: CertificationStore, dataset: str) -> AtlasProvenance | None:
+    """Read the latest promotion through the caller's store. Missing or invalid provenance yields None."""
+    run = store.get_latest_promoted(dataset)
+    if run is None or run.state != "PROMOTED" or (run.target_fqn or run.dataset) != dataset:
+        return None
+    return _provenance_for_run(store, run)
 
 
 def _coerce_datetime(value: object) -> datetime:

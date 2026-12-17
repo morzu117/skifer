@@ -37,8 +37,15 @@ class ContractDefinition:
 
     @property
     def provenance(self) -> AtlasProvenance | None:
-        value = json.loads(self.canonical_json).get("provenance")
-        return AtlasProvenance(**value) if value is not None else None
+        payload = json.loads(self.canonical_json)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid certified contract definition.")
+        if "provenance" not in payload:
+            return None
+        try:
+            return AtlasProvenance.from_record(**payload["provenance"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid certified Atlas provenance.") from exc
 
 
 @dataclass(frozen=True)
