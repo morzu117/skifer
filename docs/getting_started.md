@@ -10,7 +10,7 @@ declared dependency on the separate `skifer-core` wheel is still unpublished.
 
 ```bash
 python -m pip install -e ".[dev,dialects]"
-python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
+python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681"
 ```
 
 Once the split Skifer wheels and the DuckDB connector are published on PyPI,

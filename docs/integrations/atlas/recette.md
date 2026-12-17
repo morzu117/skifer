@@ -140,7 +140,7 @@ n’est démarrée dans ce parcours.
 ESSAI=$(mktemp -d)
 UV_PROJECT_ENVIRONMENT="$ESSAI/venv" uv sync --frozen --extra dev --extra schema --extra dialects --extra spark
 source "$ESSAI/venv/bin/activate"
-uv pip install --no-deps 'skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f'
+uv pip install --no-deps 'skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681'
 python examples/29_atlas_liaison/run.py
 ```
 
@@ -189,7 +189,7 @@ décision en jeu.
 | D4 · rang k | Le pont compilé garde le rang 1 par ticker et jour. Les 1er et 2 décembre donnent respectivement 3,6667 / 3 et 6,3333 / 3. | Ordre `scored_at desc`, départage `cycle_id asc`, puis moyenne des scores retenus et compte distinct. |
 | D5 · multi-entités | `union_rows` refuse le total sans entité. La jointure du projet garde A/Nord = 215 et B/Sud = 180. Le test séparé `combine_results` donne 395 pour A+B et NULL pour un groupe auquel manque une entité. | Mode de chaque métrique, dimension entité du modèle racine, périmètre, calendriers, devise ou conversion déclarée. |
 | D6 · sortie Groupe | Sur `single_provider`, `revenu__finance` contient les deux entités. `local_a` est refusée pour B, puis `revenu__local_a` contient 215 après filtrage sur A. | Déclaration de l’audience et filtre du modèle racine. Le moteur recontrôle à la publication. L’opérateur accorde et retire les droits de lecture sur la plateforme. |
-| 51.9 C2 · complétude | Avec le store SQLite préparé par le test, le certificat du 5 décembre clôt le 1er avec le délai P3D. Le 2 est encore ouvert. `warn` sert les deux lignes, rend `WARN / INCOMPLETE_PERIOD` et désigne seulement `(demo, 2026-12-02)` dans la liste des couples incomplets. | Dernier run promu, comptes enregistrés, fin de période, fuseau, délai et date du certificat. L’exemple DuckDB utilise le connecteur CI dépourvu de publisher certifié. |
+| 51.9 C2 · complétude | Avec le store SQLite préparé par le test, le certificat du 5 décembre clôt le 1er avec le délai P3D. Le 2 est encore ouvert. `warn` sert les deux lignes, rend `WARN / INCOMPLETE_PERIOD` et désigne seulement `(demo, 2026-12-02)` dans la liste des couples incomplets. | Dernier run promu, comptes enregistrés, fin de période, fuseau, délai et date du certificat. La CI vérifie aussi la publication certifiée et ses comptes dans `test_duckdb_certified_completeness`. |
 | D9 corrigé · visibilité | C2 vérifie déjà que le compte privé est absent de la preuve et du message. Le contrôle par lecteur « complet / partiel » reste à livrer (51.16–51.17). | Pour cette future recette, réserver le total aux lecteurs autorisés à la liste des entités. Pour les autres, le moteur compare et rend seulement le verdict, sans total ni hash du total. |
 
 ## Sur Databricks (facultatif)

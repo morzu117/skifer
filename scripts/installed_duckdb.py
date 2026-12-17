@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-CONNECTOR_SHA = "76aa8f6ed8242136abd0682604a497208261e55f"
+CONNECTOR_SHA = "8c4842506ca35f82490a96770252975e10daa681"
 CONNECTOR_URL = "git+https://github.com/morzu117/skifer-duckdb@"
 PLATFORMS = ("pyspark", "delta", "mlflow", "databricks")
 

@@ -2,7 +2,7 @@
 
 Depuis la racine du dépôt, avec l’environnement de développement Skifer activé
 (extras `dev,schema,dialects` et connecteur `skifer-duckdb` au commit CI
-`76aa8f6ed8242136abd0682604a497208261e55f`) :
+`8c4842506ca35f82490a96770252975e10daa681`) :
 
 ```sh
 python examples/29_atlas_liaison/run.py
@@ -58,9 +58,8 @@ Dans le manifeste de Revenu net, `provenance.components.sql_engine.version`
 vaut `unpinned` car Atlas exporte hors connexion. Le certificat lié à la
 provenance et à la version réellement exécutée relève de 51.15, encore à livrer.
 
-Le connecteur CI sait écrire une table Groupe. Il ne contient pas le publisher
-certifié DuckDB du pilote 49.11. Une écriture ordinaire ne produit donc ni run
-promu ni contrôle `RowsPerEntityPeriodCheck` pour alimenter SQLite. L’exemple
-n’injecte aucun certificat. La recette vérifie C2 dans les tests qui préparent
+L’exemple écrit les tables Groupe et la table des scores par publication
+ordinaire. La CI exerce séparément le publisher certifié DuckDB 49.11 et
+vérifie le contrôle `RowsPerEntityPeriodCheck` dans son registre DuckDB. La recette vérifie C2 dans les tests qui préparent
 explicitement le dernier run dans SQLite, puis interrogent le moteur en politique
 `warn` sur une période ouverte. [Déroulé pour les deux dépôts](../../docs/integrations/atlas/recette.md)

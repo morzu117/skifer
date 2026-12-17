@@ -44,7 +44,7 @@ jobs:
       - name: Install
         run: |
           pip install -e ".[dev,spark,analyzer]"
-          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
+          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681"
 
       - name: Import on the declared minimum
         run: python -c "import skifer; print(skifer.__version__)"
@@ -75,7 +75,7 @@ jobs:
       - name: Install
         run: |
           pip install -e ".[dev,serving]"
-          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
+          pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681"
 
       - name: Test
         env:
