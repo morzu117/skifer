@@ -1,0 +1,81 @@
+artifacts:
+- path: bridge.yaml
+  role: pipeline
+  sha256: 011179abe166a50a7834f79a9d07a842a037eddb498451d92141e6c921552743
+- path: calendars/fiscal_nordis.yaml
+  role: calendar
+  sha256: 407996d5ab0f7f1fb0a1a7e203b0090831263458b76395f98b170e912b866fbd
+- path: kpi/revenu-net.yaml
+  role: definition
+  sha256: 86918e1688fba332aaa7e1744771f91e1cb611acd6951d25d4a9755c39a25fe0
+- path: models/revenu_net.yaml
+  role: semantic_model
+  sha256: 7a207861d1fa519899878ad5c5b9c4e9659ae6a2d751df36e1184d1d180f45b6
+- path: views/revenu_net.sql
+  role: view
+  sha256: 5a0ad0e864dd0626e07481e8cde37b733dfcab4514e427cde871569b80b6c69d
+build:
+  input_dialect: duckdb
+  path: view
+calendars:
+- key: fiscal_nordis
+  path: calendars/fiscal_nordis.yaml
+  relation: cal_fiscal_nordis_month
+  requested_grain: month
+format: atlas-export/v1
+models:
+- calendar: fiscal_nordis
+  completeness:
+    delay: P3D
+    denominator:
+      basis: expected_entities_x_periods
+      rows_per_entity_period: 1
+    threshold: 1.0
+  date_columns:
+  - column: date_facture
+    relation: n03
+    timezone: Europe/Paris
+  key: revenu_net
+  kpi: revenu-net
+  metrics:
+  - additivity: additive
+    currency: EUR
+    multi_entity: union_rows
+    name: revenu_net
+    unit: currency
+  model: models/revenu_net.yaml
+  pipeline: bridge.yaml
+  relation: main.atlas_revenu_net
+  time_dimension: mois_fiscal
+  view: views/revenu_net.sql
+provenance:
+  atlas_commit: 27ad8bb1c7b05a000c2d27dc3697a51c604fc956
+  components:
+    sql_engine:
+      name: duckdb
+      version: unpinned
+    sql_parser:
+      name: sqlglot
+      version: 30.26.0
+  definitions:
+  - kpi: revenu-net
+    path: kpi/revenu-net.yaml
+    sha256: 86918e1688fba332aaa7e1744771f91e1cb611acd6951d25d4a9755c39a25fe0
+    version: 4
+  exporter:
+    name: skifer-atlas
+    version: 0.2.11
+scope:
+  application: view_before_aggregation
+  entity_dimension: entite
+  expected_entities:
+  - calendar: fiscal_nordis
+    currency: EUR
+    id: A
+  - calendar: fiscal_nordis
+    currency: EUR
+    id: B
+targets:
+- capabilities:
+    op:col: supported
+  target: duckdb

@@ -1,0 +1,52 @@
+schema_version: 1
+kind: kpi
+data_product:
+  id: avg-last-score
+  version: 1
+  owner: demo
+  domain: demo
+  description: >
+    Average score on a day: the mean, over tickers, of each ticker's LAST score
+    that day, plus the number of distinct tickers scored that day. A ticker is
+    scored several times a day, so the source grain is (ticker, scored_at). A plain
+    AVG over all rows weights each ticker by its number of scoring cycles; that is
+    the re-aggregation trap this fixture pins.
+label: Average last score per ticker per day
+semantics:
+  calendar: {key: civil_et, version: "2026.1"}
+  timezone: America/New_York
+graph:
+  nodes:
+    - id: n01
+      type: source
+      label: Scores, one row per ticker per scoring cycle
+      platform: duckdb
+      table: demo.scores
+      owner: demo
+      columns:
+        - {name: ticker, type: string}
+        - {name: scored_at, type: timestamp, timezone: America/New_York, format: "%Y-%m-%d %H:%M:%S"}
+        - {name: score, type: decimal}
+    - id: n02
+      type: compute
+      label: Scoring day
+      inputs: [n01]
+      column: day
+      expr: "CAST(scored_at AS DATE)"
+      column_type: date
+    - id: n03
+      type: deduplicate
+      label: Last score per ticker per day
+      inputs: [n02]
+      keys: [ticker, day]
+      keep:
+        order_by: [[scored_at, desc]]
+    - id: n04
+      type: aggregate
+      label: Average last score and distinct tickers per day
+      inputs: [n03]
+      group_by: [day]
+      measures:
+        - [score, avg_last_score, avg]
+        - [ticker, tickers_scored, count_distinct]
+  output: n04

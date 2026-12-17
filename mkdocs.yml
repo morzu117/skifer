@@ -72,6 +72,7 @@ nav:
       - Atlas:
           - Integration: integrations/atlas/README.md
           - Contrat d'export v1: integrations/atlas/contrat-v1.md
+          - Recette Atlas ↔ Skifer: integrations/atlas/recette.md
   - Reference:
       - YAML Model Reference: yaml_spec.md
       - API Reference: api_reference.md

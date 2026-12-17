@@ -23,6 +23,7 @@ import tempfile
 from uuid import UUID
 
 import pytest
+import yaml
 
 from scripts.installed_duckdb import CONNECTOR_SHA, CONNECTOR_URL
 from scripts.readme_quickstart import quickstart_script, readme_blocks as _readme_blocks
@@ -300,3 +301,14 @@ def test_metric_candidates_example_leaves_tree_clean():
     steps = [line[:4] for line in completed.stdout.splitlines() if line[:1] == "["
              and line[3:4] == "]" and line[1:3].isdigit()]
     assert list(dict.fromkeys(steps)) == [f"[{n:02d}]" for n in range(1, 9)]
+
+
+def test_atlas_example_ships_the_reference_export():
+    fixture = REPO_ROOT / "tests/fixtures/atlas"
+    example = EXAMPLES_DIR / "29_atlas_liaison"
+    manifest = yaml.safe_load((fixture / "export.yaml").read_bytes())
+    paths = {"export.yaml", *(artifact["path"] for artifact in manifest["artifacts"])}
+    delivered = example / "export"
+    assert {p.relative_to(delivered).as_posix() for p in delivered.rglob("*") if p.is_file()} == paths
+    for path in sorted(paths):
+        assert (delivered / path).read_bytes() == (fixture / path).read_bytes(), path

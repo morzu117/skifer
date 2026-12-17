@@ -1,0 +1,26 @@
+models:
+  - name: scores_daily_last
+    key: scores_daily_last
+    layer: gold
+    table: demo.scores_daily_last
+    description: Each ticker's last score of the day in the pipeline output for Atlas node n03.
+    metadata: {delivered_by: atlas-export/v1, atlas_manifest: ../export.yaml}
+    entities:
+      - {name: ticker_day, type: primary, key: [ticker, day]}
+    grain: [ticker_day]
+    dimensions:
+      - {name: day, sql: day, type: date, description: Scoring day (America/New_York)}
+      - {name: entite, sql: entite, type: string, description: Entity declared in the KPI scope}
+    metrics:
+      - name: avg_last_score
+        sql: score
+        type: avg
+        additivity: semi_additive
+        non_additive_dimensions: [day]
+        description: Mean over tickers of each ticker's last score of the day.
+      - name: tickers_scored
+        sql: ticker
+        type: count_distinct
+        additivity: semi_additive
+        non_additive_dimensions: [day]
+        description: Distinct tickers scored that day.

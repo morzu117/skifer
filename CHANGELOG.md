@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Plan 51 — Added a runnable DuckDB example for the Atlas export and a two-repository acceptance runbook covering fiscal revenue, audience publication, last scores and query-time completeness.
 - Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
 
 ### Breaking

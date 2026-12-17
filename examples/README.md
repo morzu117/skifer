@@ -39,5 +39,6 @@ breaks the build like any other regression. What you read here is what the code 
 | 25 | [Metric candidates](25_metric_candidates/) | An uncovered question answered as a flagged candidate, validated, promoted to drafts, and evaluated |
 | 26 | [Portable SQL](26_portable_sql/) | Compile one YAML for Databricks and DuckDB, execute local Parquet, and inspect explicit capability refusals |
 | 27 | [Fabric T-SQL offline](27_fabric_tsql/) | Compile guarded bracketed T-SQL, inspect conditional capabilities, and show matrix and render refusals without a driver |
+| 29 | [Atlas liaison](29_atlas_liaison/) | Validate an Atlas export, query fiscal revenue, publish by audience and compute daily last scores on DuckDB |
 
 Read them in order for a guided tour, or jump directly to the feature you need; every example is self-contained about its local inputs.
