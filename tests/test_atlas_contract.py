@@ -234,7 +234,7 @@ def test_kpi_reference_copy_is_frozen_by_hash():
     import hashlib
 
     manifest = (FIXTURE / "export.yaml").read_bytes()
-    assert hashlib.sha256(manifest).hexdigest() == "a1f2a59f8e009e440f1451ef04ac9e3c196d1d1fa5515378025cea428d770dc3"
+    assert hashlib.sha256(manifest).hexdigest() == "177b41a62e695fff6b1b54aa429a5189ce0f70d166d8dd71ccfcd560eb918022"
     provenance = yaml.safe_load(manifest)["provenance"]
     assert provenance["atlas_commit"] == "27ad8bb1c7b05a000c2d27dc3697a51c604fc956"
     assert provenance["exporter"] == {"name": "skifer-atlas", "version": "0.2.11"}

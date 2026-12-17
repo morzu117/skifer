@@ -91,7 +91,7 @@ declared dependency on the separate `skifer-core` wheel is still unpublished.
 <!-- install:begin -->
 ```bash
 python -m pip install -e ".[dev,dialects]"
-python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681"
+python -m pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d"
 ```
 <!-- install:end -->
 

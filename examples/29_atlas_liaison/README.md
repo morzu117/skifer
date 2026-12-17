@@ -2,14 +2,15 @@
 
 Depuis la racine du dépôt, avec l’environnement de développement Skifer activé
 (extras `dev,schema,dialects` et connecteur `skifer-duckdb` au commit CI
-`8c4842506ca35f82490a96770252975e10daa681`) :
+`c86de9efc73ab17c3f3c83099c426efb6c846f5d`) :
 
 ```sh
 python examples/29_atlas_liaison/run.py
 ```
 
-Le script fonctionne hors ligne avec une base DuckDB en mémoire. Il s’arrête si
-un montant, un rang, un décompte ou un refus diffère du résultat attendu.
+Le script fonctionne hors ligne. Un fichier DuckDB temporaire contient les
+tables et le registre de certification. Une assertion échoue si un montant,
+un rang, un décompte ou une décision de certification change.
 
 ## What you should see
 
@@ -26,6 +27,10 @@ Audience refusée : Audience 'local_a' lacks entitlement to entities: B
 reports.revenu__local_a : 215.00 EUR
 2026-12-01 : 3.6667 / 3
 2026-12-02 : 6.3333 / 3
+reports.revenu_net PROMOTED · RowsPerEntityPeriodCheck PASS · certificat du 2026-02-15
+Sans filtre : WARN / INCOMPLETE_PERIOD · A/2026-02-01, B/2026-02-01
+Janvier seul : ALLOW
+Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
 ```
 
 ## D’où viennent les chiffres ?
@@ -50,6 +55,15 @@ reports.revenu__local_a : 215.00 EUR
    La couche sémantique lit les six lignes retenues. Les moyennes quotidiennes
    valent 11/3 et 19/3 pour trois tickers distincts chaque jour.
    [Origine des données et adaptations de la fixture](../../tests/fixtures/atlas/last_value/README.md)
+5. Le publisher DuckDB 49.11 publie le [pont du revenu](export/bridge.yaml)
+   dans `reports.revenu_net`. Le script relit le `RowsPerEntityPeriodCheck`
+   du run promu à partir du `run_id` du certificat dans le `DuckDBCertificationStore`.
+   Le lecteur sémantique résout la table du modèle vers cette table publiée.
+   Au 15 février, date du certificat, janvier est clos et complet pour A et B.
+   Février reste ouvert pour les deux entités. Le 10 mars, la requête en `warn`
+   sert les trois lignes et nomme les deux couples incomplets dans sa preuve.
+   Le filtre sur janvier donne `ALLOW`. En `enforce`, la requête sans filtre
+   est refusée avant la compilation et l’exécution du SQL sémantique.
 
 ## Portée de la recette
 
@@ -58,8 +72,7 @@ Dans le manifeste de Revenu net, `provenance.components.sql_engine.version`
 vaut `unpinned` car Atlas exporte hors connexion. Le certificat lié à la
 provenance et à la version réellement exécutée relève de 51.15, encore à livrer.
 
-L’exemple écrit les tables Groupe et la table des scores par publication
-ordinaire. La CI exerce séparément le publisher certifié DuckDB 49.11 et
-vérifie le contrôle `RowsPerEntityPeriodCheck` dans son registre DuckDB. La recette vérifie C2 dans les tests qui préparent
-explicitement le dernier run dans SQLite, puis interrogent le moteur en politique
-`warn` sur une période ouverte. [Déroulé pour les deux dépôts](../../docs/integrations/atlas/recette.md)
+Les tables Groupe et la table des scores utilisent l’écriture ordinaire.
+Si le connecteur installé localement ne fournit pas le publisher 49.11,
+le script signale que l’étape de complétude est ignorée. La CI exige ce
+publisher. [Déroulé pour les deux dépôts](../../docs/integrations/atlas/recette.md)

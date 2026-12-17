@@ -1,7 +1,7 @@
 artifacts:
 - path: bridge.yaml
   role: pipeline
-  sha256: 011179abe166a50a7834f79a9d07a842a037eddb498451d92141e6c921552743
+  sha256: 8e26128217b8d1e8910eb70c4255ed274406dc946bfa64b0a62afc3382cb816d
 - path: calendars/fiscal_nordis.yaml
   role: calendar
   sha256: 407996d5ab0f7f1fb0a1a7e203b0090831263458b76395f98b170e912b866fbd

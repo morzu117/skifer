@@ -9,12 +9,15 @@ par dépôt, un shell Bash ou Zsh, Git et `uv`.
 ## 1. Préparer Atlas et vérifier la démo
 
 Dans le premier terminal, partir de la racine du dépôt **skifer-atlas**. Garder
-ce terminal pour les étapes 1 à 4. La copie de `main` isole l’essai sur arbre
-sale. Les sorties restent en dehors de cette copie.
+ce terminal pour les étapes 1 à 4. La révision Atlas doit inclure le correctif
+`2ff1870`, qui recopie le `data_product` du KPI dans le pont et met à jour son
+hash dans le manifeste. La copie locale isole l’essai sur arbre sale.
+Les sorties restent en dehors de cette copie.
 
 ```sh
 RECETTE=$(mktemp -d)
-git clone --quiet --local --branch main . "$RECETTE/atlas"
+git clone --quiet --local . "$RECETTE/atlas"
+git -C "$RECETTE/atlas" checkout --quiet --detach 2ff1870
 cd "$RECETTE/atlas/core"
 uv sync
 source .venv/bin/activate
@@ -140,12 +143,12 @@ n’est démarrée dans ce parcours.
 ESSAI=$(mktemp -d)
 UV_PROJECT_ENVIRONMENT="$ESSAI/venv" uv sync --frozen --extra dev --extra schema --extra dialects --extra spark
 source "$ESSAI/venv/bin/activate"
-uv pip install --no-deps 'skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@8c4842506ca35f82490a96770252975e10daa681'
+uv pip install --no-deps 'skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d'
 python examples/29_atlas_liaison/run.py
 ```
 
 Attendu : les trois revenus, les deux segments, les tables par audience, les
-deux refus et les deux moyennes détaillés ci-dessous. Le script vérifie les
+deux refus, les deux moyennes et les décisions de complétude détaillés ci-dessous. Le script vérifie les
 valeurs par assertions. Si un import échoue, vérifier l’environnement actif.
 Si un chiffre change, retrouver la première assertion en échec avant de
 comparer la vue livrée au calendrier ou le résultat du pont aux scores.
@@ -169,6 +172,23 @@ deux modèles. Une cible non vérifiée signifie que
 `entites.yaml` manque à la commande. Vérifier le nom de fichier frère et
 `extends: revenu_net` si l’extension ne s’apparie pas au modèle.
 
+### Publication certifiée du revenu et lecture en mars
+
+L’exemple publie le pont livré pour `revenu-net` version `4.0.0` dans
+`reports.revenu_net`. Le publisher 49.11 enregistre le contrôle dans le même
+fichier DuckDB que la cible. Le connecteur épinglé à `c86de9e` restitue le
+`run_id` du certificat, qui permet de retrouver les résultats de cette publication.
+Le certificat date du 15 février. À cette date, le délai de clôture de trois
+jours est écoulé pour janvier. Février se termine le 25 et reste ouvert.
+La requête du 10 mars utilise cette date de certification pour les deux entités.
+
+```text
+reports.revenu_net PROMOTED · RowsPerEntityPeriodCheck PASS · certificat du 2026-02-15
+Sans filtre : WARN / INCOMPLETE_PERIOD · A/2026-02-01, B/2026-02-01
+Janvier seul : ALLOW
+Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
+```
+
 ## 6. Relire les décisions sur leurs preuves exécutables
 
 ```sh
@@ -189,7 +209,7 @@ décision en jeu.
 | D4 · rang k | Le pont compilé garde le rang 1 par ticker et jour. Les 1er et 2 décembre donnent respectivement 3,6667 / 3 et 6,3333 / 3. | Ordre `scored_at desc`, départage `cycle_id asc`, puis moyenne des scores retenus et compte distinct. |
 | D5 · multi-entités | `union_rows` refuse le total sans entité. La jointure du projet garde A/Nord = 215 et B/Sud = 180. Le test séparé `combine_results` donne 395 pour A+B et NULL pour un groupe auquel manque une entité. | Mode de chaque métrique, dimension entité du modèle racine, périmètre, calendriers, devise ou conversion déclarée. |
 | D6 · sortie Groupe | Sur `single_provider`, `revenu__finance` contient les deux entités. `local_a` est refusée pour B, puis `revenu__local_a` contient 215 après filtrage sur A. | Déclaration de l’audience et filtre du modèle racine. Le moteur recontrôle à la publication. L’opérateur accorde et retire les droits de lecture sur la plateforme. |
-| 51.9 C2 · complétude | Avec le store SQLite préparé par le test, le certificat du 5 décembre clôt le 1er avec le délai P3D. Le 2 est encore ouvert. `warn` sert les deux lignes, rend `WARN / INCOMPLETE_PERIOD` et désigne seulement `(demo, 2026-12-02)` dans la liste des couples incomplets. | Dernier run promu, comptes enregistrés, fin de période, fuseau, délai et date du certificat. La CI vérifie aussi la publication certifiée et ses comptes dans `test_duckdb_certified_completeness`. |
+| 51.9 C2 · complétude | Sur la table de revenu certifiée, `warn` sert les trois lignes et nomme février pour A et B. Janvier seul est autorisé. En `enforce`, la requête sans filtre est refusée avant compilation. | Retrouver le contrôle via le `run_id` du certificat DuckDB, puis vérifier les comptes, la fin de période, le fuseau, le délai et la date du certificat. |
 | D9 corrigé · visibilité | C2 vérifie déjà que le compte privé est absent de la preuve et du message. Le contrôle par lecteur « complet / partiel » reste à livrer (51.16–51.17). | Pour cette future recette, réserver le total aux lecteurs autorisés à la liste des entités. Pour les autres, le moteur compare et rend seulement le verdict, sans total ni hash du total. |
 
 ## Sur Databricks (facultatif)
