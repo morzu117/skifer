@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 51.16 — Control-total verification now checks every expected entity and limits each subject to five comparisons per dataset and promoted run in the service process. The API rejects bodies over 64 KiB before JSON decoding and rejects observations with excess entries.
 - (Plan 51.9 B) The output projector preserves the declared entity when `select_final` uses an `add_columns` result. Projecting such a column previously raised a `TypeError`.
 
 - Plan 51.8 (part C, re-dev 1) — `SemanticEngine` now matches environment keys case-insensitively for certification and view creation. Previously, a key such as `PROD` could be ignored, silently defaulting certification to `off` and views to `semantic_views`. After upgrading, a policy declared under an uppercase or mixed-case key takes effect, so `enforce` can deny previously accepted queries. Views use the schema configured under that key.

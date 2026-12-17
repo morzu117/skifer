@@ -7,12 +7,15 @@ from fastapi import Request
 from skifer.services.container import ServiceContainer
 
 
+_MAX_OBSERVATION_BYTES = 64 * 1024
+
+
 def build(container: ServiceContainer):
     from fastapi import APIRouter, Depends
     from starlette.concurrency import run_in_threadpool
     from skifer.api.security import Scope
     from skifer.services import RequestContext, SCOPE_CONTRACTS_READ, SCOPE_CONTROL_TOTALS_READ
-    from skifer.services.governance import parse_observed_counts
+    from skifer.services.governance import ObservationTooLarge, parse_observed_counts
 
     router = APIRouter(tags=["certifications"])
     svc = container.governance
@@ -43,7 +46,12 @@ def build(container: ServiceContainer):
     }})
     async def verify(dataset: str, request: Request,
                      ctx: RequestContext = Depends(Scope(SCOPE_CONTRACTS_READ))) -> dict:
-        observed = parse_observed_counts(await request.body())
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > _MAX_OBSERVATION_BYTES:
+                raise ObservationTooLarge("Observation body too large.")
+            body.extend(chunk)
+        observed = parse_observed_counts(body)
         return await run_in_threadpool(svc.verify_control_totals, ctx, dataset, observed)
 
     return router

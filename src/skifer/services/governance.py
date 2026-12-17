@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import inspect
 import json
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from skifer.core.ir import ParsedSchema
@@ -27,6 +28,7 @@ from skifer.observability.metadata_store import (
 from skifer.semantic.atlas_manifest import control_totals_for_run
 from skifer.services.context import (
     InvalidRequest,
+    LimitExceeded,
     SCOPE_CONTROL_TOTALS_READ,
     HARD_MAX_PAGE_SIZE,
     RequestContext,
@@ -40,6 +42,14 @@ from skifer.services.serialization import row_to_json, to_json_value
 
 if TYPE_CHECKING:
     from skifer.agentic.data_service import CertificationView, ContractView
+
+
+class VerificationBudgetExhausted(LimitExceeded):
+    code = "verification_budget_exhausted"
+
+
+class ObservationTooLarge(InvalidRequest):
+    """The submitted observation exceeds the byte or entity limit."""
 
 
 @dataclass(frozen=True)
@@ -115,7 +125,7 @@ class RegistryColumnSearchView:
         }
 
 
-def parse_observed_counts(payload: bytes):
+def parse_observed_counts(payload: bytes | bytearray):
     """Decode observations without reflecting input or collapsing duplicate entities."""
     def unique_keys(pairs):
         result = dict(pairs)
@@ -148,6 +158,8 @@ class GovernanceService:
             MetadataRegistryQuery(metadata_store) if metadata_store is not None else None
         )
         self._max_rows = min(max_rows, HARD_MAX_PAGE_SIZE)
+        self._verification_attempts: dict[tuple[str, str, str], int] = {}
+        self._verification_lock = Lock()
 
     def versions(
         self, ctx: RequestContext, contract_id: str
@@ -264,7 +276,7 @@ class GovernanceService:
             checks_passed=certification.checks_passed,
         )
 
-    def _promoted_totals(self, dataset: str) -> tuple[dict[str, int], str]:
+    def _promoted_population(self, dataset: str) -> tuple[RunEvent, tuple[str, ...]]:
         # Pin the population, counts and timestamp to the same promotion.
         try:
             run = self._store.get_latest_promoted(dataset)
@@ -274,29 +286,51 @@ class GovernanceService:
             population = schema_from_definition(definition).contract_completeness
             if population is None or run.occurred_at.utcoffset() is None:
                 raise ValueError
-            totals = control_totals_for_run(self._store, run, population.expected_entities)
-            return totals, run.occurred_at.isoformat()
+            return run, population.expected_entities
         except Exception:
             # Store and decoder exceptions can contain private values.
             raise ResourceUnavailable("Certified control totals unavailable.") from None
 
+    def _read_totals(self, run: RunEvent, entities: tuple[str, ...]) -> dict[str, int]:
+        try:
+            return control_totals_for_run(self._store, run, entities)
+        except Exception:
+            raise ResourceUnavailable("Certified control totals unavailable.") from None
+
     def get_control_totals(self, ctx: RequestContext, dataset: str) -> dict[str, int]:
         require_scope(ctx, SCOPE_CONTROL_TOTALS_READ)
-        totals, _ = self._promoted_totals(dataset)
-        return totals
+        run, entities = self._promoted_population(dataset)
+        return self._read_totals(run, entities)
 
     def verify_control_totals(self, ctx: RequestContext, dataset: str, observed: Mapping) -> dict:
         require_scope(ctx, SCOPE_CONTRACTS_READ)
-        if not isinstance(observed, Mapping) or any(
+        if not isinstance(observed, Mapping):
+            raise InvalidRequest("Expected a mapping of entities to non-negative integer counts.")
+        run, entities = self._promoted_population(dataset)
+        if len(observed) > len(entities):
+            raise ObservationTooLarge("Too many observed entities.")
+        if any(
             not isinstance(entity, str) or type(count) is not int or count < 0
             for entity, count in observed.items()
         ):
             raise InvalidRequest("Expected a mapping of entities to non-negative integer counts.")
-        totals, certified_at = self._promoted_totals(dataset)
-        if observed.keys() - totals.keys():
+        if observed.keys() - entities:
             raise InvalidRequest("Observation contains an undeclared entity.")
-        return {"dataset": dataset, "verdict": "complete" if totals == observed else "partial",
-                "certified_at": certified_at}
+
+        key = (ctx.subject, dataset, run.run_id)
+        with self._verification_lock:
+            attempts = self._verification_attempts.get(key, 0)
+            if attempts >= 5:
+                raise VerificationBudgetExhausted("Verification budget exhausted.")
+            self._verification_attempts[key] = attempts + 1
+
+        totals = self._read_totals(run, entities)
+        complete = True
+        for entity, total in totals.items():
+            # Evaluate every entity, including missing observations and later mismatches.
+            complete &= observed.get(entity) == total
+        return {"dataset": dataset, "verdict": "complete" if complete else "partial",
+                "certified_at": run.occurred_at.isoformat()}
 
     def read_quarantine(
         self, ctx: RequestContext, dataset: str, limit: int = 50

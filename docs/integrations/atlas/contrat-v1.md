@@ -138,6 +138,11 @@ inconnue est une erreur. La vérification rend `dataset`, `certified_at` et
 `verdict`. Le verdict vaut `complete` si chaque entité attendue figure dans
 l’observation avec le compte exact, et `partial` sinon. Des comptes certifiés
 absents ou illisibles produisent une erreur.
+Le service accepte cinq comparaisons par sujet, dataset et run promu. Ces essais
+peuvent encore confirmer une hypothèse sur les totaux. Toute exposition distante de
+`verify` exige le maintien du budget et une authentification forte du sujet.
+Le corps JSON de l’API est limité à 64 Kio et le nombre d’entrées au nombre
+d’entités attendues.
 
 À la requête, le moteur applique `completeness` aux couples entité/période
 sélectionnés. Le compte du dernier run promu doit atteindre

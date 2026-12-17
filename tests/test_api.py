@@ -583,6 +583,36 @@ def test_control_totals_routes_enforce_scopes_and_redact_input(tmp_path):
         result = client.post(path + "/verify", content=invalid)
         assert result.status_code == 400
         assert "654321" not in result.text
+    result = client.post(path + "/verify", json={"A": 0, "B": 0, "private654321": 0})
+    assert result.status_code == 413
+    assert "654321" not in result.text
+    for _ in range(3):
+        assert client.post(path + "/verify", json={}).status_code == 200
+    result = client.post(path + "/verify", json={"A": 654321})
+    assert result.status_code == 429
+    assert result.json()["code"] == "verification_budget_exhausted"
+    assert "654321" not in result.text
     scope = "control_totals:read"
     assert client.get(path + "/totals").json() == {"A": 654321, "B": 0}
     assert client.post(path + "/verify", json={}).status_code == 403
+
+
+def test_verify_limits_stream_before_decoding_json(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from skifer.services import governance
+    from tests.test_services_governance import control_totals_store
+
+    control_totals_store(tmp_path / ".skifer_certification.db").close()
+    decoder = Mock(wraps=governance.parse_observed_counts)
+    monkeypatch.setattr(governance, "parse_observed_counts", decoder)
+    path = "/certifications/gold.fact/verify"
+    at_limit = b"{}".ljust(64 * 1024)
+    with TestClient(create_app(str(tmp_path))) as client:
+        assert client.post(path, content=at_limit).status_code == 200
+        decoder.reset_mock()
+        response = client.post(path, content=iter([at_limit, b"x"]))
+        assert response.status_code == 413
+        assert response.json()["message"] == "Observation body too large."
+        decoder.assert_not_called()

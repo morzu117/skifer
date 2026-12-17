@@ -90,6 +90,13 @@ L’opérateur local peut lire la somme par entité avec `skifer certification t
 soumettre ses observations et obtenir le verdict décrit dans la
 [recette](recette.md#comparer-les-lignes-visibles-au-certificat).
 
+Pour un même sujet et un même dataset, le service accepte cinq vérifications par
+run promu. Chaque verdict permet encore de tester une hypothèse sur les comptes.
+Un service distant qui expose `verify` doit conserver ce budget et authentifier
+fortement le sujet. Le compteur réside en mémoire dans le processus du service.
+Les invocations successives de la CLI ont chacune leur processus et l’opérateur
+local dispose déjà de `control_totals:read`. MCP n’expose pas `verify`.
+
 ## 1. Nommer et vérifier la relation de sortie
 
 Le document `revenu-net` décrit les factures validées, le calcul

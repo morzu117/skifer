@@ -158,8 +158,11 @@ its JSON body, for example `{"A": 2, "B": 1}`. Keys must be unique declared
 entities and values must be non-negative integers. Omitting an expected entity
 or giving a different count yields `partial`. A successful comparison returns
 only `dataset`, `certified_at` (ISO timestamp) and `verdict` (`complete` or
-`partial`). Invalid observations return HTTP 400, an absent scope returns 403,
-and unavailable certified counts return 503.
+`partial`). The API returns HTTP 413 if the body exceeds 64 KiB or contains
+more entries than expected entities. Other invalid observations return HTTP 400,
+an absent scope returns 403, and unavailable certified counts return 503.
+The service allows five comparisons per subject, dataset and promoted run.
+Further comparisons return HTTP 429 with code `verification_budget_exhausted`.
 
 ```sh
 skifer certification totals reports.revenu_net
