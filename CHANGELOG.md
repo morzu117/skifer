@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
-- Plan 51 — Added a runnable DuckDB example for the Atlas export and a two-repository acceptance runbook covering fiscal revenue, audience publication, last scores and query-time completeness.
+- Plan 51 — Added a runnable DuckDB example for the Atlas export and a two-repository acceptance runbook covering fiscal revenue, audience publication, last scores, query-time completeness and provenance. The example reads January under the published revenue certificate, then verifies refusal before SQL after changing the delivered view and updating its manifest hash.
 - Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
 
 ### Breaking
@@ -113,8 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Plan 51.15 (part B) — Atlas queries recheck the certified provenance before SQL. Evidence names each certified source’s build level and target, and reports `PROVENANCE_CHANGED` when the export or engine changes.
-- Plan 51.15 (part A) — Certified Atlas file publications bind the verified export, build level, target dialect and execution engine version to the stored contract definition.
+- Plan 51.15 — Certified Atlas publications bind the verified export, build level, target dialect and execution engine version to the stored contract. Queries recheck this provenance before SQL and report `PROVENANCE_CHANGED` on drift. Evidence names each certified source’s build level and target.
 
 - Plan 51.6 C — Projects can add foreign entities and joins to a delivered semantic model in a sibling `<stem>.extend.yaml`. The engine reloads edited extensions on model access, and `skifer semantic validate --schema` checks the extension with its model and any supplied join targets.
 

@@ -31,6 +31,8 @@ reports.revenu_net PROMOTED · RowsPerEntityPeriodCheck PASS · certificat du 20
 Sans filtre : WARN / INCOMPLETE_PERIOD · A/2026-02-01, B/2026-02-01
 Janvier seul : ALLOW
 Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
+revenu-net 4.0.0 · niveau view · cible duckdb · moteur 1.5.6 · ALLOW
+Vue modifiée et manifeste rehaché : DENY / PROVENANCE_CHANGED avant compilation SQL
 ```
 
 ## D’où viennent les chiffres ?
@@ -64,15 +66,19 @@ Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
    sert les trois lignes et nomme les deux couples incomplets dans sa preuve.
    Le filtre sur janvier donne `ALLOW`. En `enforce`, la requête sans filtre
    est refusée avant la compilation et l’exécution du SQL sémantique.
+6. En `enforce`, la même lecture de janvier donne `ALLOW` avec le certificat
+   de `revenu-net` version `4.0.0`. La preuve indique le niveau `view` et la
+   cible `duckdb`. Le manifeste exporté hors connexion déclare `unpinned`.
+   La publication lie la version renvoyée par `DuckDBConnector.engine_version()`
+   (ici `1.5.6`). Le script retire la déduction des avoirs dans la copie
+   temporaire de la vue et recalcule son SHA-256 dans le manifeste. La même
+   requête donne alors `DENY / PROVENANCE_CHANGED` avant compilation SQL.
 
 ## Portée de la recette
 
 L’exécution couvre DuckDB uniquement. Databricks et Fabric ne sont pas exécutés.
-Dans le manifeste de Revenu net, `provenance.components.sql_engine.version`
-vaut `unpinned` car Atlas exporte hors connexion. Le certificat lié à la
-provenance et à la version réellement exécutée relève de 51.15, encore à livrer.
 
 Les tables Groupe et la table des scores utilisent l’écriture ordinaire.
 Si le connecteur installé localement ne fournit pas le publisher 49.11,
-le script signale que l’étape de complétude est ignorée. La CI exige ce
+le script signale que les étapes de complétude et de provenance sont ignorées. La CI exige ce
 publisher. [Déroulé pour les deux dépôts](../../docs/integrations/atlas/recette.md)

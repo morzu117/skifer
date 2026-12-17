@@ -148,7 +148,7 @@ python examples/29_atlas_liaison/run.py
 ```
 
 Attendu : les trois revenus, les deux segments, les tables par audience, les
-deux refus, les deux moyennes et les décisions de complétude détaillés ci-dessous. Le script vérifie les
+deux refus, les deux moyennes et les décisions de complétude et de provenance détaillés ci-dessous. Le script vérifie les
 valeurs par assertions. Si un import échoue, vérifier l’environnement actif.
 Si un chiffre change, retrouver la première assertion en échec avant de
 comparer la vue livrée au calendrier ou le résultat du pont aux scores.
@@ -189,6 +189,22 @@ Janvier seul : ALLOW
 Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
 ```
 
+### Vérifier la provenance du même certificat
+
+Toujours à l’étape 5, `run.py` relit janvier en `enforce`. La preuve retrouve
+le hash du contrat certifié pour la table promue, le niveau `view` et la cible
+`duckdb`. Le manifeste hors connexion déclare `unpinned`. La publication lie
+la version réelle de DuckDB rapportée par le connecteur (ici `1.5.6`).
+
+Le script retire ensuite la déduction des avoirs dans la copie temporaire de
+la vue et met à jour son SHA-256 dans le manifeste. La même requête sur janvier
+est refusée avant la compilation et l’exécution du SQL sémantique.
+
+```text
+revenu-net 4.0.0 · niveau view · cible duckdb · moteur 1.5.6 · ALLOW
+Vue modifiée et manifeste rehaché : DENY / PROVENANCE_CHANGED avant compilation SQL
+```
+
 ## 6. Relire les décisions sur leurs preuves exécutables
 
 ```sh
@@ -212,6 +228,14 @@ décision en jeu.
 | 51.9 C2 · complétude | Sur la table de revenu certifiée, `warn` sert les trois lignes et nomme février pour A et B. Janvier seul est autorisé. En `enforce`, la requête sans filtre est refusée avant compilation. | Retrouver le contrôle via le `run_id` du certificat DuckDB, puis vérifier les comptes, la fin de période, le fuseau, le délai et la date du certificat. |
 | D9 corrigé · visibilité | C2 vérifie déjà que le compte privé est absent de la preuve et du message. Le contrôle par lecteur « complet / partiel » reste à livrer (51.16–51.17). | Pour cette future recette, réserver le total aux lecteurs autorisés à la liste des entités. Pour les autres, le moteur compare et rend seulement le verdict, sans total ni hash du total. |
 
+Pour vérifier aussi les changements de calendrier et de version du moteur,
+exécuter la suite de provenance. Elle vérifie le refus en `enforce`, les deux
+lignes servies avec avertissement en `warn` et la republication du contrat.
+
+```sh
+pytest -q tests/test_atlas_provenance.py
+```
+
 ## Sur Databricks (facultatif)
 
 L’export de l’étape 2 prépare le DDL. Pour l’exécuter ultérieurement, il faut
@@ -229,28 +253,11 @@ entité, les valeurs FR/DE/AT selon les lignes présentes et le calcul sur la da
 comptable de la démo. Les chiffres A/B appartiennent au miroir DuckDB. Cette
 recette locale ne soumet aucune instruction au warehouse.
 
-## Vérifier le certificat de provenance sur DuckDB
-
-Le test se lance à la racine du dépôt Skifer avec le pilote DuckDB de
-publication certifiée 49.11 installé dans l’environnement de développement.
-
-```bash
-pytest -q tests/test_atlas_provenance.py
-```
-
-Le test publie le pont depuis une copie de l’export, avec un `data_product`
-versionné et un modèle qui lit la table promue. Les deux entités répondent en
-`ALLOW`, avec le niveau `view` et la cible `duckdb`. Trois essais indépendants
-modifient la vue, le calendrier ou la version du moteur. Chacun donne `DENY`
-avec `PROVENANCE_CHANGED` avant la compilation de la requête. En `warn`, les
-deux lignes sont servies et la preuve signale le changement.
-
 ## Limites connues
 
 - Atlas épingle Skifer à `f6afd889e10ad35b3f14105555c5836ded4d7b4b` dans
   `core/pyproject.toml`, en attendant une version publiée avec le vérificateur.
   Le manifeste enregistre le commit de l’espace Atlas, l’exporteur et SQLGlot.
-  Le moteur SQL distant reste `unpinned` à l’export.
 - 51.10 reste à livrer : le filtre d’entité est visible avant l’agrégation
   dans la vue canonique. La parité des vues de deux déclinaisons avec les
   totaux de la comparaison Atlas reste à démontrer.

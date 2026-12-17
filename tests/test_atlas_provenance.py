@@ -18,20 +18,19 @@ TARGET = "main.certified_revenue"
 
 @pytest.fixture
 def product(tmp_path):
-    root = _copy_fixture(tmp_path)
-    manifest = _load(root / "export.yaml")
-    _mutate_file(root, manifest, "bridge.yaml",
-                 lambda p: p.update(data_product={"id": "revenue", "version": "1.0.0"}))
-    _mutate_file(root, manifest, "models/revenu_net.yaml",
-                 lambda p: p["models"][0].update(table=TARGET))
-    _write_yaml(root / "export.yaml", manifest)
-    return root
+    return _copy_fixture(tmp_path)
 
 
 @pytest.fixture
 def publication(product, tmp_path):
     from skifer_duckdb import DuckDBConnector
     pilot = pytest.importorskip("skifer_duckdb.certified_publication")
+
+    class PublishedRevenueReader(DuckDBConnector):
+        def resolve_fqn(self, name):
+            if name == "main.atlas_revenu_net":
+                return TARGET
+            return super().resolve_fqn(name)
 
     with DuckDBConnector(path=str(tmp_path / "atlas.duckdb")) as connector:
         connector.execute_sql("""
@@ -46,20 +45,21 @@ def publication(product, tmp_path):
             result = publish_certified(parsed, publisher=publisher, monitor=connector,
                                        store=publisher.store, run_id=str(uuid4()), target_fqn=TARGET)
             assert result.state == "PROMOTED"
-            yield product, connector, publisher.store
+            yield product, PublishedRevenueReader(connection=connector.connection), publisher.store
 
 
 def test_published_contract_binds_export(publication):
     root, connector, store = publication
     cert = store.get_certification(TARGET)
-    definition = store.get_contract_by_hash("revenue", cert.definition_hash)
+    definition = store.get_contract_by_hash("revenu-net", cert.definition_hash)
+    assert (definition.contract_id, definition.contract_version) == ("revenu-net", "4.0.0")
     provenance = definition.provenance
     assert (provenance.level, provenance.target) == ("view", "duckdb")
     assert provenance.digest.startswith("sha256:v1:")
     assert hashlib.sha256(definition.canonical_json.encode()).hexdigest() == cert.definition_hash
     parsed = parse_to_ir(load_schema(root / "bridge.yaml"))
     legacy = canonicalize_contract(parsed)
-    assert legacy.definition_hash == "744cd614badc587cce6f7e03d915ba98d288e353b7601f08a2a608db9bf7c14d"
+    assert legacy.definition_hash == "b75f623cef46b0d0fdfc753c8d720ed497fa549c0f0b8fb748987c8904efb4a3"
     assert cert.definition_hash != legacy.definition_hash
     assert publication_definition(replace(parsed, raw=dict(parsed.raw)), connector).provenance is None
     manifest = _load(root / "export.yaml")
@@ -76,7 +76,7 @@ def test_published_contract_binds_export(publication):
 
     for registry in (SqliteCertificationStore(":memory:"), DeltaCertificationStore(DeltaBackend())):
         registry.register_contract(definition)
-        assert registry.get_contract_by_hash("revenue", cert.definition_hash).provenance == provenance
+        assert registry.get_contract_by_hash("revenu-net", cert.definition_hash).provenance == provenance
 
 
 @pytest.mark.parametrize(("change", "error"), [
@@ -119,10 +119,11 @@ def _query():
 
 
 def _change(root, connector, field, monkeypatch):
-    manifest = _load(root / "export.yaml")
     if field == "engine":
-        monkeypatch.setattr(connector, "engine_version", lambda: "different-version", raising=False)
-    elif field == "calendar":
+        monkeypatch.setattr(connector, "engine_version", lambda: "different-version")
+        return
+    manifest = _load(root / "export.yaml")
+    if field == "calendar":
         _mutate_file(root, manifest, "calendars/fiscal_nordis.yaml", lambda c: c.update(version="2026.2"))
     elif field == "view":
         from tests.test_atlas_export_contract import _refresh_artifact
@@ -217,13 +218,13 @@ def test_unreadable_provenance_is_a_closed_reason(publication, failure, monkeypa
     root, connector, store = publication
     runtime = _runtime(root, connector, store, "enforce")
     cert = store.get_certification(TARGET)
-    stored = store.get_contract_by_hash("revenue", cert.definition_hash)
+    stored = store.get_contract_by_hash("revenu-net", cert.definition_hash)
     if failure == "missing_manifest":
         runtime._get_model("revenu_net")
         (root / "export.yaml").unlink()
     else:
         def lookup(contract_id, definition_hash):
-            assert (contract_id, definition_hash) == ("revenue", cert.definition_hash)
+            assert (contract_id, definition_hash) == ("revenu-net", cert.definition_hash)
             if failure == "missing":
                 return None
             if failure == "legacy":
@@ -293,7 +294,8 @@ def test_republication_binds_reported_duckdb_version(publication, monkeypatch):
 
     root, connector, store = publication
     first = store.get_certification(TARGET)
-    monkeypatch.setattr(connector, "engine_version", lambda: duckdb.__version__, raising=False)
+    assert connector.engine_version() == duckdb.__version__
+    monkeypatch.setattr(connector, "engine_version", lambda: "next-duckdb-version")
     runtime = _runtime(root, connector, store, "enforce")
     with pytest.raises(SemanticAccessDenied, match="PROVENANCE_CHANGED"):
         runtime.query(_query())
@@ -307,6 +309,13 @@ def test_republication_binds_reported_duckdb_version(publication, monkeypatch):
     assert result.evidence.policy.decision == "ALLOW"
     assert result.evidence.sources[0].definition_hash == second.definition_hash
     assert len(connector.fetch_rows(result.dataframe, 10)) == 2
-    monkeypatch.setattr(connector, "engine_version", lambda: "another-pinned-version")
+    monkeypatch.undo()
     with pytest.raises(SemanticAccessDenied, match="PROVENANCE_CHANGED"):
         runtime.query(_query())
+
+
+def test_connector_without_engine_version_is_unpinned():
+    from skifer.core.connector import execution_engine_version
+    from tests.test_atlas_contract import DuckBackend
+
+    assert execution_engine_version(DuckBackend(None)) == "unpinned"

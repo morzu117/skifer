@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import date, datetime, timezone
 from functools import partial
+import hashlib
 import os
 from pathlib import Path
 from shutil import copytree
@@ -11,6 +12,8 @@ import sysconfig
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
+
+import yaml
 
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import load_schema
@@ -110,13 +113,54 @@ class PublishedRevenueReader(DuckDBConnector):
         return super().resolve_fqn(name)
 
 
-def check_completeness(connector, delivery, models):
+def expect_denial_before_sql(engine, reader, query, reason):
+    with (
+        patch.object(QueryResolver, "resolve", side_effect=AssertionError("Compilation SQL inattendue")),
+        patch.object(reader, "execute_sql", side_effect=AssertionError("Exécution SQL inattendue")),
+    ):
+        try:
+            engine.query(query)
+        except SemanticAccessDenied as error:
+            assert (error.decision, error.reasons) == ("DENY", (reason,))
+            return f"{error.decision.value} / {error.reasons[0]} avant compilation SQL"
+    raise AssertionError(f"La politique enforce devait refuser la requête pour {reason}")
+
+
+def check_provenance(engine, reader, delivery, january, definition):
+    result = engine.query_with_evidence(january)
+    assert len(result.dataframe.fetchall()) == 2
+    source, = result.evidence.sources
+    assert (source.dataset, source.definition_hash) == (PUBLISHED_REVENUE, definition.definition_hash)
+    provenance = definition.provenance
+    assert (source.certification_level, source.certification_target) == (provenance.level, provenance.target)
+    assert (provenance.level, provenance.target) == ("view", "duckdb")
+    assert result.evidence.policy.decision == "ALLOW"
+    print(f"{definition.contract_id} {definition.contract_version} · niveau {provenance.level}"
+          f" · cible {provenance.target} · moteur {reader.engine_version()} · {result.evidence.policy.decision.value}")
+
+    # Change only the delivered view and its artifact hash in the temporary export.
+    manifest_path = delivery / "export.yaml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    view = manifest["models"][0]["view"]
+    path = delivery / view
+    sql = path.read_text(encoding="utf-8")
+    formula = "montant_ttc - montant_taxes - avoirs"
+    assert sql.count(formula) == 1
+    path.write_text(sql.replace(formula, "montant_ttc - montant_taxes"), encoding="utf-8")
+    artifact, = (item for item in manifest["artifacts"] if item["path"] == view)
+    artifact["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    verdict = expect_denial_before_sql(engine, reader, january, "PROVENANCE_CHANGED")
+    print(f"Vue modifiée et manifeste rehaché : {verdict}")
+
+
+def check_certified_revenue(connector, delivery, models):
     try:
         from skifer_duckdb.certified_publication import DuckDBCertifiedPublisher
     except ModuleNotFoundError as error:
         if error.name != "skifer_duckdb.certified_publication" or os.environ.get("CI"):
             raise
-        print("Complétude ignorée (pilote DuckDB 49.11 absent)")
+        print("Complétude et provenance ignorées (pilote DuckDB 49.11 absent)")
         return
 
     bridge = parse_to_ir(load_schema(str(delivery / "bridge.yaml")))
@@ -169,17 +213,11 @@ def check_completeness(connector, delivery, models):
         print(f"Janvier seul : {result.evidence.policy.decision.value}")
 
         environment["semantic_certification_policy"] = "enforce"
-        with (
-            patch.object(QueryResolver, "resolve", side_effect=AssertionError("Compilation SQL inattendue")),
-            patch.object(reader, "execute_sql", side_effect=AssertionError("Exécution SQL inattendue")),
-        ):
-            try:
-                engine.query(unfiltered)
-            except SemanticAccessDenied as error:
-                assert (error.decision, error.reasons) == ("DENY", ("INCOMPLETE_PERIOD",))
-                print(f"Enforce sans filtre : {error.decision.value} / {error.reasons[0]} avant compilation SQL")
-            else:
-                raise AssertionError("La politique enforce devait refuser février")
+        verdict = expect_denial_before_sql(engine, reader, unfiltered, "INCOMPLETE_PERIOD")
+        print(f"Enforce sans filtre : {verdict}")
+
+        definition = store.get_contract_by_hash(bridge.data_product.id, certificate.definition_hash)
+        check_provenance(engine, reader, delivery, january, definition)
 
 
 def main():
@@ -204,7 +242,7 @@ def main():
         check_revenue(engine)
         check_group(engine, connector)
         check_last_value(connector)
-        check_completeness(connector, delivery, models)
+        check_certified_revenue(connector, delivery, models)
 
 
 if __name__ == "__main__":

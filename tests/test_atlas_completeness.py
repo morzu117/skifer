@@ -29,21 +29,18 @@ REVENUE = "main.atlas_revenu_net"
 def promoted(runtime, dataset, at, records, *, status="PASS", run_id="promoted"):
     from skifer.core.ir import parse_to_ir
     from skifer.core.schema_loader import load_schema
-    from skifer.observability.certification import canonicalize_contract
-    from skifer.semantic.atlas_export import export_provenance
+    from skifer.observability.certification import publication_definition
 
     store = runtime.certification_store
-    definition_hash = "definition"
+    contract_id, version, definition_hash = "contract", "1.0.0", "definition"
     if dataset in (REVENUE, SCORES):
-        root = Path(runtime.models_dir).parent
-        bridge = load_schema(root / "bridge.yaml")
-        bridge["data_product"] = {"id": "contract", "version": "1.0.0"}
-        provenance = export_provenance(root / "export.yaml", runtime.core._get_backend(),
-                                       runtime.dialect, "1.0.0", pipeline="bridge.yaml")
-        definition = canonicalize_contract(parse_to_ir(bridge), provenance=provenance)
+        bridge = load_schema(Path(runtime.models_dir).parent / "bridge.yaml")
+        definition = publication_definition(parse_to_ir(bridge), runtime.core._get_backend(), dialect=runtime.dialect)
         store.register_contract(definition)
+        contract_id = definition.contract_id
+        version = definition.contract_version
         definition_hash = definition.definition_hash
-    store.append_run_event(RunEvent(run_id, run_id, dataset, "PROMOTED", "contract", "1.0.0",
+    store.append_run_event(RunEvent(run_id, run_id, dataset, "PROMOTED", contract_id, version,
                                     definition_hash, at, target_fqn=dataset))
     if records is not None:
         store.append_check_results([StoredCheckResult(
