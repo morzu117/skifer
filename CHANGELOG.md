@@ -113,6 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.15 (part A) — Certified Atlas file publications bind the verified export, build level, target dialect and execution engine version to the stored contract definition.
+
 - Plan 51.6 C — Projects can add foreign entities and joins to a delivered semantic model in a sibling `<stem>.extend.yaml`. The engine reloads edited extensions on model access, and `skifer semantic validate --schema` checks the extension with its model and any supplied join targets.
 
 - (Plan 51.6 A) `skifer atlas check-export DIR [--json]` validates the packaged `atlas-export/v1` schema and checks cross-file rules R1–R15 for Atlas CI. With `--json`, the report is `{"valid", "error", "violations"}`: `error` names a technical failure (unreadable file, schema violation, missing extra) so a CI reading stdout can tell it from a rule violation.

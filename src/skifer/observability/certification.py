@@ -1,14 +1,16 @@
 """Canonical, versioned identities for declarative data contracts (Plan 29)."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
 
+from skifer.core.schema_loader import FileSchema
+from skifer.semantic.atlas_export import AtlasProvenance, export_provenance
 from skifer.core.constants import CLASSIFICATION_RANK
-from skifer.core.ir import ParsedCompleteness, ParsedSchema
+from skifer.core.ir import ParsedCompleteness, ParsedSchema, parse_to_ir
 from skifer.core.ir import ParsedOutputField, ParsedSecurity, ParsedSla
 from skifer.observability.checks import FreshnessCheck
 
@@ -33,6 +35,11 @@ class ContractDefinition:
     status: str = "DRAFT"
     created_at: datetime | None = None
 
+    @property
+    def provenance(self) -> AtlasProvenance | None:
+        value = json.loads(self.canonical_json).get("provenance")
+        return AtlasProvenance(**value) if value is not None else None
+
 
 @dataclass(frozen=True)
 class ContractDiff:
@@ -52,7 +59,27 @@ class ContractDiff:
     completeness_changed: bool = False
 
 
-def canonicalize_contract(schema: ParsedSchema) -> ContractDefinition:
+def publication_definition(schema: ParsedSchema, connector, *, dialect=None) -> ContractDefinition:
+    source = schema.raw
+    if isinstance(source, FileSchema):
+        manifest = source.source_path.with_name("export.yaml")
+        try:
+            manifest.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            source.verify_loaded_schema()
+            if parse_to_ir(source) != schema:
+                raise ValueError(f"Atlas pipeline has changed since parsing: {source.source_path.name}")
+            provenance = export_provenance(
+                manifest, connector, dialect or connector.capabilities.dialect,
+                schema.data_product.version, pipeline=source.source_path.name, loaded_hash=source.source_hash,
+            )
+            return canonicalize_contract(schema, provenance=provenance)
+    return canonicalize_contract(schema)
+
+
+def canonicalize_contract(schema: ParsedSchema, *, provenance: AtlasProvenance | None = None) -> ContractDefinition:
     """Build a stable definition from a parsed pipeline contract.
 
     Field ordering is retained because it can be meaningful to downstream model
@@ -116,6 +143,8 @@ def canonicalize_contract(schema: ParsedSchema) -> ContractDefinition:
             else None
         ),
     }
+    if provenance is not None:
+        payload["provenance"] = asdict(provenance)
     completeness = schema.contract_completeness
     if completeness is not None:
         payload["contract"]["completeness"] = {

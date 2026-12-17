@@ -73,6 +73,14 @@ def test_caller_can_release_unread_result(warehouse):
     cursor.fetchmany.assert_not_called()
 
 
+def test_warehouse_engine_version(warehouse):
+    connector, cursor = warehouse
+    cursor.fetchone.return_value = ("2026.50",)
+    assert connector.engine_version() == "2026.50"
+    cursor.execute.assert_called_once_with("SELECT current_version().dbsql_version")
+    cursor.close.assert_called_once_with()
+
+
 def test_driver_row_recursive_conversion(warehouse):
     connector, cursor = warehouse
     row = Mock()

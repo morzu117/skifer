@@ -44,6 +44,17 @@ class ConnectorCapabilities:
             raise ValueError(f"Unknown SQL dialect {self.dialect!r}; expected one of {TARGETS}.")
 
 
+def execution_engine_version(connector) -> str:
+    """Optional engine_version() hook for Atlas certification, independent of contract v1."""
+    method = getattr(connector, "engine_version", None)
+    if method is None:
+        return "unpinned"
+    version = method()
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("Connector engine_version() must return a non-empty string.")
+    return version
+
+
 @runtime_checkable
 class ExecutionContract(Protocol):
     """Execute SQL and transfer ownership of its native result to the caller.

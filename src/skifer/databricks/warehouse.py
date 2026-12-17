@@ -31,6 +31,11 @@ class DatabricksWarehouseConnector:
         self.catalog = catalog
         self.schema = schema
 
+    def engine_version(self) -> str:
+        with closing(self.connection.cursor()) as cursor:
+            cursor.execute("SELECT current_version().dbsql_version")
+            return cursor.fetchone()[0]
+
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
         cursor = self.connection.cursor()
         try:

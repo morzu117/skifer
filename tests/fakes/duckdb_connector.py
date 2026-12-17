@@ -82,6 +82,9 @@ class DuckDBConnector:
         self._owns_connection = connection is None
         self.connection = connection if connection is not None else duckdb.connect(path)
 
+    def engine_version(self) -> str:
+        return duckdb.__version__
+
     def close(self):
         if self._owns_connection:
             self.connection.close()

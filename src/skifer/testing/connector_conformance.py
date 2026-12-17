@@ -277,6 +277,12 @@ class ConnectorConformance:
                     f"{type(connector).__name__} does not implement {contract.__name__}",
                 )
 
+    def test_optional_engine_version(self):
+        from skifer.core.connector import execution_engine_version
+
+        with self._connector() as connector:
+            _check(bool(execution_engine_version(connector)))
+
     def test_capabilities_are_valid(self):
         with self._connector() as connector:
             _check(isinstance(connector.capabilities, ConnectorCapabilities))
