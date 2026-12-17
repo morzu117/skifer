@@ -74,6 +74,15 @@ Vue modifiée et manifeste rehaché : DENY / PROVENANCE_CHANGED avant compilatio
    temporaire de la vue et recalcule son SHA-256 dans le manifeste. La même
    requête donne alors `DENY / PROVENANCE_CHANGED` avant compilation SQL.
 
+## Rejouer un export frais et garder la publication
+
+Deux variables facultatives servent à la recette en deux dépôts.
+`ATLAS_EXPORT` désigne le dossier produit par `atlas export` à la place de
+l'export figé `export/`. `RECETTE_DUCKDB` désigne le fichier DuckDB où publier,
+conservé après l'exécution ; il ne doit pas exister. Atlas relit ensuite ce
+fichier avec `atlas certificate check`. Sans ces variables, l'exécution est
+inchangée.
+
 ## Portée de la recette
 
 L’exécution couvre DuckDB uniquement. Databricks et Fabric ne sont pas exécutés.

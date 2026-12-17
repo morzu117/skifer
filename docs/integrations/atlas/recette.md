@@ -9,15 +9,16 @@ par dépôt, un shell Bash ou Zsh, Git et `uv`.
 ## 1. Préparer Atlas et vérifier la démo
 
 Dans le premier terminal, partir de la racine du dépôt **skifer-atlas**. Garder
-ce terminal pour les étapes 1 à 4. La révision Atlas doit inclure le correctif
-`2ff1870`, qui recopie le `data_product` du KPI dans le pont et met à jour son
-hash dans le manifeste. La copie locale isole l’essai sur arbre sale.
+ce terminal pour les étapes 1 à 4 et pour l’étape 7. La révision Atlas
+`f9a6bb6` inclut le correctif `2ff1870`, qui recopie le `data_product` du KPI
+dans le pont et met à jour son hash dans le manifeste. Elle inclut aussi
+`atlas certificate check` (plan Atlas 0050). La copie locale isole l’essai sur arbre sale.
 Les sorties restent en dehors de cette copie.
 
 ```sh
 RECETTE=$(mktemp -d)
 git clone --quiet --local . "$RECETTE/atlas"
-git -C "$RECETTE/atlas" checkout --quiet --detach 2ff1870
+git -C "$RECETTE/atlas" checkout --quiet --detach f9a6bb6
 cd "$RECETTE/atlas/core"
 uv sync
 source .venv/bin/activate
@@ -250,6 +251,67 @@ lignes servies avec avertissement en `warn` et la republication du contrat.
 pytest -q tests/test_atlas_provenance.py
 ```
 
+## 7. Contrôler depuis Atlas la table publiée
+
+Ce dernier passage relie les deux dépôts sur une même publication. Skifer
+publie **l’export de l’étape 4**, et non l’export figé de l’exemple. Atlas relit
+ensuite la table servie et la compare à son certificat. La définition n’est
+couverte que si le certificat cite le commit de l’espace relu. Il faut donc
+publier l’export produit par ce clone.
+
+Dans le second terminal, reporter la valeur de `RECETTE` affichée par
+`echo "$RECETTE"` dans le premier, puis publier dans un fichier conservé :
+
+```sh
+RECETTE=<dossier de l’étape 1>
+ATLAS_EXPORT="$RECETTE/duckdb" RECETTE_DUCKDB="$RECETTE/publication.duckdb" \
+    python examples/29_atlas_liaison/run.py
+```
+
+Attendu : la même sortie qu’à l’étape 5. `RECETTE_DUCKDB` ne doit pas exister.
+Le script refuse de réutiliser un fichier.
+
+Dans le premier terminal, toujours dans l’espace `contrat-moteur` :
+
+```sh
+atlas certificate check revenu-net --table reports.revenu_net --schema main \
+    --duckdb "$RECETTE/publication.duckdb"
+```
+
+Attendu, code de sortie `0` :
+
+```text
+Certificat : certifié — Run … promu le 2026-02-15…
+Définition : couverte — Commit certifié <HEAD du clone>, revenu-net v4.
+Lecture : complète — Comptes identiques pour chaque entité.
+Entité | Certifié | Observé
+A | 2 | 2
+B | 1 | 1
+```
+
+Le contrôle reprend `--schema` et `--entities` d’`atlas export` avec les mêmes
+valeurs par défaut. Il ne les déduit jamais de `--table`. Relancer la commande
+avec `--schema reports` : la définition reste couverte, mais les artefacts du
+réexport diffèrent de ceux du certificat. La sortie annonce `Certificat : expiré`
+et rappelle `schema=reports`, avec le code `3`.
+
+Pour la lecture partielle, retirer les lignes de B d’une copie :
+
+```sh
+cp "$RECETTE/publication.duckdb" "$RECETTE/partielle.duckdb"
+python -c "import duckdb, sys; duckdb.connect(sys.argv[1]).execute(\"DELETE FROM main.fact_facturation WHERE entite = 'B'\")" \
+    "$RECETTE/partielle.duckdb"
+atlas certificate check revenu-net --table reports.revenu_net --schema main \
+    --duckdb "$RECETTE/partielle.duckdb" --json
+```
+
+Attendu : `"reading": {"status": "partielle", …}`, B certifié à 1 et non observé,
+code `3`. Atlas ouvre le fichier en lecture seule. Le registre est écrit par
+Skifer avec DuckDB 1.5.6 et relu par Atlas avec sa propre version de DuckDB.
+Un refus de lecture du registre rend `indisponible (droits)` sans aucun total
+(code `4`). Le code d’`atlas compare` ne reflète pas ces verdicts. Une
+automatisation appelle `atlas certificate check`.
+
 ## Sur Databricks (facultatif)
 
 L’export de l’étape 2 prépare le DDL. Pour l’exécuter ultérieurement, il faut
@@ -269,12 +331,13 @@ recette locale ne soumet aucune instruction au warehouse.
 
 ## Limites connues
 
-- Atlas épingle Skifer à `f6afd889e10ad35b3f14105555c5836ded4d7b4b` dans
+- Atlas épingle Skifer à `eabd9a4131205dfd702570c0307e4166a40d3dec` dans
   `core/pyproject.toml`, en attendant une version publiée avec le vérificateur.
   Le manifeste enregistre le commit de l’espace Atlas, l’exporteur et SQLGlot.
 - 51.10 reste à livrer : le filtre d’entité est visible avant l’agrégation
   dans la vue canonique. La parité des vues de deux déclinaisons avec les
   totaux de la comparaison Atlas reste à démontrer.
-- 51.17 reste à livrer pour la comparaison dans Atlas de la définition
-  avec la table servie. Fabric reste
-  hors de l’essai.
+- Le contrôle 51.17 est exécuté sur DuckDB. Sur Databricks, il est testé contre
+  un faux serveur ; la sonde réelle demande une publication existante sur le
+  warehouse. L’écran de comparaison n’affiche pas encore les trois verdicts ;
+  la CLI et l’API les rendent. Fabric reste hors de l’essai.

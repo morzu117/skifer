@@ -239,12 +239,18 @@ def check_certified_revenue(connector, delivery, models):
 
 
 def main():
+    # Recette only: ATLAS_EXPORT replays a fresh `atlas export` instead of the frozen
+    # fixture, and RECETTE_DUCKDB keeps the published file for `atlas certificate check`.
+    export = Path(os.environ.get("ATLAS_EXPORT") or ROOT / "export").resolve()
+    kept = os.environ.get("RECETTE_DUCKDB")
+    if kept and Path(kept).exists():
+        raise SystemExit(f"RECETTE_DUCKDB existe déjà : {kept}")
     cli = Path(sysconfig.get_path("scripts")) / "skifer"
-    subprocess.run([cli, "atlas", "check-export", "export/"], cwd=ROOT, check=True)
+    subprocess.run([cli, "atlas", "check-export", str(export)], check=True)
     print("Export Atlas valide")
-    with TemporaryDirectory() as work, DuckDBConnector(path=str(Path(work) / "recette.duckdb")) as connector:
+    with TemporaryDirectory() as work, DuckDBConnector(path=kept or str(Path(work) / "recette.duckdb")) as connector:
         # Assemble the delivery and its project-owned siblings for the lazy model loader.
-        delivery = copytree(ROOT / "export", Path(work) / "delivery")
+        delivery = copytree(export, Path(work) / "delivery")
         models = copytree(PROJECT / "models", delivery / "models", dirs_exist_ok=True)
         connector.connection.execute((PROJECT / "data.sql").read_text(encoding="utf-8"))
         connector.connection.execute((delivery / "views/revenu_net.sql").read_text(encoding="utf-8"))
