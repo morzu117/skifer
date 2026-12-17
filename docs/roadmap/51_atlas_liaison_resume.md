@@ -8,6 +8,7 @@ l'emporte.
 
 ## 0 quater. Mise à jour du 16 décembre 2026 — lire d'abord
 
+- **17 décembre 2026** — La CI Skifer épingle le connecteur DuckDB à `8c4842506ca35f82490a96770252975e10daa681`, qui contient le publisher certifié 49.11.
 - **Pile 51.3 → 51.8 fusionnée** dans `main` (#84, merge `e44a10b`).
 - **51.4 livré** (#85, empilée sur #84) : la partie A (`8ea51ed`) élargit `atlas-export/v1` pour un
   KPI non monétaire, sans découpage par période et à une seule entité ; la partie B (`79a16a7`)

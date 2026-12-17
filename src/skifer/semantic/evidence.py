@@ -146,6 +146,8 @@ class SourceEvidence:
     load_age_seconds: float | None
     data_age_seconds: float | None
     certification_run_id: str | None
+    certification_level: str | None = None
+    certification_target: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +268,14 @@ class SemanticEvidence:
                     "definition_hash": _serialize_value(
                         source.definition_hash, f"sources[{index}].definition_hash"
                     ),
+                    **({
+                        "certification_level": _serialize_value(
+                            source.certification_level, f"sources[{index}].certification_level"
+                        ),
+                        "certification_target": _serialize_value(
+                            source.certification_target, f"sources[{index}].certification_target"
+                        ),
+                    } if source.certification_level is not None else {}),
                     "certification_status": _serialize_value(
                         source.certification_status,
                         f"sources[{index}].certification_status",

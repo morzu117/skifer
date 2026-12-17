@@ -15,6 +15,12 @@ contract:
       logical_type: date
     revenu_net:
       logical_type: decimal
+data_product:
+  description: Chiffre d'affaires facturé, taxes déduites, net des avoirs, sur le
+    calendrier fiscal de l'entité.
+  id: revenu-net
+  owner: claire.m
+  version: 4.0.0
 select_final:
 - - mois_fiscal
   - mois_fiscal

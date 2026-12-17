@@ -44,6 +44,9 @@ class SparkConnector:
         self.schema = schema
         self.catalog = catalog
 
+    def engine_version(self) -> str:
+        return self.backend.spark.version
+
     def execute_sql_with_metadata(self, sql: str) -> ExecutionResult:
         return ExecutionResult(
             dataframe=self.backend.execute_sql(sql),

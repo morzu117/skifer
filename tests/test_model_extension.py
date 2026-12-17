@@ -172,10 +172,10 @@ def test_enforce_rechecks_join_and_keeps_table_certificate(delivery, atlas_runti
     _, backend = atlas_runtime
     store = SqliteCertificationStore(":memory:")
     root, joined = "main.atlas_revenu_net", "main.atlas_entites"
-    promoted(store, root, CLOSE, counts(("A", JAN, 1), ("B", JAN, 1)), run_id="revenue")
-    original = store.get_certification(root)
     engine = engine_for(model, backend, certification_store=store,
                         config={"environments": {"DEV": {"semantic_certification_policy": "enforce"}}})
+    promoted(engine, root, CLOSE, counts(("A", JAN, 1), ("B", JAN, 1)), run_id="revenue")
+    original = store.get_certification(root)
     _write_yaml(path, extension)
     # Exercise recheck even if another request evicts the target after planning.
     resolve = QueryResolver.resolve
@@ -189,7 +189,7 @@ def test_enforce_rechecks_join_and_keeps_table_certificate(delivery, atlas_runti
         engine.query(QUERY)
     assert backend.sql == []
 
-    promoted(store, joined, CLOSE, None, run_id="directory")
+    promoted(engine, joined, CLOSE, None, run_id="directory")
     for join_type in ("left", "inner"):
         extension["relationships"][0]["join_type"] = join_type
         _write_yaml(path, extension)

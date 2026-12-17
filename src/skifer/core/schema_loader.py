@@ -6,6 +6,8 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
+from pathlib import Path
 import difflib
 import logging
 import re
@@ -2203,6 +2205,23 @@ def parse_schema_localized(
     return normalized, []
 
 
+class FileSchema(dict):
+    """Normalized pipeline with its load-time identity outside the YAML mapping."""
+
+    def __init__(self, schema, path, content):
+        super().__init__(schema)
+        self.source_path = Path(path).absolute()
+        self.source_hash = sha256(content).hexdigest()
+        self._loaded = deepcopy(schema)
+
+    def verify_loaded_schema(self):
+        if self != self._loaded:
+            raise ValueError(f"Atlas pipeline has changed since loading: {self.source_path.name}")
+
+
+yaml.SafeDumper.add_representer(FileSchema, yaml.SafeDumper.represent_dict)
+
+
 def load_schema(
     path,
     params=None,
@@ -2269,8 +2288,9 @@ def load_schema(
         raise ValueError(f"[partials] Cyclic schema reference detected: {chain}")
 
     try:
-        with open(resolved_path, "r", encoding="utf-8") as f:
-            yaml_str = f.read()
+        with open(resolved_path, "rb") as f:
+            content = f.read()
+            yaml_str = content.decode("utf-8")
     except OSError as e:
         raise ValueError(f"Cannot read schema file '{resolved_path}': {e}")
 
@@ -2283,4 +2303,6 @@ def load_schema(
         _source=resolved_path,
         _warn_legacy=_warn_legacy,
     )
+    if normalized.get("data_product") is not None:
+        return FileSchema(normalized, resolved_path, content)
     return normalized

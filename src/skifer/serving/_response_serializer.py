@@ -164,6 +164,9 @@ def _provenance_line(evidence: dict[str, Any]) -> str:
         return "Provenance : " + " · ".join(parts)
 
     parts.append(_sources_text(sources))
+    parts.extend(_atlas_certificate_labels(sources))
+    if "PROVENANCE_CHANGED" in evidence["policy"].get("reasons", ()):
+        parts.append("provenance modifiée")
     parts.append(_certification_text(sources, evidence.get("metrics") or []))
     parts.append(_freshness_text(_oldest_age(sources)))
 
@@ -171,6 +174,13 @@ def _provenance_line(evidence: dict[str, Any]) -> str:
     if decision and decision != "ALLOW":
         parts.append(f"décision {decision.lower()}")
     return "Provenance : " + " · ".join(parts)
+
+
+def _atlas_certificate_labels(sources):
+    return [
+        f"{source['dataset']} (niveau {source['certification_level']}, cible {source['certification_target']})"
+        for source in sources if source.get("certification_level")
+    ]
 
 
 def _sources_text(sources: list[dict[str, Any]]) -> str:

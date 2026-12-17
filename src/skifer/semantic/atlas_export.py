@@ -1,6 +1,7 @@
 """Cross-file checks for an atlas-export/v1 directory."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 from importlib.resources import files
 import json
@@ -10,6 +11,8 @@ import re
 import yaml
 
 from skifer.core.capability_matrix import capability
+from skifer.core.connector import execution_engine_version
+from skifer.core.dialect import TARGETS
 from skifer.core.ir import ParsedKeepRank
 from skifer.semantic.atlas_manifest import multi_entity_errors, parse_model_entry, parse_scope, valid_relative_path
 from skifer.semantic.calendar import parse_calendar
@@ -317,3 +320,83 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 if verdict != actual:
                     _error(errors, "R12", f"capability mismatch: {target['target']}/{key}")
     return errors
+
+
+@dataclass(frozen=True)
+class AtlasProvenance:
+    digest: str
+    level: str
+    target: str
+
+    def __post_init__(self):
+        if (not re.fullmatch(r"sha256:v1:[0-9a-f]{64}", self.digest)
+                or self.level not in ("pipeline", "view") or self.target not in TARGETS):
+            raise ValueError("Invalid certified Atlas provenance.")
+
+
+def export_provenance(manifest_path, connector, target, product_version, *,
+                      pipeline=None, loaded_hash=None, model_key=None, model_file=None):
+    """Bind the current export bytes and engine to the file which identifies the model."""
+    root = manifest_path.parent
+    try:
+        manifest = _load(manifest_path)
+        if manifest["format"] != "atlas-export/v1":
+            raise ValueError("Expected atlas-export/v1")
+        entries = manifest["models"]
+        if pipeline is not None:
+            if not any(entry["pipeline"] == pipeline for entry in entries):
+                raise ValueError(f"No Atlas model cites pipeline {pipeline}")
+        else:
+            entry, = (entry for entry in entries if entry["key"] == model_key)
+            if export_file(root, entry["model"]).resolve() != model_file:
+                raise ValueError(f"Atlas manifest does not cite model file for {model_key}")
+            pipeline = entry["pipeline"]
+
+        artifacts = {}
+        calendars = {}
+        for item in manifest["artifacts"]:
+            path, role, digest = item["path"], item["role"], item["sha256"]
+            if not valid_relative_path(path) or path in artifacts:
+                raise ValueError(f"Invalid or duplicate Atlas artifact path: {path}")
+            content = export_file(root, path).read_bytes()
+            if hashlib.sha256(content).hexdigest() != digest:
+                raise ValueError(f"Atlas artifact hash mismatch: {path}")
+            artifacts[path] = {"path": path, "role": role, "sha256": digest}
+            if role == "calendar":
+                calendar = parse_calendar(yaml.safe_load(content))
+                calendars[path] = (calendar.key, calendar.version, digest)
+
+        artifact = artifacts.get(pipeline)
+        if artifact is None or artifact["role"] != "pipeline":
+            raise ValueError(f"Missing Atlas pipeline artifact: {pipeline}")
+        if loaded_hash is not None and artifact["sha256"] != loaded_hash:
+            raise ValueError(f"Atlas pipeline hash differs from loaded file: {pipeline}")
+        calendar_ids = []
+        for declaration in manifest["calendars"]:
+            key, version, digest = calendars[declaration["path"]]
+            if key != declaration["key"]:
+                raise ValueError(f"Atlas calendar key mismatch: {key}")
+            calendar_ids.append((key, version, digest))
+
+        provenance = manifest["provenance"]
+        components = provenance["components"]
+        if set(components) != {"sql_engine", "sql_parser"}:
+            raise ValueError("Expected Atlas sql_engine and sql_parser components")
+        for component in (provenance["exporter"], *components.values()):
+            if not all(isinstance(component[k], str) and component[k] for k in ("name", "version")):
+                raise ValueError("Unreadable Atlas exporter or component version")
+        if not re.fullmatch(r"[a-f0-9]{40}", provenance["atlas_commit"]):
+            raise ValueError("Invalid Atlas commit")
+        payload = {
+            "format": manifest["format"], "product_version": product_version,
+            "atlas_commit": provenance["atlas_commit"], "exporter": provenance["exporter"],
+            "definitions": sorted(provenance["definitions"], key=lambda item: item["path"]),
+            "components": components, "engine_version": execution_engine_version(connector),
+            "artifacts": [artifacts[path] for path in sorted(artifacts)],
+            "calendars": sorted(calendar_ids), "build": manifest["build"], "target": target,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return AtlasProvenance("sha256:v1:" + hashlib.sha256(canonical.encode()).hexdigest(),
+                               manifest["build"]["path"], target)
+    except (OSError, KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
+        raise ValueError(f"Unreadable Atlas provenance in {manifest_path.name}: {exc}") from exc

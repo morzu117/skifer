@@ -2,7 +2,7 @@
 
 Les six fichiers de l’export sont copiés à l’octet depuis
 `core/tests/fixtures/export/contrat-moteur.expected/` de `skifer-atlas`, au commit
-`d3a57c3` (plan Atlas 0049, P3). L’espace miroir `core/tests/fixtures/export/contrat-moteur/`
+`2ff1870` (plan Atlas 0049, correctif du pont). L’espace miroir `core/tests/fixtures/export/contrat-moteur/`
 reprend les factures, les entités A et B et les périodes du jeu de test du moteur.
 Atlas produit la référence avec `atlas export revenu-net --target duckdb --schema main`.
 
@@ -13,7 +13,7 @@ Atlas produit la référence avec `atlas export revenu-net --target duckdb --sch
 | `calendars/fiscal_nordis.yaml` | Calendrier 2026.1, périodes mensuelles à bornes incluses et valeur de chaque mois. |
 | `views/revenu_net.sql` | Vue DuckDB sur `main.fact_facturation`. Elle joint la CTE de calendrier `cal_fiscal_nordis_month` et filtre les entités avant la somme. |
 | `models/revenu_net.yaml` | Modèle sur la vue, au grain d’une observation par mois fiscal et entité. |
-| `bridge.yaml` | Projection des trois colonnes, contrat de grain et de complétude, déclaration sémantique. |
+| `bridge.yaml` | Produit de données `revenu-net` version `4.0.0`, projection des trois colonnes, contrat de grain et de complétude, déclaration sémantique. |
 
 Le projet fournit le catalogue, la jointure vers ses segments et les données de
 test. Ces fichiers restent donc hors du manifeste Atlas.

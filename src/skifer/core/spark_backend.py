@@ -277,6 +277,9 @@ class SparkBackend:
         self._workspace_client_cache = client
         return client
 
+    def engine_version(self) -> str:
+        return self.spark.version
+
     def execute_sql(self, sql: str) -> Any:
         return self._spark.sql(sql)
 

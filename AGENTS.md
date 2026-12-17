@@ -64,7 +64,7 @@ Public API exported from `__init__.py`: `SkiferEngine`, `RuleRegistry`, `Configu
 ## Essential commands
 ```bash
 pip install -e ".[dev]"            # dev install
-pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@76aa8f6ed8242136abd0682604a497208261e55f"
+pip install --no-deps "skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d"
 pip install -e ".[api]"            # FastAPI + Uvicorn local API
 skifer atlas check-export DIR [--json]  # DIR contains export.yaml; [schema], plus [dialects] for SQL views
 pytest                             # full test suite (no live cluster or API key needed)

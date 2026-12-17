@@ -13,7 +13,7 @@ from skifer.core.ir import ParsedSchema
 from skifer.core.sql_compiler import compile_select, quote_fqn
 from skifer.observability import checks
 from skifer.observability.best_effort import warn_best_effort
-from skifer.observability.certification import canonicalize_contract
+from skifer.observability.certification import publication_definition
 from skifer.observability.contracts import ContractExtractor
 from skifer.observability.monitor import MonitorReport
 from skifer.observability.certification import ContractDefinition
@@ -315,7 +315,10 @@ def publish_certified(
     monitor, store: CertificationStore,
 ) -> PublicationResult:
     """Validate a versioned product on its immutable stage before publishing it."""
-    definition = canonicalize_contract(parsed)
+    if isinstance(publisher, SparkCertifiedPublisher):
+        definition = publication_definition(parsed, publisher.backend, dialect="databricks")
+    else:
+        definition = publication_definition(parsed, getattr(publisher, "monitor", monitor))
     allow_raw_sql = _preflight_policies(parsed, publisher)
     contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
     profile = publisher.check_profile

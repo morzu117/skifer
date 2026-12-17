@@ -315,7 +315,7 @@ class PublicationCoordinator:
             from skifer.observability.certification import canonicalize_contract
 
             supplied_hash = canonicalize_contract(
-                parse_to_ir(schema_dict)
+                parse_to_ir(schema_dict), provenance=definition.provenance
             ).definition_hash
         except Exception as exc:
             raise ValueError(

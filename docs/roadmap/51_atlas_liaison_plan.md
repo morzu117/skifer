@@ -522,6 +522,25 @@ certificat nomme sa cible.
 **Terminé quand** modifier la vue, le calendrier ou la version du moteur, à métrique inchangée,
 expire le certificat, et qu'une requête gouvernée sur une table expirée est refusée en `enforce`.
 
+**Proposé le 17 décembre 2026, appliqué à la demande de Julien (« avance »), à confirmer à la
+recette :**
+- *F1 — trouver le manifeste.* Un pipeline publié depuis un fichier dont le dossier contient un
+  `export.yaml` qui le cite comme artefact `pipeline` d'un modèle, avec le bon hash, est un pont
+  Atlas ; sinon, aucun changement de comportement. Aucune modification de l'exporteur Atlas.
+- *F2 — ce que lie le certificat.* Une empreinte de provenance (`sha256:v1:`) sur les champs de la
+  spécification : version du produit de données, commit Atlas, hashes et rôles des artefacts,
+  exporteur, composants, calendriers, cible (dialecte du connecteur de publication), chemin de
+  construction. Elle entre dans l'identité certifiée de la table (définition du contrat stockée).
+- *F3 — expiration.* À la requête, pour un modèle livré par Atlas, le moteur recalcule l'empreinte
+  depuis le manifeste courant et le connecteur courant ; différente ou absente du certificat →
+  motif `PROVENANCE_CHANGED`, appliqué par `semantic_certification_policy` (`warn`, `enforce` sans
+  SQL, `supervised`). Refus fermé.
+- *F4 — version du moteur.* L'export écrit `unpinned` ; la publication relève la version réelle du
+  moteur d'exécution par le connecteur (méthode facultative ; absente → `unpinned`, comparé tel
+  quel) et l'inscrit dans l'empreinte. Changer de version de moteur expire le certificat.
+- *F5 — affichage.* Le niveau `view` / `pipeline` (D8) et la cible figurent dans la preuve et dans la
+  ligne de provenance.
+
 ### 51.16 ⚖ D9 — Complétude et totaux de contrôle par entité (M, 5 à 8 h) · `skifer` · après 51.15
 
 **Spécification.** À la certification, chaque entité attendue par le manifeste est présente
@@ -671,4 +690,5 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
 | 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
 | 51.6 | Livré sur branches. Skifer fournit le vérificateur R1–R15 (A), l’extension du projet pour la jointure vers `entites` (C) et la fixture issue de l’export réel avec ses assertions de valeurs (B). Côté Atlas, le plan 0049 livre `atlas export` et la référence DuckDB de l’espace miroir `contrat-moteur` (`d3a57c3`). |
-| 51.10 – 51.17 (hors script de 51.11) | Non commencés |
+| 51.15 A et B | Livrés. Le hash du contrat lie l’export, le niveau, la cible et la version du moteur. La recette publie le pont livré pour `revenu-net` `4.0.0` avec la version réelle de DuckDB. Janvier est autorisé en `enforce`, puis refusé avant SQL (`PROVENANCE_CHANGED`) après modification de la vue et mise à jour de son hash. Les tests couvrent aussi le calendrier et la version du moteur. La preuve affiche le niveau et la cible par source. |
+| 51.10 – 51.14 (hors script de 51.11), 51.16 – 51.17 | Non commencés |

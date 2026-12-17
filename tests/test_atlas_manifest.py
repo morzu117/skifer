@@ -710,10 +710,10 @@ def test_group_certification_covers_preflight_and_joined_source(combined, group_
 
     root = "main.atlas_revenu_net"
     store = Mock(wraps=SqliteCertificationStore(":memory:"))
-    if certify_root:
-        promoted(store, root, CLOSE, counts(("A", JAN, 1), ("B", JAN, 1)))
     runtime = _publisher(group_provider, group_output=_group_config(), semantic_certification_policy="enforce")
     runtime.certification_store = store
+    if certify_root:
+        promoted(runtime, root, CLOSE, counts(("A", JAN, 1), ("B", JAN, 1)))
     _assert_group_refusal(group_provider, lambda: _publish(runtime, _revenue(group_by=["entites.segment"])),
                           SemanticAccessDenied, "MISSING")
     assert [call.args[0] for call in store.get_certification.call_args_list] == (

@@ -234,6 +234,7 @@ def evaluate(
     max_age: str | None = None,
     count_warning: bool = True,
     *,
+    provenance_changed: bool = False,
     incomplete: bool = False,
     incomplete_periods: tuple[tuple[str, str], ...] | None = None,
 ) -> PolicyEvaluation:
@@ -259,7 +260,7 @@ def evaluate(
                 override.reason,
                 [value.dataset for value in certifications if value is not None],
             )
-        if not incomplete or mode == "off":
+        if mode == "off" or not (incomplete or provenance_changed):
             return PolicyEvaluation(CertificationDecision.ALLOW, ("OVERRIDDEN",), now, incomplete_periods)
     if mode == "off":
         return PolicyEvaluation(CertificationDecision.ALLOW, (), now)
@@ -273,6 +274,8 @@ def evaluate(
     )
     if override is not None:
         bad = ("OVERRIDDEN",)
+    if provenance_changed:
+        bad += ("PROVENANCE_CHANGED",)
     if incomplete:
         bad += ("INCOMPLETE_PERIOD",)
     if not bad:

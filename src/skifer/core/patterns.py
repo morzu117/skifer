@@ -129,6 +129,10 @@ class PipelinePatterns:
                     "Schema declares 'data_product' but SkiferEngine was built without "
                     "certification_store and/or monitor — pass both to enable certified publication."
                 )
+            from skifer.core.ir import parse_to_ir
+            from skifer.observability.certification import publication_definition
+
+            definition = publication_definition(parse_to_ir(schema_dict), e._get_backend(), dialect="databricks")
             if e.context.classification_propagation() == "strict":
                 store = getattr(e, "metadata_store", None)
                 if store is None:
@@ -206,12 +210,9 @@ class PipelinePatterns:
         df = e.process_schema(schema_dict, intermediate_mode=intermediate_mode)
 
         if has_data_product:
-            from skifer.core.ir import parse_to_ir
-            from skifer.observability.certification import canonicalize_contract
             from skifer.observability.checks import DataQualityError
             from skifer.observability.publication import PublicationCoordinator
 
-            definition = canonicalize_contract(parse_to_ir(schema_dict))
             alert_router, alert_config = _build_alert_router(e)
             coordinator = PublicationCoordinator(
                 e._get_backend(),
