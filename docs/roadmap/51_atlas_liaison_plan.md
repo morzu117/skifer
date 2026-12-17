@@ -553,6 +553,18 @@ la liste des entités ; pour les autres, le moteur compare et ne rend que « com
 totaux sans droit sur les lignes, et qu'un lecteur non autorisé ne reçoit que « complet » ou
 « partiel », sans aucune valeur dont le total se déduise.
 
+**Précisé le 17 décembre 2026 (« avance », Julien ; à confirmer à la recette).**
+- *Présence* : `contract.completeness.expected_entities` (51.9 C1) dérive un contrôle **critique**
+  de présence : une entité attendue sans aucune ligne dans la sortie fait échouer la certification
+  (quarantaine, aucune promotion).
+- *Totaux* : le total de contrôle d'une entité est la somme de ses comptes par période déjà
+  enregistrés par `RowsPerEntityPeriodCheck` au run promu — aucun stockage nouveau.
+- *Lecture des totaux* : un scope nommé nouveau, `control_totals:read`, distinct de
+  `contracts:read` ; sans lui, aucun total ni dérivé.
+- *Vérification* : le moteur compare des comptes observés par entité, fournis par le lecteur, aux
+  totaux certifiés et ne rend que `complete` ou `partial` (scope `contracts:read`) — jamais un
+  total, un écart chiffré ni un hash.
+
 ### 51.17 — Atlas compare la définition à la table servie (M, 6 à 9 h) · `skifer-atlas` · après 51.15, 51.16
 
 **But.** Atlas lit la table certifiée et son certificat, vérifie que le certificat couvre bien
