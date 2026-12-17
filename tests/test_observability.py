@@ -1632,3 +1632,22 @@ def test_entity_period_counts_are_private_and_backend_errors_are_redacted():
         error = check.evaluate(backend, "facts")
         assert error.status is CheckStatus.ERROR and _stored_actual_value(error) is None
         assert error.message == "Entity-period counts unavailable."
+
+
+def test_expected_entities_presence_includes_rows_without_a_period():
+    from unittest.mock import Mock
+    from skifer.observability.checks import CheckStatus, ExpectedEntitiesCheck, evaluate_with_connector
+    from skifer_duckdb import DuckDBConnector
+
+    entity = "l'été"
+    check = ExpectedEntitiesCheck("facts", entity_column="e", expected_entities=[entity])
+    with DuckDBConnector() as connector:
+        connector.execute_sql("CREATE TABLE facts(e VARCHAR, p DATE)")
+        connector.connection.execute("INSERT INTO facts VALUES (?, NULL)", [entity])
+        assert evaluate_with_connector(check, connector, "facts").status is CheckStatus.PASS
+    backend = Mock()
+    backend.sql.side_effect = ValueError("private diagnostic 654321")
+    error = check.evaluate(backend, "facts")
+    assert error.status is CheckStatus.ERROR and error.severity == "critical"
+    assert error.actual_value is error.expected_value is None
+    assert error.message == "Expected entity presence unavailable."

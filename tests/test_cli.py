@@ -1827,3 +1827,33 @@ def test_hub_render_names_missing_serving_wheel(block_module):
         _render_response(None, None)
     assert "skifer-databricks" in str(error.value)
     assert "pip install 'skifer[serving]'" in str(error.value)
+
+
+def test_certification_commands_and_exit_codes(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+    from skifer.cli import main
+    from tests.test_services_governance import control_totals_store
+
+    monkeypatch.chdir(tmp_path)
+    control_totals_store(tmp_path / ".skifer_certification.db").close()
+
+    def invoke(*args, expected):
+        monkeypatch.setattr(sys, "argv", ["skifer", "certification", *args])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == expected
+        return capsys.readouterr()
+
+    assert json.loads(invoke("totals", "gold.fact", expected=0).out) == {"A": 654321, "B": 0}
+    observed = tmp_path / "observed.json"
+    for payload, code in [('{"A":654321,"B":0}', 0), ('{"A":654321}', 3),
+                          ('{"X":654321}', 1), ('{654321', 1)]:
+        observed.write_text(payload)
+        output = invoke("verify", "gold.fact", "--observed", str(observed), expected=code)
+        assert "654321" not in output.out + output.err
+        if code != 1:
+            assert json.loads(output.out)["verdict"] == ("complete" if code == 0 else "partial")
+        else:
+            assert output.err and not output.out
+    invoke("verify", "gold.fact", expected=2)

@@ -944,6 +944,15 @@ Voir `docs/metric_candidates.md`.
 - `examples/` is a deliverable, not illustration: `tests/test_examples.py` executes every
   `run.py` in a subprocess. Changing behaviour an example shows means updating the example.
 
+### Totaux de contrôle certifiés (Plan 51.16)
+
+Sur DuckDB et Spark, une entité attendue absente de la sortie place le run en
+quarantaine. `skifer certification totals DATASET` lit les totaux du dernier run
+promu avec `control_totals:read`, accordé à l’opérateur local.
+`skifer certification verify DATASET --observed FICHIER.json` exige `contracts:read`
+et rend le dataset, la date du certificat et le verdict. Codes de sortie :
+0 (totaux ou `complete`), 3 (`partial`), 1 (erreur), 2 (usage).
+
 ## Development plans
 
 When working in **plan mode** (designing an implementation before coding), always follow this workflow:

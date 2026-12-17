@@ -3,6 +3,9 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
+from contextlib import closing
+from dataclasses import replace
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -350,3 +353,127 @@ def test_store_missing_method_unavailable():
         GovernanceService(object()).get_contract(
             _context(SCOPE_CONTRACTS_READ), "orders", "1.0.0"
         )
+
+
+def control_totals_store(path, records=None, status=CheckStatus.PASS):
+    """A C1 certificate predating the presence check, including a zero total."""
+    from skifer.observability.certification import canonicalize_contract
+    from skifer.observability.certification_store import SqliteCertificationStore
+    parsed = parse_to_ir(parse_schema("""
+data_product: {id: product, version: 1.0.0}
+tables: [{name: source}]
+select_final: [[e, e], [p, p]]
+contract:
+  output: {e: {}, p: {}}
+  completeness: {entity_column: e, period_column: p, expected_entities: [A, B]}
+"""))
+    definition = canonicalize_contract(parsed)
+    store = SqliteCertificationStore(str(path))
+    store.register_contract(definition)
+    at = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    store.append_run_event(RunEvent("event", "run", "gold.fact", "PROMOTED", "product",
+                                    "1.0.0", definition.definition_hash, at, target_fqn="gold.fact"))
+    if records is None:
+        records = json.dumps([
+            {"entity": e, "period": p, "rows": n}
+            for e, counts in [("A", [600000, 54321]), ("B", [0, 0])]
+            for p, n in zip(["jan", "feb"], counts)
+        ])
+    if records != "missing":
+        store.append_check_results([StoredCheckResult(
+            "check", "run", "RowsPerEntityPeriodCheck", ContractScope.DATASET, "warning",
+            status, records, None, "",
+        )])
+    return store
+
+
+def test_control_totals_and_reader_verdict(tmp_path):
+    from skifer.services import InvalidRequest, SCOPE_CONTROL_TOTALS_READ
+
+    reader = _context(SCOPE_CONTRACTS_READ)
+    operator = _context(SCOPE_CONTROL_TOTALS_READ)
+    dataset = "gold.fact"
+    with closing(control_totals_store(tmp_path / "store.db")) as store:
+        service = GovernanceService(store)
+        assert service.get_control_totals(operator, dataset) == {"A": 654321, "B": 0}
+        with pytest.raises(ScopeDenied):
+            service.get_control_totals(reader, dataset)
+        with pytest.raises(ScopeDenied):
+            service.verify_control_totals(operator, dataset, {})
+        for observed, verdict in [
+            ({"A": 654321, "B": 0}, "complete"), ({"A": 654320, "B": 0}, "partial"),
+            ({"A": 654322, "B": 0}, "partial"), ({"A": 654321}, "partial"), ({}, "partial"),
+        ]:
+            response = service.verify_control_totals(reader, dataset, observed)
+            assert response == {"dataset": dataset, "verdict": verdict, "certified_at": "2026-12-17T00:00:00+00:00"}
+            assert all(str(n) not in json.dumps(response) for n in (654320, 654321, 654322))
+        for observed in [{"unknown654321": 654321}, {"A": -654321}, {"A": True}, {"A": "654321"},
+                         {"A": 654321.0}, {"A": [654321]}, [654321]]:
+            with pytest.raises(InvalidRequest) as exc:
+                service.verify_control_totals(reader, dataset, observed)
+            assert "654321" not in str(exc.value)
+
+
+def test_verification_budget_is_per_subject_dataset_and_promoted_run(tmp_path):
+    from skifer.services.governance import VerificationBudgetExhausted
+
+    reader = _context(SCOPE_CONTRACTS_READ)
+    dataset = "gold.fact"
+    with closing(control_totals_store(tmp_path / "store.db")) as store:
+        spy = Mock(wraps=store)
+        service = GovernanceService(spy)
+        for _ in range(5):
+            assert service.verify_control_totals(reader, dataset, {})["verdict"] == "partial"
+        with pytest.raises(VerificationBudgetExhausted) as exc:
+            service.verify_control_totals(reader, dataset, {"A": 654321})
+        assert exc.value.code == "verification_budget_exhausted"
+        assert str(exc.value) == "Verification budget exhausted."
+        assert spy.get_check_results.call_args_list == [call("run")] * 5
+
+        other = replace(reader, subject="other-reader")
+        assert service.verify_control_totals(other, dataset, {})["verdict"] == "partial"
+        run = store.get_latest_promoted(dataset)
+        # Keep the run id to isolate the dataset component of the budget.
+        store.append_run_event(replace(run, event_id="other-target", dataset="gold.other",
+                                       target_fqn="gold.other"))
+        assert service.verify_control_totals(reader, "gold.other", {})["verdict"] == "partial"
+
+        store.append_run_event(replace(run, event_id="next", run_id="next-run"))
+        check, = store.get_check_results("run")
+        store.append_check_results([replace(check, run_id="next-run", event_id="next-check")])
+        assert service.verify_control_totals(reader, dataset, {"A": 654321, "B": 0})["verdict"] == "complete"
+        assert spy.get_check_results.call_args_list == [call("run")] * 7 + [call("next-run")]
+
+
+def test_verify_compares_every_expected_entity_after_first_mismatch(tmp_path):
+    class Observed(dict):
+        def get(self, entity):
+            accesses.append(entity)
+            return super().get(entity)
+
+    accesses = []
+    with closing(control_totals_store(tmp_path / "store.db")) as store:
+        result = GovernanceService(store).verify_control_totals(
+            _context(SCOPE_CONTRACTS_READ), "gold.fact", Observed(A=1)
+        )
+    assert result["verdict"] == "partial"
+    assert accesses == ["A", "B"]
+
+
+@pytest.mark.parametrize(("records", "status"), [
+    ("missing", "PASS"), ("[]", "PASS"), ("[654321", "PASS"),
+    ('[{"entity":"A","period":"jan","rows":654321}]', "PASS"),
+    ('[{"entity":"A","period":"jan","rows":654321},{"entity":"A","period":"jan","rows":654321}]', "PASS"),
+    (None, "ERROR"), (None, "SKIPPED"),
+])
+def test_unreadable_promoted_counts_refuse_without_values(tmp_path, records, status):
+    from skifer.services import LocalIdentity
+
+    ctx = LocalIdentity("operator").to_request_context()
+    with closing(control_totals_store(tmp_path / "store.db", records, CheckStatus(status))) as store:
+        service = GovernanceService(store)
+        for action in (lambda: service.get_control_totals(ctx, "gold.fact"),
+                       lambda: service.verify_control_totals(ctx, "gold.fact", {"A": 654321})):
+            with pytest.raises(ResourceUnavailable, match="Certified control totals unavailable") as exc:
+                action()
+            assert "654321" not in str(exc.value)

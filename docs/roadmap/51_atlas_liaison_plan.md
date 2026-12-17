@@ -176,7 +176,7 @@ rouvrent pas dans un brief ; D4 se réexamine seulement sur le chiffre mesuré e
 | **D6** | Qui lit une sortie Groupe | Une table par audience, lisible seulement par ceux qui ont droit à toutes les lignes ; refus pour les autres. **Précisé le 14 décembre 2026 (lecteur qui perd ses droits après publication) :** l'opérateur retire le droit de lecture sur la plateforme, puisque c'est lui qui l'a accordé (le moteur n'émet aucun `GRANT`, 51.8 C) ; le moteur revérifie les droits déclarés à chaque republication ; une révocation se déclare en retirant l'entité ou l'audience de `group_output` dans `config.yaml`, ce qui bloque toute publication suivante pour cette audience. Une revérification à la lecture est hors périmètre (§13). | Une politique de lignes par lecteur : un « total Groupe » partiel sous le même libellé. | 51.8 |
 | **D7** | Deux compilateurs | Geler le compilateur d'Atlas à ses cibles actuelles. Toute nouvelle cible d'Atlas (Fabric d'abord) passe par la compilation du moteur. Pour les graphes dans le gabarit, Atlas exécute le SQL compilé par le moteur et compare en continu avec le sien. Le compilateur BigQuery d'Atlas sert de référence quand le moteur ajoute GCP, puis s'efface. | Un jeu de parité figé : il n'attrape que les cas prévus. | 51.14 |
 | **D8** | Certificat sur le chemin `view` | Deux niveaux de certificat : `view` (le moteur ne voit pas l'amont de la vue) et `pipeline`. Le niveau est affiché au consommateur. | Même certificat pour les deux chemins : le chemin opaque gagnerait parce qu'il marche toujours. | 51.15 |
-| **D9** | Contrôle des chiffres d'Atlas sous politique de lignes | Le moteur publie avec le certificat un total de contrôle par entité ; Atlas compare ses propres lectures et marque « partiel » un résultat qui ne voit pas toutes les lignes. Le total révèle le volume de chaque entité : il n'est lisible que par ceux qui ont droit à la liste des entités. **Corrigé le 14 décembre 2026 (sécurité) :** les autres lecteurs ne reçoivent **ni le total ni un hash du total** — un compte est un petit entier, son hash simple se retrouve en essayant 0, 1, 2… Le moteur compare pour le lecteur ses propres lectures aux totaux et ne rend que « complet » ou « partiel », sans aucun secret à gérer. Jamais un hash simple d'un compte. | Laisser Atlas afficher un chiffre calculé sous les droits du lecteur sans le dire ; ou publier les totaux à tous. | 51.16, 51.17 |
+| **D9** | Contrôle des chiffres d'Atlas sous politique de lignes | Le moteur publie avec le certificat un total de contrôle par entité ; Atlas compare ses propres lectures et marque « partiel » un résultat qui ne voit pas toutes les lignes. Le total révèle le volume de chaque entité : il n'est lisible que par ceux qui ont droit à la liste des entités. **Corrigé le 14 décembre 2026 (sécurité) :** les autres lecteurs ne reçoivent **ni le total ni un hash du total** — un compte est un petit entier, son hash simple se retrouve en essayant 0, 1, 2… Le moteur compare pour le lecteur ses propres lectures aux totaux et ne rend que « complet » ou « partiel », sans aucun secret à gérer. Jamais un hash simple d'un compte. Cinq comparaisons par sujet, dataset et run promu permettent encore de tester quelques hypothèses sur les totaux. Tout service distant qui expose `verify` doit conserver ce budget et authentifier fortement le sujet. | Laisser Atlas afficher un chiffre calculé sous les droits du lecteur sans le dire ; ou publier les totaux à tous. | 51.16, 51.17 |
 
 ## 6. Règles communes à tous les briefs
 
@@ -553,6 +553,20 @@ la liste des entités ; pour les autres, le moteur compare et ne rend que « com
 totaux sans droit sur les lignes, et qu'un lecteur non autorisé ne reçoit que « complet » ou
 « partiel », sans aucune valeur dont le total se déduise.
 
+**Précisé le 17 décembre 2026 (« avance », Julien ; à confirmer à la recette).**
+- *Présence* : `contract.completeness.expected_entities` (51.9 C1) dérive un contrôle **critique**
+  de présence : une entité attendue sans aucune ligne dans la sortie fait échouer la certification
+  (quarantaine, aucune promotion).
+- *Totaux* : le total de contrôle d'une entité est la somme de ses comptes par période déjà
+  enregistrés par `RowsPerEntityPeriodCheck` au run promu — aucun stockage nouveau.
+- *Lecture des totaux* : un scope nommé nouveau, `control_totals:read`, distinct de
+  `contracts:read` ; sans lui, aucun total ni dérivé.
+- *Vérification* : le moteur compare des comptes observés par entité, fournis par le lecteur, aux
+  totaux certifiés et ne rend que `complete` ou `partial` (scope `contracts:read`) — jamais un
+  total, un écart chiffré ni un hash. Le compteur réside en mémoire dans le processus du service.
+  Une nouvelle promotion ouvre un nouveau budget. Les appels CLI successifs ont des processus
+  distincts et l’opérateur local dispose de `control_totals:read`. MCP n’expose pas `verify`.
+
 ### 51.17 — Atlas compare la définition à la table servie (M, 6 à 9 h) · `skifer-atlas` · après 51.15, 51.16
 
 **But.** Atlas lit la table certifiée et son certificat, vérifie que le certificat couvre bien
@@ -686,9 +700,10 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.8 C | Livrée. Une table par audience sur `single_provider`, avec contrôle du périmètre déclaré et des relations sources avant écriture. Les trois parties de 51.8 sont livrées. |
 | Relecture externe du 9 décembre (deuxième passe) | Intégrée le 14 décembre 2026 : §2.2 scindé (utilisateur d'Atlas / système voisin), D4 rouvert (ligne de rang k), D5, D6 et D9 précisés ou corrigés, 51.9, 51.11 et 51.16 révisés, §12 et §13 complétés. D6 et D9 arbitrés par Julien le même jour. |
 | 51.0 – 51.2 (`skifer-atlas`, plan Atlas 0047) | Livrés sur branches, sans PR : moteur `v4.2.0` et imports du moteur testés (51.0) ; calendrier fiscal à grains déclarés, plus de troncature au calendrier civil, ADR 0098 (51.1) ; garde SQL prouvé par emplacement (51.2). |
-| 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), sur branche, sans PR. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
+| 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), fusionné. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
 | 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
-| 51.6 | Livré sur branches. Skifer fournit le vérificateur R1–R15 (A), l’extension du projet pour la jointure vers `entites` (C) et la fixture issue de l’export réel avec ses assertions de valeurs (B). Côté Atlas, le plan 0049 livre `atlas export` et la référence DuckDB de l’espace miroir `contrat-moteur` (`d3a57c3`). |
+| 51.6 | Fusionné dans les deux dépôts. Skifer fournit le vérificateur R1–R15 (A), l’extension du projet pour la jointure vers `entites` (C) et la fixture issue de l’export réel avec ses assertions de valeurs (B). Côté Atlas, le plan 0049 livre `atlas export` et la référence DuckDB de l’espace miroir `contrat-moteur` (`d3a57c3`). |
 | 51.15 A et B | Livrés. Le hash du contrat lie l’export, le niveau, la cible et la version du moteur. La recette publie le pont livré pour `revenu-net` `4.0.0` avec la version réelle de DuckDB. Janvier est autorisé en `enforce`, puis refusé avant SQL (`PROVENANCE_CHANGED`) après modification de la vue et mise à jour de son hash. Les tests couvrent aussi le calendrier et la version du moteur. La preuve affiche le niveau et la cible par source. |
-| 51.10 – 51.14 (hors script de 51.11), 51.16 – 51.17 | Non commencés |
+| 51.16 | Implémenté dans Skifer. DuckDB et Spark mettent en quarantaine une sortie à laquelle manque une entité attendue. L’API locale et la CLI lisent les totaux du dernier run promu avec `control_totals:read`. La comparaison sous `contracts:read` rend `complete` ou `partial`. L’exemple 29 exerce les deux verdicts. |
+| 51.10 – 51.14 (hors script de 51.11), 51.17 | Non commencés |

@@ -34,7 +34,7 @@ reads remain Spark-free until an execution session is connected.
 | `ProjectService` | Open a project, inspect or write pipeline YAML, expose the JSON Schema and operation catalog, run coverage audit | `project:read`, `pipelines:write` |
 | `RuleService` | Discover and inspect rules, build dependency graphs, generate snippets, persist rule files | `project:read`, `rules:write` |
 | `SemanticService` | Browse models and check/write/promote managed semantic drafts | `models:read`, `pipelines:write` |
-| `GovernanceService` | Contracts, data products, certifications, runs, dictionary, registry lineage and impact | `contracts:read`, `lineage:read` |
+| `GovernanceService` | Contracts, data products, certifications, control totals, runs, dictionary, registry lineage and impact | `contracts:read`, `control_totals:read`, `lineage:read` |
 | `QualityService` | Derived checks, report history, incident listing and transitions | `contracts:read`, `incidents:write` |
 | `AgentService` | Conversational queries and builder-agent requests with allowlisted results | `query:execute`, `pipelines:write` |
 | `ExecutionService` | Lazy runtime session, background jobs, cancellation, logs, bounded results | `execute:run` |
@@ -137,6 +137,8 @@ the core runtime.
 | `/catalog` and `POST /semantic/check` | `models:read` |
 | `POST /semantic/query` and `POST /agents/ask` | `query:execute` |
 | contracts, data products, certifications, quality history/check definitions, incident reads | `contracts:read` |
+| `GET /certifications/{dataset}/totals` | `control_totals:read` |
+| `POST /certifications/{dataset}/verify` | `contracts:read` |
 | lineage and dictionary | `lineage:read` |
 | incident acknowledge/assign/resolve | `incidents:write` |
 | `/session` and `/jobs` | `execute:run` |
@@ -144,6 +146,33 @@ the core runtime.
 Service errors have stable HTTP mappings. Unknown resources are not exposed as
 raw Python exceptions; the explicit service error hierarchy determines the
 public status and response code.
+
+### Certified control totals
+
+`GET /certifications/{dataset}/totals` returns a JSON object mapping every
+expected entity to its total, including zero. The local operator has the
+`control_totals:read` scope. The MCP interface exposes neither operation.
+
+`POST /certifications/{dataset}/verify` accepts the observed mapping directly as
+its JSON body, for example `{"A": 2, "B": 1}`. Keys must be unique declared
+entities and values must be non-negative integers. Omitting an expected entity
+or giving a different count yields `partial`. A successful comparison returns
+only `dataset`, `certified_at` (ISO timestamp) and `verdict` (`complete` or
+`partial`). The API returns HTTP 413 if the body exceeds 64 KiB or contains
+more entries than expected entities. Other invalid observations return HTTP 400,
+an absent scope returns 403, and unavailable certified counts return 503.
+The service allows five comparisons per subject, dataset and promoted run.
+Further comparisons return HTTP 429 with code `verification_budget_exhausted`.
+
+```sh
+skifer certification totals reports.revenu_net
+skifer certification verify reports.revenu_net --observed observed.json
+```
+
+The commands use the configured provider’s certification store or the local
+`.skifer_certification.db`. Use `--store PATH` for an explicit SQLite store.
+Exit codes are 0 for totals or a complete match, 3 for a partial match, 1 for
+an error and 2 for incorrect command usage.
 
 ## Async execution
 

@@ -26,7 +26,7 @@ from skifer.observability.certification import ContractDefinition, canonicalize_
 from skifer.observability.odcs import OdcsExport, export_odcs_31
 from skifer.observability.certification_store import (
     CertificationStore, DeltaCertificationStore, RunEvent, SqliteCertificationStore, StoredCheckResult,
-    default_certification_store,
+    default_certification_store, get_certified_provenance,
 )
 from skifer.observability.incidents import Incident, IncidentStatus
 from skifer.observability.publication import PublicationRun, RunState, start_publication_run
@@ -72,6 +72,7 @@ __all__ = [
     "AuditReport", "MetricKey", "PipelineAudit", "audit_project",
     "ContractDefinition", "canonicalize_contract", "OdcsExport", "export_odcs_31",
     "CertificationStore", "DeltaCertificationStore", "RunEvent", "SqliteCertificationStore", "StoredCheckResult", "default_certification_store", "UcSyncResult", "mirror_certification",
+    "get_certified_provenance",
     "Incident", "IncidentStatus",
     "PublicationRun", "RunState", "start_publication_run",
     "QuarantineResult", "quarantine_staging",

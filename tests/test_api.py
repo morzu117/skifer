@@ -560,3 +560,59 @@ def test_connect_refuses_external_config_before_factory(tmp_path, monkeypatch):
         assert client.get("/session").json() is None
     open_spy.assert_not_called()
     assert not marker.exists()
+
+
+def test_control_totals_routes_enforce_scopes_and_redact_input(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from tests.test_services_governance import control_totals_store
+
+    control_totals_store(tmp_path / ".skifer_certification.db").close()
+    scope = "contracts:read"
+    client = TestClient(create_app(str(tmp_path), context_provider=lambda _: RequestContext(
+        "reader", frozenset({scope}), "local", TraceContext())))
+    path = "/certifications/gold.fact"
+    assert client.get(path + "/totals?scopes=control_totals:read").status_code == 403
+    for observed, verdict in [({"A": 654321, "B": 0}, "complete"), ({}, "partial")]:
+        result = client.post(path + "/verify", json=observed)
+        assert result.status_code == 200 and result.json() == {
+            "dataset": "gold.fact", "verdict": verdict, "certified_at": "2026-12-17T00:00:00+00:00",
+        }
+        assert "654321" not in result.text
+    for invalid in [b'{"X":654321}', b'[654321]', b'{"A":654321,"A":654321}', b'{654321']:
+        result = client.post(path + "/verify", content=invalid)
+        assert result.status_code == 400
+        assert "654321" not in result.text
+    result = client.post(path + "/verify", json={"A": 0, "B": 0, "private654321": 0})
+    assert result.status_code == 413
+    assert "654321" not in result.text
+    for _ in range(3):
+        assert client.post(path + "/verify", json={}).status_code == 200
+    result = client.post(path + "/verify", json={"A": 654321})
+    assert result.status_code == 429
+    assert result.json()["code"] == "verification_budget_exhausted"
+    assert "654321" not in result.text
+    scope = "control_totals:read"
+    assert client.get(path + "/totals").json() == {"A": 654321, "B": 0}
+    assert client.post(path + "/verify", json={}).status_code == 403
+
+
+def test_verify_limits_stream_before_decoding_json(tmp_path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from unittest.mock import Mock
+    from skifer.services import governance
+    from tests.test_services_governance import control_totals_store
+
+    control_totals_store(tmp_path / ".skifer_certification.db").close()
+    decoder = Mock(wraps=governance.parse_observed_counts)
+    monkeypatch.setattr(governance, "parse_observed_counts", decoder)
+    path = "/certifications/gold.fact/verify"
+    at_limit = b"{}".ljust(64 * 1024)
+    with TestClient(create_app(str(tmp_path))) as client:
+        assert client.post(path, content=at_limit).status_code == 200
+        decoder.reset_mock()
+        response = client.post(path, content=iter([at_limit, b"x"]))
+        assert response.status_code == 413
+        assert response.json()["message"] == "Observation body too large."
+        decoder.assert_not_called()

@@ -101,6 +101,14 @@ and the entities must share a calendar (R9). In either mode, a currency metric
 must match the common entity currency or declare a conversion to its own
 currency (R10). The Atlas view performs the declared conversion.
 
+During certified publication on DuckDB and Spark, each entity listed in
+`contract.completeness.expected_entities` must occur in the staged output.
+A missing entity quarantines the run. The local governance service sums each
+entity’s recorded period counts from the last promotion. Direct reads require
+`control_totals:read`. A reader with `contracts:read` can compare observed counts
+and receive the dataset, certification time and a `complete` or `partial` verdict.
+See [HTTP routes and CLI usage](services_and_api.md#certified-control-totals).
+
 An Atlas model that declares `completeness` uses the row counts from its physical
 dataset's last promoted run. The gate checks the expected entities and observed
 periods selected by the query. A pair needs at least

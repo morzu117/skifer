@@ -80,10 +80,22 @@ la cible. Le connecteur fournit sa version de moteur à la publication et à
 la requête. En l’absence de méthode `engine_version()`, la valeur comparée est
 `unpinned`.
 
-Le gate compare l’export courant à la définition identifiée par le hash du
-certificat. Une empreinte différente, manquante ou illisible déclenche
+La provenance certifiée expose `digest`, `level` et `target`, ainsi que les
+identifiants relevés lors du calcul de l’empreinte.
+
+| Champ | Valeur certifiée |
+|---|---|
+| `atlas_commit` | SHA du commit Atlas (40 caractères hexadécimaux). |
+| `exporter` | Nom et version de l’exporteur, accessibles par `.name` et `.version`. |
+| `definitions` | Tuple trié par KPI de tuples `(kpi, version, sha256, path)`. La version conserve son type du manifeste, entier ou chaîne. |
+| `artifacts` | Tuple trié par chemin de tuples `(path, role, sha256)` pour tous les artefacts de l’export. |
+| `engine_version` | Version fournie par le connecteur à la publication, ou `unpinned`. |
+
+Le gate compare l’empreinte courante au `digest` de la définition identifiée
+par le hash du certificat. Une différence, une provenance mal formée ou un
+ancien certificat limité à `digest`, `level` et `target` déclenche
 `PROVENANCE_CHANGED`. La preuve indique le niveau et la cible enregistrés
-pour chaque source certifiée.
+pour chaque source certifiée. Un contrat sans provenance conserve son hash historique.
 
 ## Règles entre fichiers
 
@@ -127,6 +139,22 @@ L'additivité est aussi protégée hors de ce contrat :
 `non_additive_dimensions`, et le planner exige que ces dimensions soient groupées
 ou épinglées. Depuis 51.7, un modèle marqué Atlas sans `additivity` explicite est
 refusé au chargement.
+
+À la publication sur DuckDB ou Spark, le contrôle critique de présence utilise
+les entités attendues du pont. Une entité sans ligne sur l’ensemble de la table
+déclenche la quarantaine. Le total de contrôle de chaque entité additionne ses
+comptes par période du dernier run promu, zéros compris. Leur lecture directe
+exige `control_totals:read`. Avec `contracts:read`, le lecteur peut fournir
+un objet JSON associant ses entités à des entiers positifs ou nuls. Une entité
+inconnue est une erreur. La vérification rend `dataset`, `certified_at` et
+`verdict`. Le verdict vaut `complete` si chaque entité attendue figure dans
+l’observation avec le compte exact, et `partial` sinon. Des comptes certifiés
+absents ou illisibles produisent une erreur.
+Le service accepte cinq comparaisons par sujet, dataset et run promu. Ces essais
+peuvent encore confirmer une hypothèse sur les totaux. Toute exposition distante de
+`verify` exige le maintien du budget et une authentification forte du sujet.
+Le corps JSON de l’API est limité à 64 Kio et le nombre d’entrées au nombre
+d’entités attendues.
 
 À la requête, le moteur applique `completeness` aux couples entité/période
 sélectionnés. Le compte du dernier run promu doit atteindre

@@ -64,6 +64,14 @@ refuses an absent exact scope.
 creates a request context from a static local scope set. It rejects
 `certification_override`; authority is never read from a request body or header.
 
+### Certified control totals
+
+`GovernanceService.get_control_totals(ctx, dataset)` requires `control_totals:read`
+and returns the mapping of expected entities to certified totals.
+`GovernanceService.verify_control_totals(ctx, dataset, observed)` requires
+`contracts:read` and returns the dataset, verdict and certification timestamp.
+See [CLI and HTTP reference](services_and_api.md#certified-control-totals).
+
 ### Service container
 
 ```python

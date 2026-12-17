@@ -751,6 +751,17 @@ def main() -> None:
         default=".skifer_certification.db",
     )
 
+    certification_parser = subparsers.add_parser("certification", help="Read or verify certified control totals.")
+    certification_commands = certification_parser.add_subparsers(dest="certification_command", required=True)
+    totals_parser = certification_commands.add_parser("totals", help="Read certified totals by entity.")
+    verify_parser = certification_commands.add_parser("verify", help="Compare observed counts to certified totals.")
+    for command in (totals_parser, verify_parser):
+        command.add_argument("dataset", metavar="DATASET")
+        source = command.add_mutually_exclusive_group()
+        source.add_argument("--store", metavar="PATH", help="Read a local SQLite certification store.")
+        source.add_argument("--config", metavar="PATH", help="Use the configured project binding.")
+    verify_parser.add_argument("--observed", type=Path, required=True, metavar="FILE.json")
+
     atlas_parser = subparsers.add_parser("atlas", help="Validate Atlas exports.")
     atlas_commands = atlas_parser.add_subparsers(required=True)
     check_export_parser = atlas_commands.add_parser("check-export", help="Check an atlas-export/v1 directory.")
@@ -823,6 +834,8 @@ def main() -> None:
         sys.exit(run_candidates_command(args))
     elif args.command == "incidents":
         _run_incidents(args)
+    elif args.command == "certification":
+        sys.exit(run_certification_command(args))
     elif args.command == "atlas":
         sys.exit(run_atlas_check_export(args.directory, as_json=args.json))
     elif args.command == "contract":
@@ -2445,6 +2458,40 @@ def run_adaptive_command(args: argparse.Namespace, *, workflow=None) -> int:
         # class name retains a useful failure category without disclosing them.
         print(f"[adaptive] Command failed ({type(exc).__name__}).", file=sys.stderr)
         return ADAPTIVE_EXIT_ERROR
+
+
+def run_certification_command(args: argparse.Namespace) -> int:
+    from skifer.observability.certification_store import SqliteCertificationStore
+    from skifer.services.context import AgentReadyDataError
+    from skifer.services.governance import GovernanceService, parse_observed_counts
+    from skifer.services.identity import local_request_context
+
+    try:
+        with contextlib.ExitStack() as resources:
+            binding = None
+            if args.store is None:
+                binding, _, _ = resources.enter_context(open_cli_binding(args, legacy_runtime=False))
+            if binding is None:
+                store = SqliteCertificationStore(args.store or ".skifer_certification.db")
+                resources.callback(store.close)
+            else:
+                store = binding.certification_store
+            service = GovernanceService(store)
+            ctx = local_request_context()
+            if args.certification_command == "verify":
+                observed = parse_observed_counts(args.observed.read_bytes())
+                result = service.verify_control_totals(ctx, args.dataset, observed)
+                code = 0 if result["verdict"] == "complete" else 3
+            else:
+                result = service.get_control_totals(ctx, args.dataset)
+                code = 0
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        return code
+    except AgentReadyDataError as exc:
+        print(str(exc), file=sys.stderr)
+    except Exception:
+        print("Could not read the certification store or observations.", file=sys.stderr)
+    return 1
 
 
 def _local_incidents_context():

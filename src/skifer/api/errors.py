@@ -14,10 +14,13 @@ from skifer.services import (
     ScopeDenied,
     SerializationError,
 )
+from skifer.services.governance import ObservationTooLarge, VerificationBudgetExhausted
 
 
 _ERROR_TABLE: tuple[tuple[type, int, str], ...] = (
     (ScopeDenied, 403, "scope_denied"),
+    (VerificationBudgetExhausted, 429, VerificationBudgetExhausted.code),
+    (ObservationTooLarge, 413, "observation_too_large"),
     (LimitExceeded, 400, "limit_exceeded"),
     (InvalidCursor, 400, "invalid_cursor"),
     (InvalidRequest, 400, "invalid_request"),

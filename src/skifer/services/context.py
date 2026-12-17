@@ -18,6 +18,7 @@ _CONSUMER_SCOPE_ALLOWLIST: frozenset[str] = frozenset()
 CERTIFICATION_OVERRIDE_SCOPE = "certification_override"
 SCOPE_MODELS_READ = "models:read"
 SCOPE_CONTRACTS_READ = "contracts:read"
+SCOPE_CONTROL_TOTALS_READ = "control_totals:read"
 SCOPE_LINEAGE_READ = "lineage:read"
 SCOPE_QUERY_EXECUTE = "query:execute"
 SCOPE_PROJECT_READ = "project:read"
@@ -31,6 +32,7 @@ NAMED_SCOPES: frozenset[str] = frozenset(
     {
         SCOPE_MODELS_READ,
         SCOPE_CONTRACTS_READ,
+        SCOPE_CONTROL_TOTALS_READ,
         SCOPE_LINEAGE_READ,
         SCOPE_QUERY_EXECUTE,
         SCOPE_PROJECT_READ,
@@ -142,6 +144,7 @@ __all__ = [
     "CERTIFICATION_OVERRIDE_SCOPE",
     "SCOPE_MODELS_READ",
     "SCOPE_CONTRACTS_READ",
+    "SCOPE_CONTROL_TOTALS_READ",
     "SCOPE_LINEAGE_READ",
     "SCOPE_QUERY_EXECUTE",
     "SCOPE_PROJECT_READ",

@@ -29,6 +29,14 @@
       "GET"
     ],
     [
+      "/certifications/{dataset}/totals",
+      "GET"
+    ],
+    [
+      "/certifications/{dataset}/verify",
+      "POST"
+    ],
+    [
       "/config",
       "GET"
     ],
@@ -196,6 +204,8 @@
     "/catalog/{key}",
     "/certifications/{dataset}",
     "/certifications/{dataset}/history",
+    "/certifications/{dataset}/totals",
+    "/certifications/{dataset}/verify",
     "/config",
     "/contracts/{contract_id}",
     "/contracts/{contract_id}/{version}",
