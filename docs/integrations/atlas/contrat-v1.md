@@ -128,6 +128,17 @@ L'additivité est aussi protégée hors de ce contrat :
 ou épinglées. Depuis 51.7, un modèle marqué Atlas sans `additivity` explicite est
 refusé au chargement.
 
+À la publication sur DuckDB ou Spark, le contrôle critique de présence utilise
+les entités attendues du pont. Une entité sans ligne sur l’ensemble de la table
+déclenche la quarantaine. Le total de contrôle de chaque entité additionne ses
+comptes par période du dernier run promu, zéros compris. Leur lecture directe
+exige `control_totals:read`. Avec `contracts:read`, le lecteur peut fournir
+un objet JSON associant ses entités à des entiers positifs ou nuls. Une entité
+inconnue est une erreur. La vérification rend `dataset`, `certified_at` et
+`verdict`. Le verdict vaut `complete` si chaque entité attendue figure dans
+l’observation avec le compte exact, et `partial` sinon. Des comptes certifiés
+absents ou illisibles produisent une erreur.
+
 À la requête, le moteur applique `completeness` aux couples entité/période
 sélectionnés. Le compte du dernier run promu doit atteindre
 `ceil(threshold × rows_per_entity_period)`. Le lendemain de la fin de période à

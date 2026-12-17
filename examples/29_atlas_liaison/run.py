@@ -23,6 +23,7 @@ from skifer.observability.certified_publisher import publish_certified
 from skifer.semantic.access_policy import SemanticAccessDenied
 from skifer.semantic.resolver import QueryResolver, SemanticQuery, SemanticQueryError
 from skifer.semantic.semantic import SemanticEngine
+from skifer.services import GovernanceService, LocalIdentity, SCOPE_CONTRACTS_READ
 from skifer_duckdb import DuckDBConnector
 
 
@@ -183,10 +184,25 @@ def check_certified_revenue(connector, delivery, models):
         assert publication.state == "PROMOTED"
         assert certificate.run_id == publication.run.run_id
         assert certificate.certified_at.date() == publication_time.date()
-        check, = store.get_check_results(certificate.run_id)
+        check, = (c for c in store.get_check_results(certificate.run_id) if c.check_type == "RowsPerEntityPeriodCheck")
         assert (check.check_type, check.status) == ("RowsPerEntityPeriodCheck", "PASS")
         print(f"{PUBLISHED_REVENUE} {publication.state} · {check.check_type} {check.status.value}"
               f" · certificat du {certificate.certified_at.date()}")
+
+        governance = GovernanceService(store)
+        operator = LocalIdentity.resolve().to_request_context()
+        totals = governance.get_control_totals(operator, PUBLISHED_REVENUE)
+        assert totals == {"A": 2, "B": 1}
+        print(f"Totaux opérateur · A = {totals['A']}, B = {totals['B']}")
+        observer = LocalIdentity.resolve(scopes=frozenset({SCOPE_CONTRACTS_READ})).to_request_context()
+        observed = dict(connector.connection.execute(
+            "SELECT entite, COUNT(*) FROM reports.revenu_net GROUP BY entite"
+        ).fetchall())
+        for sample, expected in [(observed, "complete"), ({"A": observed["A"]}, "partial")]:
+            verdict = governance.verify_control_totals(observer, PUBLISHED_REVENUE, sample)
+            assert verdict == {"dataset": PUBLISHED_REVENUE, "verdict": expected,
+                               "certified_at": certificate.certified_at.isoformat()}
+            print(f"Vérification lecteur · {verdict['verdict']}")
 
         reader = PublishedRevenueReader(connection=connector.connection)
         environment = {"semantic_certification_policy": "warn"}

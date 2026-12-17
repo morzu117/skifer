@@ -527,6 +527,43 @@ def _stored_actual_value(result: CheckResult) -> str | None:
     return str(result.actual_value) if result.actual_value is not None else None
 
 
+def _encoded_entities(entities):
+    # Hex literals preserve arbitrary entity strings across both SQL parsers.
+    return ", ".join(f"('{e.encode('utf-8').hex()}')" for e in entities)
+
+
+@dataclass
+class ExpectedEntitiesCheck(DataContract):
+    """Test presence across the entire stage, independently of period closure."""
+
+    severity: str = "critical"
+    entity_column: str = ""
+    expected_entities: list[str] = field(default_factory=list)
+
+    def _measure(self, fqn, dialect, fetch):
+        try:
+            sql = render(f"""
+                SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE 0 END AS all_present
+                FROM VALUES {_encoded_entities(self.expected_entities)} AS expected(encoded)
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM {quote_fqn(fqn)} AS stage
+                    WHERE CAST(stage.{quote_ident(self.entity_column)} AS STRING)
+                          = DECODE(UNHEX(expected.encoded), 'UTF-8')
+                )
+            """, dialect)
+            present = _integer_scalar(fetch(sql))
+            if present not in (0, 1):
+                raise ValueError
+        except Exception:
+            return CheckResult(self, CheckStatus.ERROR, severity=self.severity,
+                               message="Expected entity presence unavailable.")
+        return CheckResult(self, passed=bool(present), severity=self.severity,
+                           message="Expected entities present." if present else "Expected entities missing.")
+
+    def evaluate(self, backend, fqn: str) -> CheckResult:
+        return self._measure(fqn, "databricks", lambda sql: backend.sql(sql).collect())
+
+
 @dataclass
 class RowsPerEntityPeriodCheck(DataContract):
     """Count the immutable stage in SQL and retain only one bounded JSON scalar."""
@@ -537,9 +574,8 @@ class RowsPerEntityPeriodCheck(DataContract):
     _max_pairs: ClassVar[int] = 10_000
 
     def _query(self, fqn, dialect):
-        # Hex literals preserve arbitrary entity strings across both SQL parsers.
         entities = self.expected_entities[:self._max_pairs + 1]
-        values = ", ".join(f"('{e.encode('utf-8').hex()}')" for e in entities)
+        values = _encoded_entities(entities)
         entity = quote_ident(self.entity_column)
         period = quote_ident(self.period_column)
         # One excess period suffices to prove overflow, even if its only
@@ -594,7 +630,7 @@ class RowsPerEntityPeriodCheck(DataContract):
 def require_portable_checks(contracts: Iterable[DataContract]) -> None:
     """Validate the complete extracted contract list before staging."""
     for check in contracts:
-        if type(check) not in (NullCheck, VolumeCheck, RowsPerEntityPeriodCheck):
+        if type(check) not in (NullCheck, VolumeCheck, RowsPerEntityPeriodCheck, ExpectedEntitiesCheck):
             name = getattr(check, "name", None) or type(check).__name__
             raise ValueError(f"Certified publication does not support check '{name}'")
 
@@ -602,7 +638,7 @@ def require_portable_checks(contracts: Iterable[DataContract]) -> None:
 def evaluate_with_connector(check: DataContract, connector, fqn: str) -> CheckResult:
     """Evaluate a portable check on the supplied physical table."""
     require_portable_checks((check,))
-    if isinstance(check, RowsPerEntityPeriodCheck):
+    if isinstance(check, (RowsPerEntityPeriodCheck, ExpectedEntitiesCheck)):
         def fetch(sql):
             result = connector.execute_sql_with_metadata(sql)
             return connector.fetch_rows(result.dataframe, limit=1)

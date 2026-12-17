@@ -113,6 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.16 — Certified DuckDB and Spark publications quarantine the stage if any entity declared in `contract.completeness` is missing. The local API and CLI read per-entity totals from the last promotion with `control_totals:read`. Readers with `contracts:read` can submit observed counts and receive a `complete` or `partial` verdict.
+
 - Plan 51.15 — Certified Atlas publications bind the verified export, build level, target dialect and execution engine version to the stored contract. Queries recheck this provenance before SQL and report `PROVENANCE_CHANGED` on drift. Evidence names each certified source’s build level and target.
 
 - Plan 51.6 C — Projects can add foreign entities and joins to a delivered semantic model in a sibling `<stem>.extend.yaml`. The engine reloads edited extensions on model access, and `skifer semantic validate --schema` checks the extension with its model and any supplied join targets.

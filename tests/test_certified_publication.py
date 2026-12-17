@@ -2451,12 +2451,21 @@ _COMPLETENESS_SOURCE = """SELECT * FROM VALUES
 def _verify_completeness(result, store, target, expected):
     from skifer.observability.alerts import AlertDispatcher
 
-    assert result.state == "PROMOTED"
-    assert store.get_latest_promoted(target).run_id == result.run.run_id
-    assert store.get_certification(target).checks_passed
-    assert store.list_open_incidents(target) == []
-    stored, = store.get_check_results(result.run.run_id)
-    public, = result.report.results
+    checks = {r.check_type: r for r in store.get_check_results(result.run.run_id)}
+    presence = checks["ExpectedEntitiesCheck"]
+    assert presence.severity == "critical" and presence.actual_value is None
+    if expected == []:
+        assert presence.status is CheckStatus.FAIL
+        assert result.state == "QUARANTINED"
+        assert store.get_latest_promoted(target) is None
+    else:
+        assert presence.status is CheckStatus.PASS
+        assert result.state == "PROMOTED"
+        assert store.get_latest_promoted(target).run_id == result.run.run_id
+        assert store.get_certification(target).checks_passed
+        assert store.list_open_incidents(target) == []
+    stored = checks["RowsPerEntityPeriodCheck"]
+    public, _ = result.report.results
     assert public.actual_value is public.expected_value is None
     assert public.message == stored.message
     assert stored.check_type == "RowsPerEntityPeriodCheck" and stored.severity == "warning"
@@ -2468,6 +2477,8 @@ def _verify_completeness(result, store, target, expected):
         assert stored.status is public.status is CheckStatus.PASS
         assert stored.actual_value == json.dumps(expected, separators=(",", ":"), sort_keys=True)
         assert stored.message == "Entity-period counts recorded."
+    if expected == []:  # The critical presence failure is independently alertable.
+        return
     with patch.object(AlertDispatcher, "_send_webhook") as send:
         assert AlertDispatcher().dispatch(result.report, {"webhook_url": "unused"}) == []
         send.assert_not_called()
@@ -2499,9 +2510,28 @@ def test_duckdb_certified_completeness(tmp_path, monkeypatch, limit, empty, expe
                 result = publish_certified(_completeness_pipeline("main.source"), target_fqn=target,
                                            run_id=str(uuid4()), publisher=publisher, monitor=connector,
                                            store=publisher.store)
-            assert fetch.call_count == 1 and fetch.call_args.kwargs == {"limit": 1}
+            assert fetch.call_count == 2
+            assert all(call.kwargs == {"limit": 1} for call in fetch.call_args_list)
             _verify_completeness(result, publisher.store, target, expected)
-            assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (0 if empty else 4,)
+            if empty:
+                assert not connector.table_exists(target)
+            else:
+                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (4,)
+            if expected == _EXPECTED_PERIOD_COUNTS:
+                from skifer.services import GovernanceService, local_request_context
+
+                governance = GovernanceService(publisher.store)
+                ctx = local_request_context()
+                assert governance.get_control_totals(ctx, target) == {"A": 2, "B": 1}
+                connector.execute_sql("DELETE FROM source WHERE entity = 'B'")
+                refused = publish_certified(_completeness_pipeline("main.source"), target_fqn=target,
+                                            run_id=str(uuid4()), publisher=publisher, monitor=connector,
+                                            store=publisher.store)
+                assert refused.state == "QUARANTINED"
+                assert refused.report.results[-1].status is CheckStatus.FAIL
+                assert publisher.store.get_latest_promoted(target).run_id == result.run.run_id
+                assert governance.get_control_totals(ctx, target) == {"A": 2, "B": 1}
+                assert connector.connection.execute("SELECT COUNT(*) FROM main.published").fetchone() == (4,)
 
 
 def test_spark_certified_completeness(spark, publication_target):
@@ -2517,7 +2547,20 @@ def test_spark_certified_completeness(spark, publication_target):
             frame, target, parsed.raw, canonicalize_contract(parsed),
         )
         _verify_completeness(result, store, target, _EXPECTED_PERIOD_COUNTS)
-        historical, = history.get_latest(result.run.staging_fqn).results
+        historical, _ = history.get_latest(result.run.staging_fqn).results
         assert historical.actual_value is None
         assert historical.message == "Entity-period counts recorded."
         assert spark.table(target).count() == 4
+
+        refused = PublicationCoordinator(publisher.backend, monitor, store).publish(
+            frame.where("e <> 'B'"), target, parsed.raw, canonicalize_contract(parsed),
+        )
+        snapshot = store.get_run(refused.run.run_id).quarantine_fqn
+        try:
+            assert refused.state == "QUARANTINED"
+            assert refused.report.results[-1].status is CheckStatus.FAIL
+            assert spark.table(snapshot).count() == 3
+            assert store.get_latest_promoted(target).run_id == result.run.run_id
+            assert spark.table(target).count() == 4
+        finally:
+            spark.sql(f"DROP TABLE IF EXISTS {snapshot}")

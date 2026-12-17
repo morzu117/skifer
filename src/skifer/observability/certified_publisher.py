@@ -61,6 +61,7 @@ class SparkPublicationChecks:
         checks.VolumeCheck, checks.VolumeVariationCheck, checks.SchemaDriftCheck,
         checks.CustomSqlCheck, checks.ViolationCountCheck,
         checks.RowsPerEntityPeriodCheck,
+        checks.ExpectedEntitiesCheck,
     })
 
     @classmethod

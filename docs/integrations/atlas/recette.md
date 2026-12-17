@@ -189,6 +189,20 @@ Janvier seul : ALLOW
 Enforce sans filtre : DENY / INCOMPLETE_PERIOD avant compilation SQL
 ```
 
+### Comparer les lignes visibles au certificat
+
+À l’étape 5, l’opérateur local lit les totaux de `reports.revenu_net`.
+Le lecteur dispose du seul scope `contracts:read`. Le script regroupe les lignes
+publiées par entité, soumet ces observations, puis répète la vérification avec
+la seule observation de A. La réponse identifie le dataset, la date du certificat
+et le verdict. Sortie attendue du script :
+
+```text
+Totaux opérateur · A = 2, B = 1
+Vérification lecteur · complete
+Vérification lecteur · partial
+```
+
 ### Vérifier la provenance du même certificat
 
 Toujours à l’étape 5, `run.py` relit janvier en `enforce`. La preuve retrouve
@@ -226,7 +240,7 @@ décision en jeu.
 | D5 · multi-entités | `union_rows` refuse le total sans entité. La jointure du projet garde A/Nord = 215 et B/Sud = 180. Le test séparé `combine_results` donne 395 pour A+B et NULL pour un groupe auquel manque une entité. | Mode de chaque métrique, dimension entité du modèle racine, périmètre, calendriers, devise ou conversion déclarée. |
 | D6 · sortie Groupe | Sur `single_provider`, `revenu__finance` contient les deux entités. `local_a` est refusée pour B, puis `revenu__local_a` contient 215 après filtrage sur A. | Déclaration de l’audience et filtre du modèle racine. Le moteur recontrôle à la publication. L’opérateur accorde et retire les droits de lecture sur la plateforme. |
 | 51.9 C2 · complétude | Sur la table de revenu certifiée, `warn` sert les trois lignes et nomme février pour A et B. Janvier seul est autorisé. En `enforce`, la requête sans filtre est refusée avant compilation. | Retrouver le contrôle via le `run_id` du certificat DuckDB, puis vérifier les comptes, la fin de période, le fuseau, le délai et la date du certificat. |
-| D9 corrigé · visibilité | C2 vérifie déjà que le compte privé est absent de la preuve et du message. Le contrôle par lecteur « complet / partiel » reste à livrer (51.16–51.17). | Pour cette future recette, réserver le total aux lecteurs autorisés à la liste des entités. Pour les autres, le moteur compare et rend seulement le verdict, sans total ni hash du total. |
+| D9 · visibilité | L’opérateur lit A = 2 et B = 1. Le lecteur obtient `complete`, puis `partial` en omettant B. | Vérifier les scopes, les comptes C1 du dernier run promu et les entités attendues de son contrat. |
 
 Pour vérifier aussi les changements de calendrier et de version du moteur,
 exécuter la suite de provenance. Elle vérifie le refus en `enforce`, les deux
@@ -261,6 +275,6 @@ recette locale ne soumet aucune instruction au warehouse.
 - 51.10 reste à livrer : le filtre d’entité est visible avant l’agrégation
   dans la vue canonique. La parité des vues de deux déclinaisons avec les
   totaux de la comparaison Atlas reste à démontrer.
-- 51.16 et 51.17 restent à livrer pour le contrôle D9 par lecteur et la
-  comparaison dans Atlas de la définition avec la table servie. Fabric reste
+- 51.17 reste à livrer pour la comparaison dans Atlas de la définition
+  avec la table servie. Fabric reste
   hors de l’essai.

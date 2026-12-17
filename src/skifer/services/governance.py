@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 import inspect
@@ -13,6 +14,7 @@ from skifer.observability.certification import (
     ContractDefinition,
     ContractDiff,
     diff_contracts,
+    schema_from_definition,
 )
 from skifer.observability.certification_store import Certification, RunEvent
 from skifer.observability.checks import CheckStatus
@@ -22,7 +24,10 @@ from skifer.observability.metadata_store import (
     MetadataStore,
     MetadataRegistryQuery,
 )
+from skifer.semantic.atlas_manifest import control_totals_for_run
 from skifer.services.context import (
+    InvalidRequest,
+    SCOPE_CONTROL_TOTALS_READ,
     HARD_MAX_PAGE_SIZE,
     RequestContext,
     ResourceNotFound,
@@ -108,6 +113,20 @@ class RegistryColumnSearchView:
                 "sources": list(self.column.sources),
             },
         }
+
+
+def parse_observed_counts(payload: bytes):
+    """Decode observations without reflecting input or collapsing duplicate entities."""
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError
+        return result
+
+    try:
+        return json.loads(payload, object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        raise InvalidRequest("Expected a JSON mapping with unique entity names.") from None
 
 
 class GovernanceService:
@@ -244,6 +263,40 @@ class GovernanceService:
             certified_at=_datetime_text(certification.certified_at, "certified_at"),
             checks_passed=certification.checks_passed,
         )
+
+    def _promoted_totals(self, dataset: str) -> tuple[dict[str, int], str]:
+        # Pin the population, counts and timestamp to the same promotion.
+        try:
+            run = self._store.get_latest_promoted(dataset)
+            if run is None or run.dataset != dataset or run.state != "PROMOTED":
+                raise ValueError
+            definition = self._store.get_contract_by_hash(run.contract_id, run.definition_hash)
+            population = schema_from_definition(definition).contract_completeness
+            if population is None or run.occurred_at.utcoffset() is None:
+                raise ValueError
+            totals = control_totals_for_run(self._store, run, population.expected_entities)
+            return totals, run.occurred_at.isoformat()
+        except Exception:
+            # Store and decoder exceptions can contain private values.
+            raise ResourceUnavailable("Certified control totals unavailable.") from None
+
+    def get_control_totals(self, ctx: RequestContext, dataset: str) -> dict[str, int]:
+        require_scope(ctx, SCOPE_CONTROL_TOTALS_READ)
+        totals, _ = self._promoted_totals(dataset)
+        return totals
+
+    def verify_control_totals(self, ctx: RequestContext, dataset: str, observed: Mapping) -> dict:
+        require_scope(ctx, SCOPE_CONTRACTS_READ)
+        if not isinstance(observed, Mapping) or any(
+            not isinstance(entity, str) or type(count) is not int or count < 0
+            for entity, count in observed.items()
+        ):
+            raise InvalidRequest("Expected a mapping of entities to non-negative integer counts.")
+        totals, certified_at = self._promoted_totals(dataset)
+        if observed.keys() - totals.keys():
+            raise InvalidRequest("Observation contains an undeclared entity.")
+        return {"dataset": dataset, "verdict": "complete" if totals == observed else "partial",
+                "certified_at": certified_at}
 
     def read_quarantine(
         self, ctx: RequestContext, dataset: str, limit: int = 50

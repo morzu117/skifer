@@ -287,6 +287,16 @@ errors. Every date bound must parse as `YYYY-MM-DD` before reaching the SQL.
 Filter values are literals, not SQL: strings are injection-checked, numbers and booleans render as-is,
 and any other type — including a list or mapping smuggled in as a scalar — is refused by name.
 
+### Certified control totals (Plan 51.16)
+
+DuckDB and Spark quarantine a certified publication if an entity declared in
+`contract.completeness` is absent. `skifer certification totals DATASET` requires
+`control_totals:read`, granted to the local operator. `skifer certification verify
+DATASET --observed FILE.json` requires `contracts:read` and compares observations
+to the last promotion. It returns only the dataset, certification timestamp and
+`complete` or `partial`. Exit codes are 0 (totals or complete), 3 (partial),
+1 (error) and 2 (usage).
+
 ### Semantic evidence (Plan 29, feature 4)
 `query()` still returns a DataFrame; `query_with_evidence()` returns `SemanticResult`
 (DataFrame + `SemanticEvidence`). **One execution source**: `query()` delegates — two parallel paths

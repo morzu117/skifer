@@ -82,6 +82,14 @@ les lignes de la requête et signale `INCOMPLETE_PERIOD` dans la preuve et la
 provenance. `enforce` refuse la requête et `supervised` demande une revue
 humaine. En `off`, le moteur ne consulte pas le store.
 
+Sur DuckDB et Spark, `ExpectedEntitiesCheck` exige aussi que chaque entité
+attendue ait au moins une ligne dans la sortie du pont, toutes périodes
+confondues. Une entité absente place la publication en quarantaine.
+L’opérateur local peut lire la somme par entité avec `skifer certification totals DATASET`
+(scope `control_totals:read`). Un lecteur disposant de `contracts:read` peut
+soumettre ses observations et obtenir le verdict décrit dans la
+[recette](recette.md#comparer-les-lignes-visibles-au-certificat).
+
 ## 1. Nommer et vérifier la relation de sortie
 
 Le document `revenu-net` décrit les factures validées, le calcul

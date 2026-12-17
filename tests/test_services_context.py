@@ -32,6 +32,7 @@ def test_named_scopes_exact_set():
         {
             "models:read",
             "contracts:read",
+            "control_totals:read",
             "lineage:read",
             "query:execute",
             "project:read",

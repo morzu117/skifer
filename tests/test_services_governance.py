@@ -350,3 +350,83 @@ def test_store_missing_method_unavailable():
         GovernanceService(object()).get_contract(
             _context(SCOPE_CONTRACTS_READ), "orders", "1.0.0"
         )
+
+
+def control_totals_store(path, records=None, status=CheckStatus.PASS):
+    """A C1 certificate predating the presence check, including a zero total."""
+    from skifer.observability.certification import canonicalize_contract
+    from skifer.observability.certification_store import SqliteCertificationStore
+    parsed = parse_to_ir(parse_schema("""
+data_product: {id: product, version: 1.0.0}
+tables: [{name: source}]
+select_final: [[e, e], [p, p]]
+contract:
+  output: {e: {}, p: {}}
+  completeness: {entity_column: e, period_column: p, expected_entities: [A, B]}
+"""))
+    definition = canonicalize_contract(parsed)
+    store = SqliteCertificationStore(str(path))
+    store.register_contract(definition)
+    at = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    store.append_run_event(RunEvent("event", "run", "gold.fact", "PROMOTED", "product",
+                                    "1.0.0", definition.definition_hash, at, target_fqn="gold.fact"))
+    if records is None:
+        records = json.dumps([
+            {"entity": e, "period": p, "rows": n}
+            for e, counts in [("A", [600000, 54321]), ("B", [0, 0])]
+            for p, n in zip(["jan", "feb"], counts)
+        ])
+    if records != "missing":
+        store.append_check_results([StoredCheckResult(
+            "check", "run", "RowsPerEntityPeriodCheck", ContractScope.DATASET, "warning",
+            status, records, None, "",
+        )])
+    return store
+
+
+def test_control_totals_and_reader_verdict(tmp_path):
+    from contextlib import closing
+    from skifer.services import InvalidRequest, SCOPE_CONTROL_TOTALS_READ
+
+    reader = _context(SCOPE_CONTRACTS_READ)
+    operator = _context(SCOPE_CONTROL_TOTALS_READ)
+    dataset = "gold.fact"
+    with closing(control_totals_store(tmp_path / "store.db")) as store:
+        service = GovernanceService(store)
+        assert service.get_control_totals(operator, dataset) == {"A": 654321, "B": 0}
+        with pytest.raises(ScopeDenied):
+            service.get_control_totals(reader, dataset)
+        with pytest.raises(ScopeDenied):
+            service.verify_control_totals(operator, dataset, {})
+        for observed, verdict in [
+            ({"A": 654321, "B": 0}, "complete"), ({"A": 654320, "B": 0}, "partial"),
+            ({"A": 654322, "B": 0}, "partial"), ({"A": 654321}, "partial"), ({}, "partial"),
+        ]:
+            response = service.verify_control_totals(reader, dataset, observed)
+            assert response == {"dataset": dataset, "verdict": verdict, "certified_at": "2026-12-17T00:00:00+00:00"}
+            assert all(str(n) not in json.dumps(response) for n in (654320, 654321, 654322))
+        for observed in [{"unknown654321": 654321}, {"A": -654321}, {"A": True}, {"A": "654321"},
+                         {"A": 654321.0}, {"A": [654321]}, [654321]]:
+            with pytest.raises(InvalidRequest) as exc:
+                service.verify_control_totals(reader, dataset, observed)
+            assert "654321" not in str(exc.value)
+
+
+@pytest.mark.parametrize(("records", "status"), [
+    ("missing", "PASS"), ("[]", "PASS"), ("[654321", "PASS"),
+    ('[{"entity":"A","period":"jan","rows":654321}]', "PASS"),
+    ('[{"entity":"A","period":"jan","rows":654321},{"entity":"A","period":"jan","rows":654321}]', "PASS"),
+    (None, "ERROR"), (None, "SKIPPED"),
+])
+def test_unreadable_promoted_counts_refuse_without_values(tmp_path, records, status):
+    from contextlib import closing
+    from skifer.services import LocalIdentity
+
+    ctx = LocalIdentity("operator").to_request_context()
+    with closing(control_totals_store(tmp_path / "store.db", records, CheckStatus(status))) as store:
+        service = GovernanceService(store)
+        for action in (lambda: service.get_control_totals(ctx, "gold.fact"),
+                       lambda: service.verify_control_totals(ctx, "gold.fact", {"A": 654321})):
+            with pytest.raises(ResourceUnavailable, match="Certified control totals unavailable") as exc:
+                action()
+            assert "654321" not in str(exc.value)

@@ -560,3 +560,29 @@ def test_connect_refuses_external_config_before_factory(tmp_path, monkeypatch):
         assert client.get("/session").json() is None
     open_spy.assert_not_called()
     assert not marker.exists()
+
+
+def test_control_totals_routes_enforce_scopes_and_redact_input(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    from tests.test_services_governance import control_totals_store
+
+    control_totals_store(tmp_path / ".skifer_certification.db").close()
+    scope = "contracts:read"
+    client = TestClient(create_app(str(tmp_path), context_provider=lambda _: RequestContext(
+        "reader", frozenset({scope}), "local", TraceContext())))
+    path = "/certifications/gold.fact"
+    assert client.get(path + "/totals?scopes=control_totals:read").status_code == 403
+    for observed, verdict in [({"A": 654321, "B": 0}, "complete"), ({}, "partial")]:
+        result = client.post(path + "/verify", json=observed)
+        assert result.status_code == 200 and result.json() == {
+            "dataset": "gold.fact", "verdict": verdict, "certified_at": "2026-12-17T00:00:00+00:00",
+        }
+        assert "654321" not in result.text
+    for invalid in [b'{"X":654321}', b'[654321]', b'{"A":654321,"A":654321}', b'{654321']:
+        result = client.post(path + "/verify", content=invalid)
+        assert result.status_code == 400
+        assert "654321" not in result.text
+    scope = "control_totals:read"
+    assert client.get(path + "/totals").json() == {"A": 654321, "B": 0}
+    assert client.post(path + "/verify", json={}).status_code == 403

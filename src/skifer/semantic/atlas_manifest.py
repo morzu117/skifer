@@ -339,6 +339,19 @@ def _read_period_counts(store, certification):
     return counts, periods, readable
 
 
+def control_totals_for_run(store, promoted_run, expected_entities) -> dict[str, int]:
+    """Sum the C1 matrix only if it covers the entire declared population."""
+    counts, periods, readable = _read_period_counts(store, promoted_run)
+    totals = dict.fromkeys(expected_entities, 0)
+    if not readable or len(counts) != len(totals) * len(periods):
+        raise ValueError("Certified entity-period counts unavailable.")
+    for (entity, _), rows in counts.items():
+        if entity not in totals:
+            raise ValueError("Certified entity-period counts unavailable.")
+        totals[entity] += rows
+    return totals
+
+
 def _members(predicate):
     value = predicate.get("value")
     return value if predicate.get("operator") == "in" and isinstance(value, list) else [value]
