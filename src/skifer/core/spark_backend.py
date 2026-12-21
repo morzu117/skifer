@@ -1443,6 +1443,8 @@ class SparkBackend:
         # Group a struct so even a source key named "count" remains unambiguous.
         if not keys:
             return int(frame.limit(2).count() > 1)
+        for name in keys:
+            frame = frame.where(frame[name].isNotNull())
         key = F.struct(*[frame[name] for name in keys]).alias("_skifer_key")
         return frame.groupBy(key).count().where(F.col("count") > 1).count()
 

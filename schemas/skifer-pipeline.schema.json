@@ -1087,6 +1087,29 @@
               ]
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "check": {
+                "const": "required"
+              }
+            },
+            "required": [
+              "check"
+            ]
+          },
+          "then": {
+            "properties": {
+              "cardinality": {
+                "enum": [
+                  "one_to_one",
+                  "many_to_one",
+                  "one_to_many"
+                ]
+              }
+            }
+          }
         }
       ],
       "properties": {

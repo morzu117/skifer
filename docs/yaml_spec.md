@@ -626,9 +626,10 @@ SemanticEngine.update_catalog("semantic_models", catalog_entry)
 
 `keys: [[mois, mois], [entite, entite]]` déclare les paires de colonnes dans l’ordre.
 La forme compacte à une clé reste valide. La cardinalité accepte `one_to_one`,
-`many_to_one`, `one_to_many` et `many_to_many`. Avec `check: required`, chaque
-source déclarée « one » est contrôlée après résolution, filtres et projection.
-Les groupes de clés répétées (y compris les clés nulles) sont comptés avant publication.
+`many_to_one`, `one_to_many` et `many_to_many`. Un `check: required` exige au moins un côté « one ».
+Chaque côté « one » est contrôlé après résolution, filtres et projection.
+Le contrôle compte les groupes de clés répétées avant publication et ignore
+toute ligne dont une des clés est NULL.
 Le défaut est `none`. Le streaming ne permet pas de vérifier une unicité globale
 avant la première écriture et refuse `required`.
 

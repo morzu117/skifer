@@ -29,6 +29,19 @@ def test_load_refusals(opts, error):
         pipeline(**opts)
 
 
+def test_many_to_many_cannot_require_an_empty_check():
+    from skifer_duckdb import DuckDBConnector
+
+    raw = pipeline(keys=KEYS, cardinality="many_to_many", check="none")
+    assert compile_join_checks(parse_to_ir(raw)) == []
+    raw["join"][0]["check"] = "required"
+    with DuckDBConnector() as connector:
+        with pytest.raises(ValueError, match="check: required exige au moins un côté one"):
+            parsed = parse_to_ir(parse_schema(yaml.safe_dump(raw)))
+            connector.publish_schema(parsed, "main.result", "overwrite")
+        assert connector.execute_sql("SHOW TABLES").fetchall() == []
+
+
 @pytest.mark.parametrize("compact", [False, True])
 def test_single_key_plan(compact, spark):
     from skifer.core.spark_backend import SparkBackend
@@ -55,8 +68,8 @@ def test_checked_spark_join(spark):
 
     raw = pipeline(keys=KEYS, cardinality="one_to_one", check="required")
     engine = _make_engine(SparkBackend(spark=spark, is_local=True))
-    df = spark.createDataFrame([(1, "X"), (1, "Y")], ["month", "entity"])
-    assert engine.process_schema(raw, dataframes_in={"aa": df, "bb": df}).count() == 2
+    df = spark.createDataFrame([(1, "X"), (1, "Y"), (1, None), (1, None), (None, "X"), (None, "X")], ["month", "entity"])
+    assert engine.process_schema(raw, dataframes_in={"aa": df, "bb": df}).count() == 6
     with pytest.raises(ValueError, match="^Join a -> b: right side has 2 duplicate keys$"):
         engine.process_schema(raw, dataframes_in={"aa": df, "bb": df.union(df)})
 
@@ -69,6 +82,9 @@ def test_checked_duckdb_publication():
         for name in ("aa", "bb"):
             c.execute_sql(f"CREATE TABLE {name} AS SELECT * FROM (VALUES (1,'X'),(1,'Y')) t(month,entity)")
         assert sorted(c.execute_schema(parsed).dataframe.fetchall()) == [(1, "X"), (1, "Y")]
+        for name in ("aa", "bb"):
+            c.execute_sql(f"INSERT INTO {name} VALUES (1,NULL),(1,NULL),(NULL,'X'),(NULL,'X')")
+        assert len(c.execute_schema(parsed).dataframe.fetchall()) == 6
         c.execute_sql("INSERT INTO aa SELECT * FROM aa")
         with pytest.raises(ValueError, match="^Join a -> b: left side has 2 duplicate keys$"):
             c.publish_schema(parsed, "main.result", "overwrite")

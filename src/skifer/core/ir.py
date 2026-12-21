@@ -281,13 +281,16 @@ def parse_join(j: dict) -> ParsedJoin:
             left, right = [], []
         elif not all(isinstance(k, str) and k for k in left + right):
             raise ValueError("[join] required cardinality check needs join keys")
-    return ParsedJoin(
+    result = ParsedJoin(
         alias_left=alias_l,
         keys_left=left,
         alias_right=alias_r,
         keys_right=right,
         join_type=join_type, cardinality=cardinality, check=check,
     )
+    if check == "required" and not any(result.checked_sides()):
+        raise ValueError("[join] check: required exige au moins un côté one")
+    return result
 
 
 @dataclass(frozen=True)

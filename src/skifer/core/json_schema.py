@@ -707,6 +707,9 @@ def generate_json_schema() -> dict:
                     "then": {"properties": {"table_from": {"type": "string"}, "table_to": {"type": "string"}},
                              "not": {"anyOf": [{"required": ["on_from"]}, {"required": ["on_to"]},
                                                {"properties": {"type": {"const": "cross"}}, "required": ["type"]}]}},
+                }, {
+                    "if": {"properties": {"check": {"const": "required"}}, "required": ["check"]},
+                    "then": {"properties": {"cardinality": {"enum": ["one_to_one", "many_to_one", "one_to_many"]}}},
                 }],
                 "properties": {
                     "table_from": {

@@ -880,9 +880,11 @@ def _compile_query(parsed, resolve_table, allow_raw_sql, dialect, checked_input=
             table, keys = checked_input
             source = _compile_table_cte(table, resolve_table or str, allow_raw_sql)
             columns = ", ".join(quote_ident(key) for key in keys)
+            present = " AND ".join(f"{quote_ident(key)} IS NOT NULL" for key in keys)
+            where = f" WHERE {present}" if keys else ""
             grouping = f" GROUP BY {columns}" if columns else ""
             query = (f"SELECT COUNT(*) AS duplicate_keys FROM (SELECT COUNT(*) AS n FROM ({source}) src"
-                     f"{grouping} HAVING COUNT(*) > 1) duplicates")
+                     f"{where}{grouping} HAVING COUNT(*) > 1) duplicates")
             return _render(query, dialect, division_marker=marker)
         return _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker)
     finally:
