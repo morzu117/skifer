@@ -1,8 +1,10 @@
 from contextlib import closing
+from datetime import date
 import json
 from pathlib import Path
 from uuid import uuid4
 
+import duckdb
 import pytest
 import yaml
 
@@ -51,7 +53,8 @@ def test_four_certified_kpis(prepared):
         "revenu-net": [("P01", "A", 140), ("P01", "B", 70), ("P02", "A", 35)],
         "marge-brute": [("P01", "A", 90), ("P01", "B", 70), ("P02", "A", 25)],
         "panier-moyen": [("P01", "A", 70), ("P01", "B", 70), ("P02", "A", 35)],
-        "taux-de-service": [("2025-12", "A", 1), ("2026-01", "A", 0.5), ("2026-01", "B", 1)],
+        "taux-de-service": [(date(2025, 12, 1), "A", 1), (date(2026, 1, 1), "A", 0.5),
+                            (date(2026, 1, 1), "B", 1)],
     }
     for kpi, values in expected.items():
         name = kpi.replace("-", "_")
@@ -96,3 +99,23 @@ def test_component_removed_from_service_model(prepared, tmp_path):
     engine = SemanticEngine.from_backend(prepared.monitor, models_dir=str(tmp_path))
     with pytest.raises(ValueError, match="unknown derived metric component lignes_ok"):
         engine.query(SemanticQuery("taux_de_service", metrics=["taux_de_service"]))
+
+
+def test_civil_certification_refuses_coercion(prepared):
+    db = prepared.monitor
+    db.execute_sql("ALTER TABLE livraisons ALTER jour TYPE TIMESTAMP")
+    with pytest.raises(duckdb.InvalidInputException, match="calendar_period requires DATE"):
+        publish(prepared, "taux-de-service")
+    assert prepared.store.get_latest_promoted("main.taux_de_service") is None
+
+
+def test_civil_identity_proof_keeps_unrelated_cast_conditional(prepared):
+    from skifer.core.pipeline import preflight
+    from skifer.core.schema_loader import parse_schema
+
+    doc = yaml.safe_load((ROOT / "taux-de-service.yaml").read_bytes())
+    doc["tables"][0]["fields"][-1].append(["cast:int"])
+    plan = preflight(parse_to_ir(parse_schema(yaml.safe_dump(doc))), prepared.monitor, action="compile")
+    assert not plan.ok
+    assert "op:cast" in plan.conditions
+    assert plan.sql is None

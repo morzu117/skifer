@@ -11,10 +11,12 @@
     "artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/artifact"}},
     "build": {"$ref": "#/definitions/build"},
     "targets": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/target"}},
-    "calendars": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/calendar"}},
+    "calendars": {"type": "array", "items": {"$ref": "#/definitions/calendar"}},
     "scope": {"$ref": "#/definitions/scope"},
     "models": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/model"}}
   },
+  "if": {"properties": {"build": {"properties": {"path": {"const": "view"}}}}},
+  "then": {"properties": {"calendars": {"minItems": 1}}},
   "definitions": {
     "identifier": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},

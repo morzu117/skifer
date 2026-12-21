@@ -109,7 +109,7 @@ def generate_json_schema() -> dict:
                 "type": "boolean",
             },
             "calendar_period": {
-                "description": "Bind a civil DATE to an inclusive period in calendars/<calendar>.yaml.",
+                "description": "Bind a DATE to a built-in civil period or a named period in calendars/<calendar>.yaml.",
                 "type": "array", "minItems": 1,
                 "items": {
                     "type": "object", "additionalProperties": False,

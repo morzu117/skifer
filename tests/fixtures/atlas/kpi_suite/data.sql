@@ -1,7 +1,5 @@
 CREATE TABLE exercice (date_jour DATE, mois_fiscal VARCHAR);
 INSERT INTO exercice VALUES ('2025-12-29', 'P01'), ('2026-01-02', 'P01'), ('2026-01-29', 'P02');
-CREATE TABLE mois_civils (date_jour DATE, mois VARCHAR);
-INSERT INTO mois_civils VALUES ('2025-12-29', '2025-12'), ('2026-01-02', '2026-01');
 CREATE TABLE factures (jour DATE, entite VARCHAR, statut VARCHAR, ttc DECIMAL(12,2), taxes DECIMAL(12,2), avoirs DECIMAL(12,2));
 INSERT INTO factures VALUES
 ('2025-12-29', 'A', 'validee', 120, 20, 10), ('2026-01-02', 'A', 'validee', 65, 10, 5),

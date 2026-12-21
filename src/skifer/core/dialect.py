@@ -305,7 +305,15 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool, derived_metrics: b
             _fabric_refuse("aggregate DISTINCT arity")
     if statement.find(exp.Lambda) is not None:
         _fabric_refuse("lambda")
+
+    def civil_trunc(node):
+        return (isinstance(node, exp.TimestampTrunc) and isinstance(node.this, exp.Column)
+                and isinstance(node.args.get("unit"), exp.Var)
+                and node.args["unit"].name in {"DAY", "ISO_WEEK", "MONTH", "QUARTER", "YEAR"})
+
     for function in statement.find_all(exp.Func):
+        if civil_trunc(function):
+            continue
         if isinstance(function, (exp.ApproxDistinct, exp.Variance)) and (
             _fabric_has_extra_correction_arguments(function)
         ):
@@ -334,6 +342,8 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool, derived_metrics: b
     if statement.find(exp.ILike) is not None:
         _fabric_refuse("ILIKE")
     for variable in statement.find_all(exp.Var):
+        if civil_trunc(variable.parent):
+            continue
         parameter = variable.parent
         data_type = parameter.parent if isinstance(parameter, exp.DataTypeParam) else None
         if not (
@@ -385,6 +395,8 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool, derived_metrics: b
             if isinstance(numerator, exp.Cast) and numerator.to.this.name == float_type:
                 continue
         if derived_metrics and isinstance(node, exp.Nullif) and node.expression == exp.Literal.number(0):
+            continue
+        if civil_trunc(node):
             continue
         if name not in FABRIC_ALLOWED_NODE_CLASSES:
             _fabric_refuse(name)

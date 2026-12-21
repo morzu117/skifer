@@ -208,6 +208,37 @@ class PreflightReport:
         }
 
 
+def _guard_civil_identity_casts(sql, parsed):
+    """Narrow DuckDB's conditional cast to a runtime-checked DATE identity."""
+    civil_inputs = {b.column for b in parsed.calendar_period if b.calendar is None}
+    if not civil_inputs:
+        return None
+
+    import sqlglot
+    from sqlglot import exp
+
+    tree = sqlglot.parse_one(sql, read="duckdb")
+    guarded = False
+    for cast in tree.find_all(exp.Cast):
+        if not cast.to.is_type("DATE"):
+            return None
+        if isinstance(cast.this, exp.TimestampTrunc):
+            continue  # Generated period result converted back to DATE.
+        if (not isinstance(cast.this, exp.Column) or not isinstance(cast.parent, exp.Alias)
+                or cast.parent.alias not in civil_inputs):
+            return None
+        # The type and value are checked in the publication statement itself.
+        # A concurrent schema change cannot turn this into a coercion.
+        guard = exp.If(
+            this=exp.func("TYPEOF", cast.this.copy()).eq("DATE"),
+            true=cast.this.copy(),
+            false=exp.func("ERROR", exp.Literal.string("calendar_period requires DATE")),
+        )
+        cast.set("this", guard)
+        guarded = True
+    return tree.sql("duckdb") if guarded else None
+
+
 @authoring_run_boundary
 def preflight(
     parsed: ParsedSchema,
@@ -250,6 +281,11 @@ def preflight(
             blocking.append(str(exc))
     conditions = {key for key, status in statuses.items() if isinstance(status, Conditional)}
     accepted = set(accepted_conditions)
+    if action == "compile" and not blocking and dialect == "duckdb" and "op:cast" in conditions - accepted:
+        guarded = _guard_civil_identity_casts(sql, parsed)
+        if guarded is not None:
+            sql = guarded
+            accepted.add("op:cast")
     for key in sorted(conditions - accepted):
         blocking.append(f"Conditional capability '{key}' on '{dialect}': {statuses[key].reason}")
     for key in sorted(accepted - conditions):

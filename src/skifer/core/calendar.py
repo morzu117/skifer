@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 import difflib
+from pathlib import Path
 import re
 from typing import Any
 
@@ -194,14 +195,18 @@ class ParsedCalendarPeriod:
     column: str
     target: str
     grain: str
-    calendar: CalendarDef
-    content_hash: str
+    calendar: CalendarDef | None
+    content_hash: str | None
 
     @property
     def periods(self):
+        if self.calendar is None:
+            return ()
         return tuple(period for period in self.calendar.periods if period.grain == self.grain)
 
     def definition(self):
+        if self.calendar is None:
+            return {"column": self.column, "target": self.target, "grain": self.grain, "calendar": "civil"}
         return {"column": self.column, "target": self.target, "grain": self.grain,
                 "calendar": self.calendar.key, "sha256": self.content_hash}
 
@@ -247,6 +252,17 @@ def _produces_date(spec):
     return op.name == "to_date" or (op.name == "cast" and tuple(a.lower() for a in op.args) == ("date",))
 
 
+def refuse_civil_override(directory):
+    """Reserve the built-in name, including when a dangling symlink occupies it."""
+    try:
+        Path(directory, "calendars", "civil.yaml").lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError("[calendar_period] cannot verify absence of calendars/civil.yaml") from exc
+    raise ValueError("[calendar_period] civil is built in; remove calendars/civil.yaml")
+
+
 def validate_calendar_identifiers(entry):
     for name in ("column", "calendar", "grain", "target"):
         value = entry.get(name)
@@ -265,17 +281,24 @@ def calendar_periods(schema_dict, tables, joins):
     names = {key: sources[0].target for key, sources in fields.items()}
     for entry in schema_dict["calendar_period"]:
         validate_calendar_identifiers(entry)
-        text = entry.get("definition")
-        if not isinstance(text, str):
-            raise ValueError("[calendar_period] load the calendar relative to the pipeline YAML first")
-        try:
-            calendar = parse_calendar(yaml.safe_load(text))
-        except yaml.YAMLError as exc:
-            raise ValueError(f"[calendar_period] malformed calendar {entry['calendar']!r}") from exc
         column, grain, target = entry["column"], entry["grain"], entry["target"]
-        if calendar.key != entry["calendar"] or grain not in calendar.grains:
-            raise ValueError(f"[calendar_period] calendar {calendar.key!r} does not declare requested key/grain "
-                             f"{entry['calendar']!r}/{grain!r}")
+        if entry["calendar"] == "civil":
+            if grain not in _GRAINS or "definition" in entry:
+                raise ValueError("[calendar_period] civil requires a supported grain and no definition")
+            calendar = None
+            content_hash = None
+        else:
+            text = entry.get("definition")
+            if not isinstance(text, str):
+                raise ValueError("[calendar_period] load the calendar relative to the pipeline YAML first")
+            try:
+                calendar = parse_calendar(yaml.safe_load(text))
+            except yaml.YAMLError as exc:
+                raise ValueError(f"[calendar_period] malformed calendar {entry['calendar']!r}") from exc
+            if calendar.key != entry["calendar"] or grain not in calendar.grains:
+                raise ValueError(f"[calendar_period] calendar {calendar.key!r} does not declare requested key/grain "
+                                 f"{entry['calendar']!r}/{grain!r}")
+            content_hash = sha256(text.encode()).hexdigest()
         if column.casefold() not in dates:
             raise ValueError(f"[calendar_period] {column!r} requires a proven DATE; timestamp or unknown type")
         column = names[column.casefold()]
@@ -283,5 +306,5 @@ def calendar_periods(schema_dict, tables, joins):
             raise ValueError(f"[calendar_period] target {target!r} already exists")
         names[target.casefold()] = target
         dates.add(target.casefold())
-        bindings.append(ParsedCalendarPeriod(column, target, grain, calendar, sha256(text.encode()).hexdigest()))
+        bindings.append(ParsedCalendarPeriod(column, target, grain, calendar, content_hash))
     return tuple(bindings)

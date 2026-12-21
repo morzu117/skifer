@@ -148,10 +148,10 @@ because T-SQL truncates integer quotients. [Snowflake division examples](https:/
 case-insensitive and works in `then:` and `else:`. Use `lit:true` for the
 string `true`.
 
-## Fiscal periods in a pipeline
+## Civil and fiscal periods in a pipeline
 
 `calendar_period` maps a civil date to a fiscal period after the joins and before
-`where`, business rules, `add_columns` and aggregation. A calendar key names
+`where`, business rules, `add_columns` and aggregation. A named fiscal calendar uses
 `calendars/<key>.yaml` relative to the pipeline file. For inline YAML, pass
 `base_dir` to `parse_schema`.
 
@@ -181,6 +181,24 @@ non-overlapping periods with validated ISO bounds and date values. Each
 inclusive interval produces its declared `value`. A null or out-of-range date
 drops the row. The definition hash includes the complete calendar file read at
 load, including its version. The operation runs under strict authoring.
+
+Use the reserved key `civil` to produce the first date of a civil period:
+
+```yaml
+calendar_period:
+  - {column: jour, calendar: civil, grain: month, target: mois}
+```
+
+The target is a DATE for all five grains: `day`, ISO `week` (Monday), `month`,
+`quarter` and `year`. Every row survives, including a NULL date, which produces
+a NULL target. The same projected DATE requirement applies. The built-in
+calendar has no version or file. A pipeline-relative `calendars/civil.yaml`
+(including a dangling symlink) is refused without reading it. Inline civil
+pipelines can omit `base_dir`. The definition hash includes `civil` and the grain.
+
+For DuckDB certified publication, a projected `cast:date` feeding a civil period
+can run as an identity: Skifer checks the source column's DATE type in the SQL
+statement itself. Other conversions remain subject to the connector's cast policy.
 
 ## Pipeline SQL compilation guardrails
 

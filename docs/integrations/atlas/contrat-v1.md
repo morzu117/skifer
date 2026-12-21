@@ -31,7 +31,14 @@ inconnue est une erreur de schéma.
   le grain demandé et la relation jointe. Le schéma exige que `requested_grain`
   et `relation` soient fournis ensemble. Version,
   fuseau, grains et périodes vivent uniquement dans ce fichier, qui est un
-  artefact `calendar` haché.
+  artefact `calendar` haché. Sur le chemin `pipeline`, une définition peut porter
+  `semantics.calendar: {key: civil}`. Le modèle déclare alors `calendar: civil`.
+  La clé intégrée ne porte aucune version et ne figure pas dans `calendars` :
+  un export entièrement civil livre `calendars: []`. Un fichier
+  `calendars/civil.yaml` à côté du pipeline est refusé. Un nœud `period` civil
+  reprend la colonne, le grain et la cible du rattachement `calendar_period`.
+  La vérification sémantique de complétude reste conservatrice : sans fin de
+  période attestée, elle signale la période comme partielle.
 - `scope` nomme la dimension entité, fixe l'application à
   `view_before_aggregation` et énumère les entités attendues avec leur calendrier.
   La devise d'une entité est facultative dans le schéma. R10 l'exige pour chaque
@@ -108,8 +115,8 @@ La dernière colonne précise à quel moment le moteur effectue chaque contrôle
 |---|---|---|---|
 | R1 | Hash, rôle et présence de chaque artefact; `view` présent si et seulement si le chemin de construction est `view`. | `test_cross_file_rule_mutations_are_isolated[R1-artifact-hash]` et `[R1-view-missing-from-artifacts]` | Par la commande |
 | R2 | Le `kpi` désigne la définition de même identité et hash. Les mesures de la sortie `aggregate` correspondent au manifeste et au modèle. Les dimensions du modèle suivent exactement le `group_by`, dans l'ordre. Si une seule entité est attendue et que sa dimension manque au `group_by`, le modèle l'ajoute en dernière position et le pont l'expose en constante. | `[R2-kpi-version]`, `[R2-measure-name]`, `[R2-definition-hash]`, `[R2-unknown-kpi]`, `[R2-two-entities-outside-group-by]` | Par la commande |
-| R3 | Calendrier `{key, version}` de la définition déclaré et identique à celui du modèle; clé identifiant SQL. | `[R3-calendar-version]`, `[R3-frozen-hyphenated-calendar]` | Par la commande |
-| R4 | Pour chaque modèle utilisant le calendrier, le couple `requested_grain`, `relation` est présent si et seulement si la définition contient un nœud `temporal`. Le grain demandé doit être déclaré, peuplé et identique à celui du nœud. R3, R5 et R7 s'appliquent aussi aux KPI sans période. | `[R4-requested-quarter]` et `test_period_request_matches_temporal_node[missing-request]` / `[unexpected-request]` | Par la commande |
+| R3 | Calendrier `{key, version}` de la définition déclaré et identique à celui du modèle; clé identifiant SQL. Sur le chemin pipeline, la référence intégrée est exactement `{key: civil}`. | `test_unversioned_civil_export_without_calendar_artifacts`, `[R3-calendar-version]`, `[R3-frozen-hyphenated-calendar]` | Par la commande |
+| R4 | Pour un calendrier nommé, le couple `requested_grain`, `relation` est présent si et seulement si la définition contient un nœud `temporal`. Le grain demandé doit être déclaré, peuplé et identique à celui du nœud. R3, R5 et R7 s'appliquent aussi aux KPI sans période. | `[R4-requested-quarter]` et `test_period_request_matches_temporal_node[missing-request]` / `[unexpected-request]` | Par la commande |
 | R5 | Le fichier de calendrier se charge par `parse_calendar`; toute erreur de chargement est classée R5. Cela couvre notamment les bornes incluses ordonnées et contiguës ainsi que les noms et valeurs uniques par grain, indépendamment de la validité de la définition. | `[R5-gap]`, `[R5-overlap]` et `test_periods_are_checked_when_definition_is_invalid` | Par la commande et au chargement du calendrier par `parse_calendar` |
 | R6 | Dimensions entité et temps présentes dans le modèle et dans le grain du pont. | `[R6-entity-removed-from-bridge-grain]` | Par la commande |
 | R7 | Un calendrier déclaré par modèle, cohérent avec le YAML sémantique et les entités attendues. | `[R7-semantic-calendar-divergent]`, `[R7-unknown-model-calendar]` | Par la commande |

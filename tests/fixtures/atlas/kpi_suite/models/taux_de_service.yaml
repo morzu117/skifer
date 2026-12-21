@@ -5,7 +5,7 @@ models:
   dimensions:
   - name: mois
     sql: mois
-    type: string
+    type: date
   - name: entite
     sql: entite
     type: string

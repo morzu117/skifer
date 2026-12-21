@@ -213,3 +213,66 @@ def test_calendar_version_changes_parent_definition(tmp_path):
     (root / CALENDAR).write_text(yaml.safe_dump(calendar))
     after = parse_to_ir(parse_schema(yaml.safe_dump(parent), base_dir=root))
     assert canonicalize_contract(before).definition_hash != canonicalize_contract(after).definition_hash
+
+
+def test_civil_boundaries(spark):
+    from skifer.core.spark_backend import SparkBackend
+    from tests.test_sql_compiler import _make_engine
+
+    grains = ("day", "week", "month", "quarter", "year")
+    rows = [
+        ("2023-12-31", "2023-12-25", "2023-12-01", "2023-10-01", "2023-01-01"),
+        ("2024-01-01", "2024-01-01", "2024-01-01", "2024-01-01", "2024-01-01"),
+        ("2024-02-29", "2024-02-26", "2024-02-01", "2024-01-01", "2024-01-01"),
+        ("2021-01-01", "2020-12-28", "2021-01-01", "2021-01-01", "2021-01-01"),
+    ]
+    expected = [tuple(map(date.fromisoformat, row)) for row in rows] + [(None,) * 5]
+    document = {
+        "tables": [{"name": "civil_days", "alias": "s", "fields": [["d", "d", ["cast:date"]]]}],
+        "calendar_period": [dict(column="d", calendar="civil", grain=g, target=g) for g in grains],
+        "select_final": [[g, g] for g in grains],
+    }
+    schema = parse_schema(yaml.safe_dump(document))
+    parsed = parse_to_ir(schema)
+    sql = {target: compile_select(parsed, dialect=target) for target in ("databricks", "duckdb", "fabric", "snowflake")}
+    for target, query in sql.items():
+        assert sqlglot.parse_one(query, read=target).named_selects == list(grains)
+    assert "DATETRUNC(ISO_WEEK," in sql["fabric"]
+    assert "DATE_TRUNC('WEEK_ISO'," in sql["snowflake"]
+
+    inputs = [(row[0],) for row in expected]
+    with duckdb.connect() as db:
+        db.execute("CREATE TABLE civil_days(d DATE)")
+        db.executemany("INSERT INTO civil_days VALUES (?)", inputs)
+        assert sorted(db.execute(sql["duckdb"]).fetchall(), key=str) == sorted(expected, key=str)
+    spark.createDataFrame(inputs, "d date").createOrReplaceTempView("civil_days")
+    try:
+        df = _make_engine(SparkBackend(spark=spark, is_local=True)).process_schema(schema)
+        for result in (df, spark.sql(sql["databricks"])):
+            assert sorted(map(tuple, result.collect()), key=str) == sorted(expected, key=str)
+    finally:
+        spark.catalog.dropTempView("civil_days")
+
+
+def test_civil_definition_and_refusals(tmp_path):
+    doc = yaml.safe_load((ROOT / "taux-de-service.yaml").read_bytes())
+
+    def parsed():
+        return parse_to_ir(parse_schema(yaml.safe_dump(doc), base_dir=tmp_path))
+
+    binding, = doc["calendar_period"]
+    month = parsed()
+    assert month.calendar_definitions() == [binding]
+    binding["grain"] = "year"
+    assert canonicalize_contract(month).definition_hash != canonicalize_contract(parsed()).definition_hash
+    binding["grain"] = "hour"
+    with pytest.raises(ValueError, match="grain"):
+        parsed()
+    binding["grain"] = "month"
+    doc["tables"][0]["fields"][0][2] = ["cast:timestamp"]
+    with pytest.raises(ValueError, match="proven DATE"):
+        parsed()
+    (tmp_path / "calendars").mkdir()
+    (tmp_path / "calendars/civil.yaml").write_bytes(b"\xff")
+    with pytest.raises(ValueError, match="civil is built in"):
+        parsed()

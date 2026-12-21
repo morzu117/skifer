@@ -239,9 +239,19 @@ def _parse_manifest(value, directory) -> AtlasManifest:
                        ("provenance", "artifacts", "build", "targets", "calendars"))
     if manifest["format"] != ATLAS_DELIVERED_BY:
         raise ValueError(f"expected format {ATLAS_DELIVERED_BY}")
+
+    def model_calendars(entry):
+        calendars = manifest.get("calendars")
+        if (manifest.get("build") == {"path": "pipeline"} and isinstance(entry, dict) and entry.get("calendar") == "civil"
+                and isinstance(calendars, list)):
+            if any(not isinstance(item, dict) or item.get("key") == "civil" for item in calendars):
+                raise ValueError("civil cannot declare a calendar artifact")
+            return None
+        return calendars or ()
+
     return AtlasManifest(
         parse_scope(manifest["scope"]),
-        tuple(parse_model_entry(entry, calendars=manifest.get("calendars") or (), directory=directory)
+        tuple(parse_model_entry(entry, calendars=model_calendars(entry), directory=directory)
               for entry in _items(manifest["models"], "models")),
     )
 

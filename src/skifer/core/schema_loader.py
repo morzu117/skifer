@@ -1139,9 +1139,9 @@ def _collect_table_refs(schema_dict: dict) -> set[str]:
 
 
 def _load_calendar_periods(entries, base_dir):
-    from skifer.core.calendar import validate_calendar_identifiers
+    from skifer.core.calendar import refuse_civil_override, validate_calendar_identifiers
 
-    if not isinstance(entries, list) or not entries or base_dir is None:
+    if not isinstance(entries, list) or not entries:
         raise ValueError("[calendar_period] requires a non-empty list and a pipeline directory")
     definitions = {}
     result = []
@@ -1150,6 +1150,13 @@ def _load_calendar_periods(entries, base_dir):
             raise ValueError("[calendar_period] expected exactly column, calendar, grain and target")
         validate_calendar_identifiers(entry)
         key = entry["calendar"]
+        if key == "civil":
+            if base_dir is not None:
+                refuse_civil_override(base_dir)
+            result.append(dict(entry))
+            continue
+        if base_dir is None:
+            raise ValueError("[calendar_period] named calendar requires a pipeline directory")
         if key not in definitions:
             path = Path(base_dir, "calendars", key + ".yaml")
             try:

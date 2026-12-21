@@ -7,7 +7,7 @@ contract:
   - entite
   output:
     mois:
-      logical_type: string
+      logical_type: date
     entite:
       logical_type: string
     lignes_ok:
@@ -17,17 +17,12 @@ contract:
 tables:
 - name: main.livraisons
   alias: s
-- name: main.mois_civils
-  alias: d
-join:
-- table_from: s
-  table_to: d
-  keys:
-  - - jour
-    - date_jour
-  cardinality: many_to_one
-  check: required
-  type: inner
+  fields:
+  - [jour, jour, ["cast:date"]]
+  - [entite, entite]
+  - [livree, livree]
+calendar_period:
+- {column: jour, calendar: civil, grain: month, target: mois}
 aggregate:
   group_by:
   - mois

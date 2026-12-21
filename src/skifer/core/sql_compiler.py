@@ -1004,6 +1004,15 @@ def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     for index, binding in enumerate(parsed.calendar_period):
         column = quote_ident(binding.column)
         target = quote_ident(binding.target)
+        if binding.calendar is None:
+            grain = binding.grain
+            # The explicit ISO units are independent of session week settings.
+            unit = {"fabric": "iso_week", "snowflake": "week_iso"}.get(dialect, grain) if grain == "week" else grain
+            value = f"DATE_TRUNC('{unit}', {column})"
+            mapped = f"SELECT {', '.join(carried)}, CAST({value} AS DATE) AS {target} FROM {join_tree}"
+            join_tree = f"({mapped}) AS {quote_ident(f'_skifer_civil_{grain}_{index}')}"
+            carried.append(target)
+            continue
         branches = " ".join(
             f"WHEN {column} BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}' "
             f"THEN DATE '{p.value.isoformat()}'" for p in binding.periods

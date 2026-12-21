@@ -1,3 +1,4 @@
+from datetime import date
 from importlib.metadata import version
 
 import duckdb
@@ -59,6 +60,10 @@ def suite_export(tmp_path):
         product = dict(id=kpi, version=bridge["data_product"]["version"])
         definition = dict(data_product=product, semantics=dict(calendar=dict(key="fiscal_nordis", version="2026.1")),
                           graph=dict(nodes=nodes, output=nodes[-1]["id"]))
+        if kpi == "taux-de-service":
+            entry["calendar"] = "civil"
+            definition["semantics"]["calendar"] = {"key": "civil"}
+            nodes[0].update(operation="period", column="jour", target="mois")
         for role, path, document in [("pipeline", pipeline_path, bridge), ("definition", definition_path, definition),
                                      ("semantic_model", model_path, {"models": [model]})]:
             _write_yaml(root / path, document)
@@ -80,11 +85,12 @@ def test_kpi_suite_executes_checks_and_values(suite_export):
             db.execute(f"CREATE TABLE {table} AS {sql}")
         expected = [
             ("P01", "A", 140), ("P01", "A", 140, 50, 90), ("P01", "A", 140, 2, 70),
-            ("2026-01", "A", 1, 2, 0.5),
+            (date(2026, 1, 1), "A", 1, 2, 0.5),
         ]
         for model, row in zip(result.models, expected, strict=True):
             assert model.view_sql is None
-            assert model.join_checks and all(db.execute(q).fetchall() == [(0,)] for q in model.join_checks)
+            assert bool(model.join_checks) == (model.model_key != "taux_de_service")
+            assert all(db.execute(q).fetchall() == [(0,)] for q in model.join_checks)
             assert row in db.execute(model.kpi_sql).fetchall()
             if model.model_key == "revenu_net":
                 db.execute("CREATE TABLE revenu_net AS " + model.bridge_sql)
@@ -167,3 +173,30 @@ def test_bridge_binding_leaves_no_unbound_model_reference(target):
                          "WITH c AS (SELECT 1 AS k) SELECT k, 2 AS x FROM c", target)
     assert bound.startswith("WITH c AS")
     assert "FROM (SELECT k, 2 AS x FROM c) AS _atlas_bridge" in bound
+
+
+def test_unversioned_civil_export_without_calendar_artifacts(suite_export):
+    from skifer.semantic.atlas_export import check_export
+
+    manifest = _load(suite_export / "export.yaml")
+    manifest["models"] = [manifest["models"][-1]]
+    manifest["provenance"]["definitions"] = [manifest["provenance"]["definitions"][-1]]
+    manifest["calendars"] = []
+    manifest["artifacts"] = [a for a in manifest["artifacts"] if "taux" in a["path"]]
+    for entity in manifest["scope"]["expected_entities"]:
+        entity["calendar"] = "civil"
+    _write_yaml(suite_export / "export.yaml", manifest)
+    assert compile_export(suite_export, "duckdb").models[0].model_key == "taux_de_service"
+
+    definition = manifest["provenance"]["definitions"][0]["path"]
+    _mutate_file(suite_export, manifest, definition, lambda d: d["semantics"]["calendar"].update(version="1"))
+    assert [rule for rule, _ in check_export(suite_export, manifest)] == ["R3"]
+
+
+def test_pipeline_named_calendar_version_mismatch(suite_export):
+    from skifer.semantic.atlas_export import check_export
+
+    manifest = _load(suite_export / "export.yaml")
+    _mutate_file(suite_export, manifest, "kpi/revenu-net.yaml",
+                 lambda d: d["semantics"]["calendar"].update(version="incorrect"))
+    assert [rule for rule, _ in check_export(suite_export, manifest)] == ["R3"]

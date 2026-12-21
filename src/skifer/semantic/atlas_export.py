@@ -10,6 +10,7 @@ import re
 
 import yaml
 
+from skifer.core.calendar import refuse_civil_override
 from skifer.core.capability_matrix import capability
 from skifer.core.connector import execution_engine_version
 from skifer.core.dialect import TARGETS
@@ -149,8 +150,12 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"]
         )
 
+    pipeline_build = manifest["build"]["path"] == "pipeline"
     calendars = {}
     for key, entry in calendar_entries.items():
+        if pipeline_build and key == "civil":
+            _error(errors, "R3", "civil is built in and cannot declare a calendar artifact")
+            continue
         try:
             calendar = parse_calendar(_load(export_file(root, entry["path"])))
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -244,13 +249,29 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
         calendar_entry = calendar_entries.get(model_entry["calendar"])
         calendar = calendars.get(model_entry["calendar"])
-        calendar_known = calendar_entry is not None
+        civil = pipeline_build and model_entry["calendar"] == "civil"
+        calendar_known = civil or calendar_entry is not None
         if not calendar_known or any(
-            item["calendar"] not in calendar_entries for item in manifest["scope"]["expected_entities"]
+            item["calendar"] not in calendar_entries and not (pipeline_build and item["calendar"] == "civil")
+            for item in manifest["scope"]["expected_entities"]
         ):
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
         elif "calendar" in semantic_model and semantic_model["calendar"] != model_entry["calendar"]:
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
+
+        if civil and definition_valid:
+            if definition.get("semantics", {}).get("calendar") != {"key": "civil"}:
+                _error(errors, "R3", f"expected unversioned civil calendar: {model_entry['key']}")
+            try:
+                refuse_civil_override((root / model_entry["pipeline"]).parent)
+            except ValueError as exc:
+                _error(errors, "R3", str(exc))
+            for node in nodes.values():
+                if node.get("type") == "temporal" and node.get("operation") == "period":
+                    expected = {key: node.get(key) for key in ("column", "grain", "target")}
+                    periods = bridge.get("calendar_period")
+                    if not isinstance(periods, list) or {**expected, "calendar": "civil"} not in periods:
+                        _error(errors, "R4", f"civil period does not match the pipeline: {model_entry['key']}")
 
         if definition_valid and calendar is not None:
             calendar_ref = definition.get("semantics", {}).get("calendar", {})
@@ -639,6 +660,8 @@ def compile_export(export_dir: str | Path, target: str) -> CompiledExport:
         if raw.get("partials"):
             raise ValueError(f"{key}: partials cannot be compiled to SQL")
         for period in raw.get("calendar_period", []):
+            if build["path"] == "pipeline" and period["calendar"] == "civil":
+                continue
             calendar = pipeline.parent / "calendars" / f"{period['calendar']}.yaml"
             if not any(calendar.resolve() == export_file(root, c["path"]).resolve()
                        and c["key"] == period["calendar"] for c in manifest["calendars"]):

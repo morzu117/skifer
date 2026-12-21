@@ -1520,10 +1520,12 @@ class SparkBackend:
     # ------------------------------------------------------------------
 
     def apply_calendar_period(self, df, binding):
-        """Map inclusive civil dates to fiscal period values and drop unmatched rows."""
+        """Truncate civil dates or map them to matching declared fiscal periods."""
         if df.schema[binding.column].dataType.simpleString() != "date":
             raise ValueError(f"[calendar_period] {binding.column!r} must have type DATE")
         column = F.col(binding.column)
+        if binding.calendar is None:
+            return df.withColumn(binding.target, F.date_trunc(binding.grain, column).cast("date"))
         expression = None
         for period in binding.periods:
             condition = column.between(period.start, period.end)

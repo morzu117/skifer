@@ -121,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.13 A′ — Pipeline `calendar_period` supports the built-in Atlas `civil` calendar at day, ISO week, month, quarter and year grain. Civil pipeline exports require no calendar artifact.
+
 - Plan 51.14 A — `compile_export` binds the delivered model to the compiled bridge only through a single unaliased reference and re-parses the assembled statement, instead of trusting a positional splice.
 
 - Plan 51.14 A — Added offline Atlas export compilation with join prechecks, grain-level KPI SQL and installed Skifer/SQLGlot versions. Fabric renders simple composite left/inner join projections with explicit predicates.
