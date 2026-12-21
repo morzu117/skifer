@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.
+
 - Checked joins reject a required check with no one-side and count only fully non-null join keys on Spark and SQL targets.
 
 - Plan 51.16 — Control-total verification now checks every expected entity and limits each subject to five comparisons per dataset and promoted run in the service process. The API rejects bodies over 64 KiB before JSON decoding and rejects observations with excess entries.

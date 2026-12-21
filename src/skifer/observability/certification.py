@@ -66,10 +66,15 @@ class ContractDiff:
     completeness_changed: bool = False
 
 
-def publication_definition(schema: ParsedSchema, connector, *, dialect=None, store=None, resolve=None) -> ContractDefinition:
+_CONNECTOR_RESOLVER = object()
+
+
+def publication_definition(schema: ParsedSchema, connector, *, dialect=None, store=None, resolve=_CONNECTOR_RESOLVER) -> ContractDefinition:
     from skifer.core.ir import certified_dependencies
 
-    dependencies = certified_dependencies(schema, store, resolve or getattr(connector, "resolve_fqn", str))
+    if resolve is _CONNECTOR_RESOLVER:
+        resolve = getattr(connector, "resolve_fqn", None)
+    dependencies = certified_dependencies(schema, store, resolve)
     source = schema.raw
     if isinstance(source, FileSchema):
         manifest = source.source_path.with_name("export.yaml")

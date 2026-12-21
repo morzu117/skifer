@@ -321,10 +321,14 @@ def publish_certified(
 ) -> PublicationResult:
     """Validate a versioned product on its immutable stage before publishing it."""
     if isinstance(publisher, SparkCertifiedPublisher):
-        resolver = publisher.engine._interpreter.certificate_source if publisher.engine is not None else str
+        resolver = publisher.engine._interpreter.certificate_source if publisher.engine is not None else None
         definition = publication_definition(parsed, publisher.backend, dialect="databricks", store=store, resolve=resolver)
     else:
-        definition = publication_definition(parsed, getattr(publisher, "monitor", monitor), store=store)
+        reader = getattr(publisher, "monitor", None)
+        definition = publication_definition(
+            parsed, reader if reader is not None else monitor, store=store,
+            resolve=getattr(reader, "resolve_fqn", None),
+        )
     allow_raw_sql = _preflight_policies(parsed, publisher)
     contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
     profile = publisher.check_profile

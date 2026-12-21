@@ -645,7 +645,9 @@ exige une promotion de cette table physique pour ce produit, à la même majeure
 à une version au moins égale. Le contrôle précède la lecture, y compris le clonage
 interactif. Les connecteurs acceptent le registre via `pipeline.execute` ou
 `pipeline.publish` (`certification_store=`). La publication certifiée utilise son
-registre et conserve dans le contrat aval la table, le produit, les versions exigée
+registre. Une dépendance exige le résolveur de la source effectivement lue.
+En sandbox, le certificat utilise le même nom physique avant tout clonage.
+La publication conserve dans le contrat aval la table, le produit, les versions exigée
 et promue, et le hash de définition promu. Un DataFrame fourni par l'appelant ne
 peut pas attester l'identité de la table.
 

@@ -148,15 +148,9 @@ class SchemaInterpreter:
         self._sandbox_resolver: SandboxResolver | None = None
 
     def certificate_source(self, name):
-        # Predict sandbox resolution without reading or cloning a source.
-        ctx = self._context
-        if ctx.schema_suffix and not ctx.is_job_execution:
-            catalog, schema, table = SandboxResolver(self._backend).parse_fqn(name)
-            if schema:
-                return ".".join(part for part in (catalog, schema + ctx.schema_suffix, table) if part)
-        return name
+        return self.resolve_source_table(name, provision=False)
 
-    def resolve_source_table(self, name: str) -> str:
+    def resolve_source_table(self, name: str, *, provision: bool = True) -> str:
         """
         Resolve a declared table name to the FQN actually read (Plan 28).
 
@@ -171,7 +165,7 @@ class SchemaInterpreter:
         missing_behavior = ctx.config.get("sandbox", {}).get("missing_table", "copy")
         if self._sandbox_resolver is None:
             self._sandbox_resolver = SandboxResolver(backend=self._backend)
-        return self._sandbox_resolver.resolve(name, ctx.schema_suffix, missing_behavior)
+        return self._sandbox_resolver.resolve(name, ctx.schema_suffix, missing_behavior, provision=provision)
 
     # ------------------------------------------------------------------
     # Public helpers

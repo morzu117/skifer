@@ -91,7 +91,7 @@ def execute(
     """Compile and execute a pipeline through a connector."""
     from skifer.core.ir import certified_dependencies
 
-    certified_dependencies(parsed, certification_store, lambda name: connector.resolve_fqn(name))
+    certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     return connector.execute_sql_with_metadata(sql)
@@ -172,7 +172,7 @@ def publish(
 
     from skifer.core.ir import certified_dependencies
 
-    certified_dependencies(parsed, certification_store, lambda name: connector.resolve_fqn(name))
+    certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     connector.write_table(fqn, sql, mode)

@@ -90,3 +90,33 @@ def test_spark_refusal_precedes_every_source_read_and_sandbox_clone():
     registry.get_latest_promoted.assert_called_once_with("gold_sandbox.source")
     backend.read_table.assert_not_called()
     backend.clone_table.assert_not_called()
+
+
+def test_publisher_requires_its_own_reader_for_dependencies():
+    from skifer.observability.certified_publisher import publish_certified
+
+    publisher = SimpleNamespace(stage=Mock())
+    monitor, store = Mock(), Mock()
+    with pytest.raises(ValueError, match=r"\[depends_on\] no source table resolver for source"):
+        publish_certified(parsed(), target_fqn="main.result", run_id="downstream",
+                          publisher=publisher, monitor=monitor, store=store)
+    assert not monitor.mock_calls and not store.mock_calls
+    publisher.stage.assert_not_called()
+
+
+@pytest.mark.parametrize("job, expected", [
+    (True, "demo.gold.source"),
+    (False, "`demo`.`gold_sandbox`.`source`"),
+])
+def test_certificate_uses_the_read_target_without_provisioning(job, expected):
+    from skifer.core.context import ExecutionContext
+    from skifer.core.interpreter import SchemaInterpreter
+
+    backend = Mock()
+    runner = SchemaInterpreter(backend, ExecutionContext(schema_suffix="_sandbox", is_job_execution=job))
+    name = "demo.gold.source"
+    assert runner.certificate_source(name) == expected
+    assert not backend.mock_calls
+    assert runner.resolve_source_table(name) == expected
+    if not job:
+        backend.table_exists.assert_called_once_with("demo", "gold_sandbox", "source")

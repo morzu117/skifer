@@ -315,7 +315,7 @@ def source_dependency(table):
     return SourceDependency(**d)
 
 
-def certified_dependencies(raw, store, resolve=str, supplied=()):
+def certified_dependencies(raw, store, resolve=None, supplied=()):
     """Read promotions through the bound registry before any source relation is opened."""
     import re
 
@@ -334,6 +334,8 @@ def certified_dependencies(raw, store, resolve=str, supplied=()):
             raise ValueError(f"[depends_on] supplied frame cannot attest certified table {name}")
         if store is None:
             raise ValueError(f"[depends_on] no certification store for {name}")
+        if not callable(resolve):
+            raise ValueError(f"[depends_on] no source table resolver for {name}")
         fqn = resolve(name).replace("`", "")
         event = store.get_latest_promoted(fqn)
         if event is None or event.target_fqn != fqn or event.state != "PROMOTED":
