@@ -18,7 +18,7 @@ from tests.parity.test_three_way_parity import CASES, _yaml
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
     | {"window:row_number", "join:composite_keys", "join:cardinality_check"}
-    | {"calc:division"}
+    | {"calc:division", "op:calendar_period"}
     | {f"op:{key}" for key in COLUMN_OPS}
     | {f"agg:{key}" for key in AGGREGATE_FUNCTIONS}
     | {f"join:{key}" for key in VALID_JOIN_TYPES | set(_JOIN_TYPE_ALIASES.values())}

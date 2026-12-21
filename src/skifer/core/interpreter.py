@@ -537,6 +537,11 @@ class SchemaInterpreter:
 
         from skifer.core.ir import certified_dependencies
 
+        calendar_period = ()
+        if "calendar_period" in schema_dict:
+            from skifer.core.ir import parse_to_ir
+
+            calendar_period = parse_to_ir(schema_dict).calendar_period
         certified_dependencies(schema_dict, getattr(self, "certification_store", None),
                                self.certificate_source, dataframes_in or ())
         logger.info("Processing schema logic...")
@@ -727,6 +732,9 @@ class SchemaInterpreter:
                     df_main = b.join(df_main, df_to, cond, join_type)
                     if join_type not in _LEFT_ONLY_JOIN_TYPES:
                         df_main = b.drop_columns(df_main, [df_to[r] for r in on_r])
+
+        for binding in calendar_period:
+            df_main = b.apply_calendar_period(df_main, binding)
 
         # 2.5. WHERE — post-join filters (Plan 43). Applied on the joined
         # DataFrame, never pushed down to a table: 'LEFT JOIN b WHERE b.x = v'

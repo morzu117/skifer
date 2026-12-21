@@ -145,6 +145,8 @@ class OutputProjector:
             "is_complete": complete,
             "incomplete_reason": incomplete_reason,
         }
+        if calendars := schema.calendar_definitions():
+            payload["calendar_period"] = calendars
         definition_hash = sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":"), default=list).encode("utf-8")
         ).hexdigest()

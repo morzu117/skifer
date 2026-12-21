@@ -148,6 +148,40 @@ because T-SQL truncates integer quotients. [Snowflake division examples](https:/
 case-insensitive and works in `then:` and `else:`. Use `lit:true` for the
 string `true`.
 
+## Fiscal periods in a pipeline
+
+`calendar_period` maps a civil date to a fiscal period after the joins and before
+`where`, business rules, `add_columns` and aggregation. A calendar key names
+`calendars/<key>.yaml` relative to the pipeline file. For inline YAML, pass
+`base_dir` to `parse_schema`.
+
+```yaml
+tables:
+  - name: main.factures
+    fields:
+      - [jour, jour, ["cast:date"]]
+      - [montant, montant]
+calendar_period:
+  - {column: jour, calendar: fiscal_nordis, grain: month, target: mois_fiscal}
+aggregate:
+  group_by: [mois_fiscal]
+  measures: [[montant, revenu_net, sum]]
+```
+
+The loader reads no source catalog. Use explicit source `fields` so it can
+establish the joined date and check that each target is new. The input must
+be a projected `DATE` (final `cast:date` or `to_date`), or the date produced
+by an earlier calendar binding. Supply a civil date in the calendar's timezone.
+Resolve timestamp inputs to civil dates upstream using their declared timezone.
+A timestamp or unknown projected type fails at load.
+
+Calendar, column and target names are SQL identifiers. The calendar's internal
+key must match its filename. The requested grain must have consecutive,
+non-overlapping periods with validated ISO bounds and date values. Each
+inclusive interval produces its declared `value`. A null or out-of-range date
+drops the row. The definition hash includes the complete calendar file read at
+load, including its version. The operation runs under strict authoring.
+
 ## Pipeline SQL compilation guardrails
 
 The SQL compiler accepts a closed grammar for the type argument of a

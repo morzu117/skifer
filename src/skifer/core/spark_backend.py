@@ -1519,6 +1519,18 @@ class SparkBackend:
     # Window
     # ------------------------------------------------------------------
 
+    def apply_calendar_period(self, df, binding):
+        """Map inclusive civil dates to fiscal period values and drop unmatched rows."""
+        if df.schema[binding.column].dataType.simpleString() != "date":
+            raise ValueError(f"[calendar_period] {binding.column!r} must have type DATE")
+        column = F.col(binding.column)
+        expression = None
+        for period in binding.periods:
+            condition = column.between(period.start, period.end)
+            expression = (F.when(condition, period.value) if expression is None
+                          else expression.when(condition, period.value))
+        return df.withColumn(binding.target, expression).filter(F.col(binding.target).isNotNull())
+
     def row_number_over(
         self, df: Any, partition_by: list[str], order_by: list[dict], *, output: str = "_rn"
     ) -> Any:

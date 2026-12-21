@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from skifer.core.constants import DEFAULT_CONTRACT_STATUS
 
 if TYPE_CHECKING:
+    from skifer.core.calendar import ParsedCalendarPeriod
     from skifer.core.op_catalog import CalcNode
 
 VALID_JOIN_TYPES: frozenset[str] = frozenset(
@@ -573,6 +574,22 @@ class ParsedSchema:
     raw: dict = field(default_factory=dict)
     keep_rank: ParsedKeepRank | None = None
     contract_completeness: ParsedCompleteness | None = None
+    calendar_period: tuple[ParsedCalendarPeriod, ...] = ()
+
+    def calendar_definitions(self):
+        """Calendar fingerprints for this pipeline and its nested partials."""
+        definitions = [binding.definition() for binding in self.calendar_period]
+
+        def collect(raw, path):
+            if "calendar_period" in raw:
+                for binding in parse_to_ir(raw).calendar_period:
+                    definitions.append({"partial": path, **binding.definition()})
+            for partial in raw.get("partials", ()):
+                collect(partial["schema"], [*path, partial["alias"]])
+
+        for partial in self.partials:
+            collect(partial.schema, [partial.alias])
+        return definitions
 
 
 # ---------------------------------------------------------------------------
@@ -614,6 +631,12 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
     joins = []
     for j in schema_dict.get("join", []):
         joins.append(parse_join(j))
+
+    calendar_period = ()
+    if "calendar_period" in schema_dict:
+        from skifer.core.calendar import calendar_periods
+
+        calendar_period = calendar_periods(schema_dict, tables, joins)
 
     # --- Post-join filters (Plan 43) ---
     where = _parse_filter_list(schema_dict.get("where", []), resolve_filter_operator)
@@ -714,6 +737,7 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
             ParsedCompleteness.from_mapping(raw_contract["completeness"]) if "completeness" in raw_contract else None
         ),
         semantic=semantic,
+        calendar_period=calendar_period,
         raw=schema_dict,
     )
 

@@ -147,6 +147,8 @@ by `core/sql_compiler.py`, so it also applies to materialized views.
 keeps the latest row per customer. Use `k: 2` for the penultimate row. Batch only,
 after filters and added columns, before explicit projection or aggregation.
 
+`calendar_period` binds a civil DATE to a pipeline-relative fiscal calendar after joins and before `where` (Plan 51.13 A).
+
 ### Nested partials (Plan 25)
 A top-level `partials:` block (`{alias, path}` entries) runs nested YAML schemas as sub-transformations
 and exposes each output under its `alias` (usable in `join`/`business_rules`) — a join can therefore depend

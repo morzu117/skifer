@@ -764,6 +764,8 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
     filters(parsed.where)
     for group in parsed.where_groups:
         filters(group)
+    if parsed.calendar_period:
+        keys.add("op:calendar_period")
     if parsed.keep_rank:
         keys.add("window:row_number")
     columns(parsed.select_final)
@@ -994,6 +996,23 @@ def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
         for t in parsed.tables
     )
     join_tree = _compile_join_tree(parsed)
+    if parsed.calendar_period:
+        from skifer.core.calendar import calendar_input_fields
+
+        inputs = calendar_input_fields(parsed.tables, parsed.joins)
+        carried = [quote_ident(sources[0].target) for sources in inputs.values()]
+    for index, binding in enumerate(parsed.calendar_period):
+        column = quote_ident(binding.column)
+        target = quote_ident(binding.target)
+        branches = " ".join(
+            f"WHEN {column} BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}' "
+            f"THEN DATE '{p.value.isoformat()}'" for p in binding.periods
+        )
+        mapped = f"SELECT {', '.join(carried)}, CASE {branches} END AS {target} FROM {join_tree}"
+        carried.append(target)
+        alias = quote_ident(f"_skifer_calendar_{binding.content_hash}")
+        join_tree = (f"(SELECT * FROM ({mapped}) AS {alias} WHERE {target} IS NOT NULL) "
+                     f"AS {quote_ident(f'_skifer_period_{index}')}")
     add_columns = [
         compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
         for f in parsed.add_columns

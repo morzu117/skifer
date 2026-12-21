@@ -34,7 +34,7 @@ Status = Supported | Conditional | Refused
 # Deliberately enumerated, not generated from op_catalog: adding a language
 # operation must fail the drift guard until its capability is declared here.
 _KEYS = frozenset({
-    "window:row_number",
+    "window:row_number", "op:calendar_period",
     "op:calc", "op:bool", "calc:division",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
@@ -56,7 +56,7 @@ _KEYS = frozenset({
 
 # Only these explicitly named keys have unconditional executed parity evidence.
 _DUCKDB_PROVEN = frozenset({
-    "window:row_number",
+    "window:row_number", "op:calendar_period",
     "op:calc", "op:bool",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",

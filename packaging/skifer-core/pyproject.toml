@@ -55,6 +55,7 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 "../../src/skifer/core/authoring_policy.py" = "skifer/core/authoring_policy.py"
 "../../src/skifer/core/rule_policy.py" = "skifer/core/rule_policy.py"
 "../../src/skifer/core/constants.py" = "skifer/core/constants.py"
+"../../src/skifer/core/calendar.py" = "skifer/core/calendar.py"
 "../../src/skifer/core/ir.py" = "skifer/core/ir.py"
 "../../src/skifer/core/schema_loader.py" = "skifer/core/schema_loader.py"
 "../../src/skifer/core/sql_compiler.py" = "skifer/core/sql_compiler.py"

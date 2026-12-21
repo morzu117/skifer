@@ -1138,6 +1138,28 @@ def _collect_table_refs(schema_dict: dict) -> set[str]:
     return refs
 
 
+def _load_calendar_periods(entries, base_dir):
+    from skifer.core.calendar import validate_calendar_identifiers
+
+    if not isinstance(entries, list) or not entries or base_dir is None:
+        raise ValueError("[calendar_period] requires a non-empty list and a pipeline directory")
+    definitions = {}
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"column", "calendar", "grain", "target"}:
+            raise ValueError("[calendar_period] expected exactly column, calendar, grain and target")
+        validate_calendar_identifiers(entry)
+        key = entry["calendar"]
+        if key not in definitions:
+            path = Path(base_dir, "calendars", key + ".yaml")
+            try:
+                definitions[key] = path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeError) as exc:
+                raise ValueError(f"[calendar_period] cannot read calendar {key!r}: {exc}") from exc
+        result.append({**entry, "definition": definitions[key]})
+    return result
+
+
 def _normalize_partials(
     partials, params, base_dir, seen_paths, table_refs, allow_raw_sql
 ):
@@ -2026,6 +2048,12 @@ def _normalize_schema(
 
     # Fail-fast operator validation — must happen after normalization so all filters are dicts
     _validate_schema_ops(schema_dict)
+
+    if "calendar_period" in schema_dict:
+        from skifer.core.ir import parse_to_ir
+
+        schema_dict["calendar_period"] = _load_calendar_periods(schema_dict["calendar_period"], base_dir)
+        parse_to_ir(schema_dict)  # Reject invalid calendars and input types at load time.
 
     return schema_dict
 

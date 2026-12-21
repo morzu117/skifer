@@ -108,6 +108,18 @@ def generate_json_schema() -> dict:
                 "description": "Pass all source columns through unchanged. Mutually exclusive with select_final.",
                 "type": "boolean",
             },
+            "calendar_period": {
+                "description": "Bind a civil DATE to an inclusive period in calendars/<calendar>.yaml.",
+                "type": "array", "minItems": 1,
+                "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["column", "calendar", "grain", "target"],
+                    "properties": {
+                        "column": rank_column, "calendar": rank_column, "target": rank_column,
+                        "grain": {"enum": ["day", "week", "month", "quarter", "year"]},
+                    },
+                },
+            },
             "keep_rank": {
                 "description": "Keep row k per partition after filtering and adding columns.",
                 "type": "object",

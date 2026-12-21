@@ -121,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.13 A — Added strict pipeline `calendar_period` mapping on Spark and compiled SQL, with validated fiscal calendars included in definition hashes.
+
 - Plan 51.12C — Aggregate-first derived semantic metrics inherit component service checks and attest their definitions. Atlas verifies expressions under R16.
 
 - Plan 51.12B — Verify versioned source products before reads and record promoted dependencies in the downstream contract.

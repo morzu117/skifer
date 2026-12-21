@@ -385,6 +385,8 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
         assert all(not isinstance(capability("duckdb", key), Refused) for key in keys)
         exercised.update(keys)
         conditioned.update(case.condition)
+    from tests.test_calendar_period import revenue_pipeline
+    exercised.update(used_capabilities(revenue_pipeline()))
     refused = {key for key, _ in REFUSED_CASES}
     supported = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Supported)}
     conditional = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Conditional)}
@@ -394,7 +396,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 65
+    assert len(MATRIX["duckdb"]) == 66
 
 
 def test_declared_schema_reports_missing_typed_column():

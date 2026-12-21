@@ -158,6 +158,8 @@ def canonicalize_contract(schema: ParsedSchema, *, provenance: AtlasProvenance |
             else None
         ),
     }
+    if calendars := schema.calendar_definitions():
+        payload["calendar_period"] = calendars
     if dependencies:
         payload["dependencies"] = dependencies
     if provenance is not None:
