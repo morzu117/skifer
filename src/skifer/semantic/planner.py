@@ -207,7 +207,16 @@ class SemanticPlanner:
 
         planned_joins = tuple(joins)
         self._check_fanout(metrics, planned_joins, root_model)
-        entity_scopes = self._check_metric_additivity(query, metrics, dimensions, planned_joins)
+        from .derived import definitions, components
+
+        served = []
+        for ref in metrics:
+            model_metrics = self.semantic._get_model(ref.model_key).get("metrics", [])
+            trees = definitions(model_metrics)
+            served.append(ref)
+            for name in components(ref.name, trees):
+                served.append(MetricRef(ref.model_key, name, f"{ref.model_key}.{name}"))
+        entity_scopes = self._check_metric_additivity(query, tuple(served), dimensions, planned_joins)
         row_filters = tuple(
             row_filter
             for model_key in required_models

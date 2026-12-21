@@ -72,6 +72,60 @@ def _check_last_value(errors, metric, model_entry, build_path, bridge):
         _error(errors, "R14", f"{name}: last_value.relation differs from the model relation")
 
 
+def _derived_output(nodes, output, definitions, model_entry, bridge, errors):
+    """Trace aggregate inputs of a metric_op only along its declared edges."""
+    pending = [output.get("id")]
+    seen = set()
+    grains = []
+    names = []
+    expressions = {}
+    while pending:
+        node_id = pending.pop()
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        node = nodes.get(node_id, {})
+        kind = node.get("type")
+        if kind == "kpi_ref":
+            upstream = definitions.get(node.get("kpi"), {})
+            version = node.get("version")
+            required = f"{version}.0.0" if isinstance(version, int) else version
+            sources = [t for t in bridge.get("tables", []) if t.get("depends_on") == {
+                "data_product": node.get("kpi"), "version": required,
+            }]
+            if not sources:
+                _error(errors, "R2", f"missing certified source for KPI reference: {node.get('kpi')}")
+                continue
+            graph = upstream.get("graph", {})
+            target = next((n for n in graph.get("nodes", []) if n["id"] == graph.get("output")), {})
+            if target.get("type") != "aggregate" or upstream.get("data_product", {}).get("version") != node.get("version"):
+                _error(errors, "R2", f"unresolved KPI reference: {node.get('kpi')}")
+                continue
+            node, kind = target, "aggregate"
+        if kind == "aggregate":
+            grains.append(node.get("group_by"))
+            names.extend(measure[1] for measure in node.get("measures", []))
+            continue
+        if kind == "metric_op":
+            if node.get("order") != "aggregate_first":
+                _error(errors, "R16", f"metric_op requires aggregate_first: {node_id}")
+            for metric in node.get("metrics", []):
+                name = metric.get("name")
+                if name in expressions:
+                    _error(errors, "R16", f"duplicate derived graph metric: {name}")
+                expressions[name] = metric.get("expr")
+        elif kind != "join":
+            _error(errors, "R2", f"expected aggregated input for metric_op: {node_id}")
+            continue
+        inputs = node.get("inputs") or []
+        pending.extend(inputs.values() if isinstance(inputs, dict) else inputs)
+    declared = {m["name"]: m["expr"] for m in model_entry["metrics"] if "expr" in m}
+    if not expressions or declared != expressions:
+        _error(errors, "R16", f"derived graph output mismatch: {model_entry['key']}")
+    grain = grains[0] if grains and all(g == grains[0] for g in grains) else None
+    return names + list(expressions), grain
+
+
 def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     """Validate one export without writing anything and return cross-file violations."""
     import jsonschema
@@ -171,13 +225,19 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 _error(errors, "R8", f"Atlas manifest link mismatch: {model_entry['key']}")
         output_metrics = [item[1] for item in output.get("measures", [])]
         expected_dimensions = output.get("group_by")
+        bridge = _load(export_file(root, model_entry["pipeline"]))
+        derived_output = output.get("type") == "metric_op"
+        if derived_output:
+            output_metrics, expected_dimensions = _derived_output(nodes, output, definitions, model_entry, bridge, errors)
+        elif any("expr" in m for m in model_entry["metrics"]):
+            _error(errors, "R16", f"derived metrics require a metric_op graph output: {model_entry['key']}")
         if (len(scope.expected_entities) == 1 and isinstance(expected_dimensions, list)
                 and entity_dimension not in expected_dimensions):
             expected_dimensions = [*expected_dimensions, entity_dimension]
         if definition_valid and (
-            output.get("type") != "aggregate"
-            or output_metrics != manifest_metrics
-            or output_metrics != semantic_metrics
+            (output.get("type") != "aggregate" and not derived_output)
+            or (set(output_metrics) != set(manifest_metrics) if derived_output else output_metrics != manifest_metrics)
+            or manifest_metrics != semantic_metrics
             or expected_dimensions != semantic_dimensions
         ):
             _error(errors, "R2", f"aggregate output mismatch: {model_entry['key']}")
@@ -213,7 +273,6 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R4", f"requested grain mismatch: {calendar.key}")
 
-        bridge = _load(export_file(root, model_entry["pipeline"]))
         if "completeness" in model_entry:
             expected_block = {
                 "entity_column": entity_dimension,
@@ -233,6 +292,17 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
         semantic_metric_map = {item["name"]: item for item in semantic_model.get("metrics", [])}
         for metric in model_metrics[model_entry["key"]].values():
+            semantic_metric = semantic_metric_map.get(metric["name"]) or {}
+            if "expr" in metric or semantic_metric.get("type") == "derived":
+                from .derived import definitions as derived_definitions
+                try:
+                    if (semantic_metric.get("type") != "derived" or not metric.get("expr")
+                            or semantic_metric.get("expr") != metric["expr"]):
+                        raise ValueError("manifest and semantic expression differ")
+                    derived_definitions(semantic_model["metrics"])
+                except (ValueError, RecursionError) as exc:
+                    _error(errors, "R16", f"{metric['name']}: {exc}")
+                continue
             if "last_value" in metric:
                 _check_last_value(errors, metric, model_entry, manifest["build"]["path"], bridge)
             semantic_metric = semantic_metric_map.get(metric["name"])

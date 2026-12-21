@@ -411,6 +411,7 @@ def build_metric_evidence(
                     expression.sql,
                     expression.aggregate_type,
                     *expression.inline_filters,
+                    *expression.component_definitions,
                 ),
                 source_columns=tuple(sorted(resolved)) if resolved else (),
                 lineage_status="resolved" if resolved is not None else "unresolved",

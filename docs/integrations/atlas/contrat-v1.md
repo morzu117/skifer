@@ -100,7 +100,7 @@ pour chaque source certifiée. Un contrat sans provenance conserve son hash hist
 ## Règles entre fichiers
 
 La commande `skifer atlas check-export DIR` valide d'abord le schéma du manifeste,
-puis applique R1 à R15 aux fichiers référencés. Les mutations du test
+puis applique R1 à R16 aux fichiers référencés. Les mutations du test
 `test_atlas_export_contract.py` exercent le même vérificateur.
 La dernière colonne précise à quel moment le moteur effectue chaque contrôle.
 
@@ -121,6 +121,7 @@ La dernière colonne précise à quel moment le moteur effectue chaque contrôle
 | R13 | Unicité des chemins d'artefacts après `casefold()`, KPI de définitions, clés de calendriers et de modèles, identifiants d'entités, et noms de métriques par modèle. L'unicité `(grain, name)` et `(grain, value)` reste contrôlée par R5. | `[R13-duplicate-artifact]`, `[R13-duplicate-artifact-casefold]`, `[R13-duplicate-definition-kpi]`, `[R13-duplicate-calendar]`, `[R13-duplicate-model-key]`, `[R13-duplicate-entity-id]`, `[R13-duplicate-metric-name]` | Par la commande |
 | R14 | Chaque métrique déclarant `last_value` exige le chemin `pipeline`. Le fichier `models[].pipeline` porte un `keep_rank` de même rang dont la première paire de `order_by` vaut `[last_value.order_by, last_value.direction]`. La relation de `last_value` est celle du modèle. | `[R14-view-path]`, `test_r14_requires_keep_rank` et `test_r14_checks_each_metric` (rang, colonne, sens, relation) | Par la commande. À l’exécution du pipeline, le moteur applique `keep_rank`. |
 | R15 | Pour chaque modèle déclarant `completeness`, le bloc du pont reprend `scope.entity_dimension`, le `time_dimension` du modèle et les identifiants de `scope.expected_entities` dans le même ordre. | `[R15-absent]`, `[R15-entity]`, `[R15-period]`, `[R15-members]`, `[R15-order]` | Par la commande |
+| R16 | Une métrique dérivée déclare la même expression fermée dans le manifeste, le modèle et la sortie Atlas `metric_op` en ordre `aggregate_first`. Chaque nom désigne une métrique du modèle. | `[R16-expression]` | Par la commande. Le moteur vérifie le modèle et son manifeste au chargement. |
 
 Les index sont construits après le signalement R13 et conservent la première
 occurrence. R1 contrôle donc uniquement cette première occurrence : le hash faux
@@ -182,3 +183,8 @@ opérations de la vue, dont le chemin reste opaque. R10 exige une conversion dè
 que les devises diffèrent pour une métrique monétaire, y compris en `union_rows`.
 Le filtrage par période d'une dimension qui porte directement la `value` d'une
 période demanderait une égalité sur cette valeur; il reste hors périmètre de 51.5.
+
+Pour une sortie `metric_op`, R2 suit les entrées agrégées jusqu’au grain et aux
+mesures de base. Un nœud `kpi_ref` renvoie à la définition versionnée incluse
+dans la provenance de l’export et à la source `depends_on` du pipeline aval.
+À la publication, le registre vérifie la promotion de la table physique.

@@ -167,6 +167,9 @@ def _reject_unsafe_reaggregation(model: dict) -> None:
 
 
 def _reject_unsupported(model: dict) -> None:
+    for metric in model.get("metrics", []):
+        if metric.get("type") == "derived":
+            raise MetricViewTranslationError(f"[metric_view] derived metric {metric['name']} requires component service checks")
     _reject_unsafe_reaggregation(model)
     if model.get("relationships"):
         raise MetricViewTranslationError(

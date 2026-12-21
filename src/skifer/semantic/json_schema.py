@@ -26,7 +26,7 @@ def generate_semantic_json_schema() -> dict:
     aggregate_pattern = "^(?:" + "|".join(
         "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in value)
         for value in sorted(_VALID_AGG_TYPES)
-    ) + ")$"
+    ) + "|derived)$"
     entity = {
         "type": "object",
         "required": ["name", "type", "key"],
@@ -66,7 +66,7 @@ def generate_semantic_json_schema() -> dict:
         },
     }
     metric = {
-        "type": "object", "required": ["name", "sql", "type"],
+        "type": "object", "required": ["name", "type"],
         "properties": {
             "name": identifier, "sql": text,
             "type": {"type": "string", "pattern": aggregate_pattern},
@@ -76,6 +76,13 @@ def generate_semantic_json_schema() -> dict:
             "description": {}, "synonyms": {},
         },
         "allOf": [
+            {
+                "if": {"properties": {"type": {"const": "derived"}}, "required": ["type"]},
+                "then": {"required": ["expr"], "properties": {"expr": text},
+                         "not": {"anyOf": [{"required": [key]} for key in
+                                           ("sql", "filters", "additivity", "non_additive_dimensions")]}},
+                "else": {"required": ["sql"]},
+            },
             {
                 "if": {"properties": {"additivity": {"const": "semi_additive"}}, "required": ["additivity"]},
                 "then": {

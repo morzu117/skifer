@@ -116,9 +116,9 @@ tables:
 `cast:type`, `upper`, `lower`, `trim`, `round:N`, `abs`, `length`, `to_date:fmt`, `nvl:val`, `coalesce:val`, `lit:val`, `calc:arithmetic`, `bool:true|false`, `expr:sql`, `split:sep,idx`, `substring:start,len`, `when:op:val`, `then:...`, `else:...`
 `ceil`,
 
-Checked joins accept paired keys and verify declared one-side uniqueness before publication (Plan 51.12A).
-
 ### Join types
+
+Plan 51.12 supports paired join keys with uniqueness checks, certified table dependencies, and aggregate-first derived metrics that inherit component service restrictions.
 Canonical join types: `left`, `right`, `inner`, `full`, `cross`, `left_anti`, `left_semi`.
 Accepted aliases include `full outer`/`full_outer`/`outer` → `full`, `anti`/`left anti` → `left_anti`,
 and `semi`/`left semi` → `left_semi`. `left_anti` and `left_semi` are Spark DataFrame-only.

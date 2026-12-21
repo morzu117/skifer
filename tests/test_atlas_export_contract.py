@@ -21,7 +21,7 @@ from tests.test_atlas_contract import atlas_runtime  # noqa: F401
 ROOT = Path(__file__).parents[1]
 FIXTURE = Path(__file__).parent / "fixtures/atlas"
 SCHEMA_PATH = ROOT / "schemas/skifer-atlas-export.schema.json"
-RULE_IDS = {f"R{number}" for number in range(1, 16)}
+RULE_IDS = {f"R{number}" for number in range(1, 17)}
 
 
 def _load(path: Path) -> dict:
@@ -358,7 +358,28 @@ def _r15_bridge(field=None, value=None):
     return mutate
 
 
+def _derived_export(root, manifest):
+    metric = {"name": "double_revenu", "expr": "revenu_net * 2"}
+    manifest["models"][0]["metrics"].append({**metric, "unit": "currency", "currency": "EUR",
+                                             "multi_entity": "union_rows"})
+    _mutate_file(root, manifest, "models/revenu_net.yaml",
+                 lambda d: d["models"][0]["metrics"].append({**metric, "type": "derived"}))
+    def add_output(d):
+        graph = d["graph"]
+        graph["nodes"].append({"id": "total", "type": "metric_op", "inputs": [graph["output"]],
+                               "order": "aggregate_first", "metrics": [metric]})
+        graph["output"] = "total"
+    _mutate_file(root, manifest, "kpi/revenu-net.yaml", add_output)
+
+
+def _r16_expr(root, manifest):
+    _derived_export(root, manifest)
+    assert check_export(root, manifest) == []
+    manifest["models"][0]["metrics"][-1]["expr"] = "revenu_net * 3"
+
+
 MUTATIONS = [
+    pytest.param("R16", _r16_expr, id="R16-expression"),
     pytest.param("R1", _r1_hash, id="R1-artifact-hash"),
     pytest.param("R1", _r1_missing_view, id="R1-view-missing-from-artifacts"),
     pytest.param("R2", _r2_version, id="R2-kpi-version"),

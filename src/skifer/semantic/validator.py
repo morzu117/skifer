@@ -395,6 +395,12 @@ class SemanticValidator:
         dimensions: list,
         result: ValidationResult,
     ) -> None:
+        from .derived import definitions
+
+        try:
+            definitions(metrics)
+        except (ValueError, RecursionError) as exc:
+            result.add_error(str(exc))
         seen_names: set[str] = set()
         dimension_names = {
             dimension.get("name")
@@ -421,6 +427,8 @@ class SemanticValidator:
             else:
                 seen_names.add(name)
 
+            if met.get("type") == "derived":
+                continue
             sql = met.get("sql")
             if not sql:
                 result.add_error(f"Métrique '{name or i}' : 'sql' manquant")

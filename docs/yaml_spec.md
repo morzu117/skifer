@@ -647,3 +647,13 @@ interactif. Les connecteurs acceptent le registre via `pipeline.execute` ou
 registre et conserve dans le contrat aval la table, le produit, les versions exigée
 et promue, et le hash de définition promu. Un DataFrame fourni par l'appelant ne
 peut pas attester l'identité de la table.
+
+### Métrique dérivée
+
+Une métrique de type `derived` déclare `expr: revenu_net / NULLIF(nb_commandes, 0)`.
+Les opérandes sont les métriques du même modèle et des littéraux décimaux.
+Les opérateurs sont `+`, `-`, `*`, `/`, les parenthèses, `NULLIF(x, 0)` et
+`COALESCE(x, littéral)`. Chaque composante est agrégée avant le calcul et
+conserve ses restrictions de service. Une dérivée n'a pas d'additivité propre.
+Les cycles, composantes inconnues et chaînes de plus de quatre dérivées sont
+refusés au chargement. Les metric views refusent les dérivées.

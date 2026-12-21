@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.12C — Aggregate-first derived semantic metrics inherit component service checks and attest their definitions. Atlas verifies expressions under R16.
+
 - Plan 51.12B — Verify versioned source products before reads and record promoted dependencies in the downstream contract.
 
 - Plan 51.12A — Composite join keys and optional cardinality checks on resolved batch sources before publication.

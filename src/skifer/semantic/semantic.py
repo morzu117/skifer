@@ -334,6 +334,9 @@ class SemanticEngine:
             model = models_in_file[0]
             from .domain import atlas_additivity_errors
 
+            from .derived import definitions
+
+            definitions(model.get("metrics", []))
             errors = atlas_additivity_errors(model)
             if errors:
                 raise ValueError(errors[0])

@@ -164,6 +164,7 @@ exclude = [
 "../../src/skifer/semantic/builder.py" = "skifer/semantic/builder.py"
 "../../src/skifer/semantic/calendar.py" = "skifer/semantic/calendar.py"
 "../../src/skifer/semantic/dependencies.py" = "skifer/semantic/dependencies.py"
+"../../src/skifer/semantic/derived.py" = "skifer/semantic/derived.py"
 "../../src/skifer/semantic/domain.py" = "skifer/semantic/domain.py"
 "../../src/skifer/semantic/domain_graph.py" = "skifer/semantic/domain_graph.py"
 "../../src/skifer/semantic/draft_builder.py" = "skifer/semantic/draft_builder.py"

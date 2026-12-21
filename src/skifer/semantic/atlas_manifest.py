@@ -37,10 +37,11 @@ class AtlasMetric:
     name: str
     unit: str
     currency: str | None
-    additivity: str
+    additivity: str | None
     non_additive_dimensions: tuple[str, ...]
     multi_entity: str
     conversion_to: str | None
+    expr: str | None = None
 
 
 @dataclass(frozen=True)
@@ -133,13 +134,15 @@ def parse_scope(value) -> AtlasScope:
 def _parse_metric(value) -> AtlasMetric:
     name = _string(value.get("name") if isinstance(value, dict) else None, "metric name", _IDENTIFIER)
     field = f"metric '{name}'"
-    metric = _object(value, field, ("name", "unit", "additivity", "multi_entity"),
+    expression = "expr" in value
+    required = ("name", "unit", "multi_entity", "expr" if expression else "additivity")
+    metric = _object(value, field, required,
                      ("currency", "currency_conversion", "non_additive_dimensions", "last_value"))
     unit = _choice(metric["unit"], f"{field} unit", ("currency", "count", "ratio", "quantity"))
     currency = None
     if "currency" in metric or unit == "currency":
         currency = _string(metric.get("currency"), f"{field} currency", _CURRENCY)
-    additivity = _choice(metric["additivity"], f"{field} additivity", METRIC_ADDITIVITY)
+    additivity = None if expression else _choice(metric["additivity"], f"{field} additivity", METRIC_ADDITIVITY)
     if ("non_additive_dimensions" in metric) != (additivity == "semi_additive"):
         raise ValueError(f"{field}: declare non_additive_dimensions only and always for semi_additive")
     dimensions = ()
@@ -169,7 +172,7 @@ def _parse_metric(value) -> AtlasMetric:
         _string(last_value["relation"], f"{field} last_value relation")
         _string(last_value["order_by"], f"{field} last_value order_by", _IDENTIFIER)
         _choice(last_value["as_of"], f"{field} last_value as_of", ("period_end",))
-    return AtlasMetric(name, unit, currency, additivity, dimensions, mode, to)
+    return AtlasMetric(name, unit, currency, additivity, dimensions, mode, to, metric.get("expr"))
 
 
 def _parse_completeness(entry, calendars, directory):
@@ -293,6 +296,9 @@ def checked_entry(manifest: AtlasManifest, manifest_dir: Path, model: dict, key:
             raise ValueError("R8: declare each model metric with its manifest name")
         name = item["name"]
         metric = metrics.pop(name, None)
+        if metric is not None and (item.get("type") == "derived" or metric.expr is not None):
+            if item.get("type") != "derived" or not metric.expr or metric.expr != item.get("expr"):
+                raise ValueError(f"R16: derived expression mismatch for {name}")
         dimensions = item.get("non_additive_dimensions", [])
         if (metric is None or item.get("additivity") != metric.additivity
                 or not isinstance(dimensions, list) or not all(isinstance(d, str) for d in dimensions)

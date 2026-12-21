@@ -247,6 +247,8 @@ patch --dry-run` fait les mêmes vérifications sans rien pousser.
 - Session detection order: active Databricks notebook → Databricks Connect serverless (`DATABRICKS_SERVERLESS_COMPUTE_ID`) → Databricks Connect cluster (`.env`) → local PySpark.
 
 ### YAML schema patterns
+
+Le Plan 51.12 contrôle les clés composées et les dépendances certifiées des sources, puis calcule les métriques dérivées après agrégation sous les restrictions de chaque composante.
 ```yaml
 data_product:                              # optional (Plan 29) — opt-in to certified publication
   id: sales.fact_orders                    # required — stable product identifier
@@ -491,8 +493,6 @@ après le contrôle du modèle livré par `checked_entry`. L’extension ajoute 
 `foreign` et des relations. Sa modification invalide le cache du modèle et les signatures
 du graphe. Le certificat et le hash des sources dans les preuves attestent le contrat
 de la table publiée. [Format et bornes](docs/yaml_spec.md#project-owned-model-extensions)
-
-Le pipeline accepte des clés de jointure composées et contrôle les côtés « one » avant publication (51.12A).
 
 ### Graphe de domaine & jointures sémantiques (Plan 29 — feature 6)
 

@@ -166,7 +166,6 @@
       "type": "object",
       "required": [
         "name",
-        "sql",
         "type"
       ],
       "properties": {
@@ -180,7 +179,7 @@
         },
         "type": {
           "type": "string",
-          "pattern": "^(?:[aA][vV][gG]|[cC][oO][uU][nN][tT]|[cC][oO][uU][nN][tT]_[dD][iI][sS][tT][iI][nN][cC][tT]|[mM][aA][xX]|[mM][iI][nN]|[sS][uU][mM])$"
+          "pattern": "^(?:[aA][vV][gG]|[cC][oO][uU][nN][tT]|[cC][oO][uU][nN][tT]_[dD][iI][sS][tT][iI][nN][cC][tT]|[mM][aA][xX]|[mM][iI][nN]|[sS][uU][mM]|derived)$"
         },
         "additivity": {
           "enum": [
@@ -197,6 +196,58 @@
         "synonyms": {}
       },
       "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "derived"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "expr"
+            ],
+            "properties": {
+              "expr": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sql"
+                  ]
+                },
+                {
+                  "required": [
+                    "filters"
+                  ]
+                },
+                {
+                  "required": [
+                    "additivity"
+                  ]
+                },
+                {
+                  "required": [
+                    "non_additive_dimensions"
+                  ]
+                }
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "sql"
+            ]
+          }
+        },
         {
           "if": {
             "properties": {
