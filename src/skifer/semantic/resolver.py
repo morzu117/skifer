@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from skifer.core.dialect import TARGETS, DialectError, render
+from skifer.core.dialect import TARGETS, DialectError, _render
 
 from .calendar import parse_iso_date
 from .dependencies import BoundModel
@@ -215,7 +215,8 @@ class QueryResolver:
         """Render the requested dialect after deterministic semantic compilation."""
         resolved.dialect = self.dialect
         try:
-            resolved.full_sql = render(resolved.full_sql, self.dialect)
+            derived = any(member.aggregate_type == "derived" for member in resolved.selected_expressions)
+            resolved.full_sql = _render(resolved.full_sql, self.dialect, division_marker=None, derived_metrics=derived)
         except DialectError as exc:
             raise SemanticQueryError(str(exc)) from exc
         return resolved

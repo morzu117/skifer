@@ -738,3 +738,31 @@ def test_group_union_rows_refuses_unprovable_entity_selection(group_provider, op
     runtime = _publisher(group_provider, group_output=_group_config())
     query = _revenue(group_by=["entite"], filters=[{"column": "entite", "operator": operator, "value": value}])
     _assert_group_refusal(group_provider, lambda: _publish(runtime, query), ValueError, message)
+
+
+@pytest.mark.parametrize("joined", [False, True])
+def test_derived_component_completeness_keeps_partial_month_null(export, joined):
+    from datetime import date
+    from tests.test_atlas_export_contract import _derived_export
+
+    root, engine, backend = export
+    manifest = _manifest()
+    _derived_export(root, manifest)
+    for metric in manifest["models"][0]["metrics"]:
+        metric["multi_entity"] = "combine_results"
+    _write_yaml(root / "export.yaml", manifest)
+    path = root / "models/semantic_catalog.yaml"
+    catalog = _load(path)
+    catalog["models"][0]["metrics"].append("double_revenu")
+    _write_yaml(path, catalog)
+    engine.reload_catalog()
+    # Both entities share a segment, so the join preserves each month's population.
+    backend.connection.execute("UPDATE referentiel_entites SET segment = 'Groupe'")
+    groups = ["mois_fiscal", "entites.segment"] if joined else ["mois_fiscal"]
+    query = SemanticQuery("revenu_net", metrics=["double_revenu"], group_by=groups)
+    january, february = sorted(engine.query(query))
+    assert (january[0], january[-1]) == (date(2026, 1, 1), Decimal("640.00"))
+    assert (february[0], february[-1]) == (date(2026, 2, 1), None)
+    assert ("JOIN" in backend.sql[-1].upper()) == joined
+    # Only the component has a raw amount column. Keep its guard as well as the derived guard.
+    assert 'COUNT(*) = COUNT(m0."revenu_net")' in backend.sql[-1]

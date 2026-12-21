@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Derived metric division casts the aggregate numerator to floating point, including on Fabric. Fanout checks cover every component.
+
 - Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.
 
 - Checked joins reject a required check with no one-side and count only fully non-null join keys on Spark and SQL targets.

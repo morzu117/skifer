@@ -243,7 +243,7 @@ def _fabric_predicate_is_in_value_position(node, exp) -> bool:
     return True
 
 
-def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
+def _guard_fabric_rendered(statement, exp, *, rendered: bool, derived_metrics: bool) -> None:
     """Refuse every AST shape outside Skifer's reviewed Fabric surface."""
     _fabric_guard_query_root(statement, exp)
 
@@ -314,6 +314,8 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
                 f"Function {name!r} with extra arguments is not allowed for target "
                 "'fabric'."
             )
+        if derived_metrics and isinstance(function, exp.Nullif) and function.expression == exp.Literal.number(0):
+            continue
         name = _fabric_function_name(function, exp)
         if name is None:
             continue
@@ -377,17 +379,24 @@ def _guard_fabric_rendered(statement, exp, *, rendered: bool) -> None:
 
     for node in statement.walk():
         name = type(node).__name__
+        if derived_metrics and isinstance(node, exp.Div):
+            numerator = node.this
+            float_type = "FLOAT" if rendered else "DOUBLE"
+            if isinstance(numerator, exp.Cast) and numerator.to.this.name == float_type:
+                continue
+        if derived_metrics and isinstance(node, exp.Nullif) and node.expression == exp.Literal.number(0):
+            continue
         if name not in FABRIC_ALLOWED_NODE_CLASSES:
             _fabric_refuse(name)
 
 
-def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
+def _render_fabric(source: str, sqlglot, exp, error_level, derived_metrics: bool) -> str:
     """Render Spark SQL to Fabric after the two name-only AST corrections."""
     statements = sqlglot.parse(source, read="spark")
     if len(statements) != 1 or statements[0] is None:
         raise DialectError("SQL must render to exactly one statement for 'fabric'.")
     statement = statements[0]
-    _guard_fabric_rendered(statement, exp, rendered=False)
+    _guard_fabric_rendered(statement, exp, rendered=False, derived_metrics=derived_metrics)
 
     def correct_function_name(node):
         if isinstance(node, exp.Boolean):
@@ -407,7 +416,7 @@ def _render_fabric(source: str, sqlglot, exp, error_level) -> str:
     rendered_statements = sqlglot.parse(rendered, read="fabric")
     if len(rendered_statements) != 1 or rendered_statements[0] is None:
         raise DialectError("SQL must render to exactly one statement for 'fabric'.")
-    _guard_fabric_rendered(rendered_statements[0], exp, rendered=True)
+    _guard_fabric_rendered(rendered_statements[0], exp, rendered=True, derived_metrics=derived_metrics)
     return rendered
 
 
@@ -416,7 +425,7 @@ def render(sql: str, target: str) -> str:
     return _render(sql, target, division_marker=None)
 
 
-def _render(sql: str, target: str, *, division_marker: str | None) -> str:
+def _render(sql: str, target: str, *, division_marker: str | None, derived_metrics: bool = False) -> str:
     if target not in TARGETS:
         raise DialectError(f"Unknown SQL dialect {target!r}; expected one of {TARGETS}.")
     if target == "databricks":
@@ -440,7 +449,7 @@ def _render(sql: str, target: str, *, division_marker: str | None) -> str:
     )
     if target == "fabric":
         try:
-            return _render_fabric(source, sqlglot, exp, ErrorLevel)
+            return _render_fabric(source, sqlglot, exp, ErrorLevel, derived_metrics)
         except DialectError:
             raise
         except Exception:

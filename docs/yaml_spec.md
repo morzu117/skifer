@@ -657,6 +657,7 @@ Une métrique de type `derived` déclare `expr: revenu_net / NULLIF(nb_commandes
 Les opérandes sont les métriques du même modèle et des littéraux décimaux.
 Les opérateurs sont `+`, `-`, `*`, `/`, les parenthèses, `NULLIF(x, 0)` et
 `COALESCE(x, littéral)`. Chaque composante est agrégée avant le calcul et
-conserve ses restrictions de service. Une dérivée n'a pas d'additivité propre.
+conserve ses restrictions de service. La division convertit le numérateur agrégé
+en flottant, y compris lorsque les deux composantes sont entières. Une dérivée n'a pas d'additivité propre.
 Les cycles, composantes inconnues et chaînes de plus de quatre dérivées sont
 refusés au chargement. Les metric views refusent les dérivées.

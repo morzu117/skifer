@@ -121,3 +121,22 @@ def test_unary_sign_and_numeric_fallback_are_closed_tokens():
     from skifer.semantic.derived import Parser
     expr = Parser("-x + COALESCE(y, +2.5)").parse()
     assert expr.render({"x": "SUM(a)", "y": "MAX(b)"}.__getitem__) == "((-SUM(a)) + COALESCE(MAX(b), 2.5))"
+
+
+def test_integer_components_produce_fractional_ratio():
+    from unittest.mock import patch
+    from skifer_duckdb import DuckDBConnector
+
+    models = Path(__file__).parent / "fixtures/atlas/kpi_suite/models"
+    with DuckDBConnector() as connector:
+        connector.execute_sql("CREATE TABLE taux_de_service AS SELECT 1 AS lignes_ok, 2 AS lignes")
+        engine = SemanticEngine.from_backend(connector, models_dir=str(models))
+        planner = SemanticPlanner(engine)
+        query = SemanticQuery("taux_de_service", metrics=["taux_de_service"])
+        model = engine._get_model(query.model_name)
+        with patch.object(planner, "_check_fanout", wraps=planner._check_fanout) as fanout:
+            sql = QueryResolver(planner, dialect="duckdb").resolve(query, model, None).full_sql
+        assert [ref.name for ref in fanout.call_args.args[0]] == ["taux_de_service", "lignes_ok", "lignes"]
+        assert connector.execute_sql(sql).fetchall() == [(0.5,)]
+        fabric = QueryResolver(planner, dialect="fabric").resolve(query, model, None).full_sql
+        assert "CAST(SUM([lignes_ok]) AS FLOAT)" in fabric

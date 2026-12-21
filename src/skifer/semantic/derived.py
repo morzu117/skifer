@@ -29,8 +29,12 @@ class Expr:
             sign = "-" if self.op == "negate" else "+"
             return f"({sign}{self.args[0].render(component)})"
         left, right = (arg.render(component) for arg in self.args)
-        if self.op in ("NULLIF", "COALESCE"):
+        if self.op == "NULLIF":
+            return f"NULLIF({left}, 0)"
+        if self.op == "COALESCE":
             return f"{self.op}({left}, {right})"
+        if self.op == "/":
+            left = f"CAST({left} AS DOUBLE)"
         return f"({left} {self.op} {right})"
 
 
