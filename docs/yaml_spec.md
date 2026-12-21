@@ -621,3 +621,18 @@ catalog_entry = {
 }
 SemanticEngine.update_catalog("semantic_models", catalog_entry)
 ```
+
+### Jointures à clés composées et cardinalité
+
+`keys: [[mois, mois], [entite, entite]]` déclare les paires de colonnes dans l’ordre.
+La forme compacte à une clé reste valide. La cardinalité accepte `one_to_one`,
+`many_to_one`, `one_to_many` et `many_to_many`. Avec `check: required`, chaque
+source déclarée « one » est contrôlée après résolution, filtres et projection.
+Les groupes de clés répétées (y compris les clés nulles) sont comptés avant publication.
+Le défaut est `none`. Le streaming ne permet pas de vérifier une unicité globale
+avant la première écriture et refuse `required`.
+
+Les appelants SQL externes exécutent les requêtes de `compile_join_checks`
+avec le même dialecte et le même résolveur que `compile_select`. Chaque triplet
+`(join, side, sql)` donne un SELECT de comptage. Appeler
+`join.verify_count(side, count)` avant d'exécuter le SELECT de la jointure.

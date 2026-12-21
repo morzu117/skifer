@@ -771,6 +771,10 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
     if parsed.aggregate:
         filters(parsed.aggregate.having)
         keys.update(f"agg:{measure.func}" for measure in parsed.aggregate.measures)
+    if any(len(j.keys_left) > 1 for j in parsed.joins):
+        keys.add("join:composite_keys")
+    if any(j.check == "required" for j in parsed.joins):
+        keys.add("join:cardinality_check")
     keys.update(f"join:{join.join_type}" for join in parsed.joins)
     return keys
 
@@ -828,6 +832,10 @@ def compile_select(
         SqlCompilationError: when the schema uses a construct with no faithful
                              SQL equivalent (Python rules, loaders, file sources…).
     """
+    return _compile_query(parsed, resolve_table, allow_raw_sql, dialect)
+
+
+def _compile_query(parsed, resolve_table, allow_raw_sql, dialect, checked_input=None):
     from skifer.core.authoring_policy import (
         AuthoringPolicyError,
         enforce_authoring,
@@ -866,9 +874,30 @@ def compile_select(
         marker = f"_skifer_calc_div_{uuid4().hex}"
     token = _calc_division_marker.set(marker)
     try:
+        if checked_input is not None:
+            from skifer.core.dialect import _render
+
+            table, keys = checked_input
+            source = _compile_table_cte(table, resolve_table or str, allow_raw_sql)
+            columns = ", ".join(quote_ident(key) for key in keys)
+            grouping = f" GROUP BY {columns}" if columns else ""
+            query = (f"SELECT COUNT(*) AS duplicate_keys FROM (SELECT COUNT(*) AS n FROM ({source}) src"
+                     f"{grouping} HAVING COUNT(*) > 1) duplicates")
+            return _render(query, dialect, division_marker=marker)
         return _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker)
     finally:
         _calc_division_marker.reset(token)
+
+
+def compile_join_checks(parsed, resolve_table=None, allow_raw_sql=None, *, dialect="databricks"):
+    """Return (join, side, SQL) triples. Each SELECT returns only a duplicate-group count."""
+    queries = []
+    tables = {t.alias: t for t in parsed.tables}
+    for join in parsed.joins:
+        for side, alias, keys in join.checked_sides():
+            sql = _compile_query(parsed, resolve_table, allow_raw_sql, dialect, (tables[alias], keys))
+            queries.append((join, side, sql))
+    return queries
 
 
 def _projection_inputs(spec):

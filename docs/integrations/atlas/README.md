@@ -377,3 +377,7 @@ L'espace d'intégration est `docs/integrations/atlas/` et la fixture
 `tests/fixtures/atlas/` ; Julien
 reste propriétaire actuel, le handle de Pierre est à renseigner lorsqu'il sera
 fourni. Consommer le contrat ne donne pas un accès en écriture au cœur.
+
+Pour une jointure contrôlée, un consommateur de SQL compilé doit exécuter les
+pré-contrôles de `compile_join_checks` avant le SELECT. Voir les
+[jointures à clés composées](../../yaml_spec.md#jointures-a-cles-composees-et-cardinalite).

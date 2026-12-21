@@ -1892,6 +1892,14 @@ def _normalize_schema(
         sorted_refs = sorted(known_refs)
         join_errors: list[str] = []
         for j in schema_dict["join"]:
+            from skifer.core.ir import parse_join
+
+            if any(k in j for k in ("keys", "cardinality", "check")) or (
+                isinstance(j.get("on_from"), list) or isinstance(j.get("on_to"), list)
+            ):
+                parsed_join = parse_join(j)
+                if parsed_join.check == "required" and any(t.get("streaming") for t in schema_dict["tables"]):
+                    raise ValueError("[streaming] required cardinality checks need bounded batch inputs")
             if _normalise_join_type(j.get("type", "left")) == "cross" and (
                 "on_from" in j or "on_to" in j
             ):

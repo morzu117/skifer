@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.12A — Composite join keys and optional cardinality checks on resolved batch sources before publication.
+
 - Plan 51.16 — Certified DuckDB and Spark publications quarantine the stage if any entity declared in `contract.completeness` is missing. The local API and CLI read per-entity totals from the last promotion with `control_totals:read`. Readers with `contracts:read` can submit observed counts and receive a `complete` or `partial` verdict.
 
 - Plan 51.15 — Certified Atlas publications bind the verified export, build level, target dialect and execution engine version to the stored contract. `skifer.observability.get_certified_provenance(store, dataset)` reads the attested Atlas commit, exporter, KPI definitions, artifacts and engine version from the latest promotion. Queries recheck the export digest before SQL and report `PROVENANCE_CHANGED` on drift or malformed provenance, including older digest-only records. Evidence names each certified source’s build level and target.

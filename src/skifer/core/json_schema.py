@@ -696,6 +696,13 @@ def generate_json_schema() -> dict:
                 "description": "A JOIN specification.",
                 "type": "object",
                 "additionalProperties": False,
+                "dependencies": {"check": ["cardinality"]},
+                "allOf": [{
+                    "if": {"required": ["keys"]},
+                    "then": {"properties": {"table_from": {"type": "string"}, "table_to": {"type": "string"}},
+                             "not": {"anyOf": [{"required": ["on_from"]}, {"required": ["on_to"]},
+                                               {"properties": {"type": {"const": "cross"}}, "required": ["type"]}]}},
+                }],
                 "properties": {
                     "table_from": {
                         "oneOf": [
@@ -711,6 +718,11 @@ def generate_json_schema() -> dict:
                         ],
                         "description": "Right table alias (or [alias, key] compact form).",
                     },
+                    "keys": {"type": "array", "minItems": 1, "items": {
+                        "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}
+                    }},
+                    "cardinality": {"enum": ["one_to_one", "many_to_one", "one_to_many", "many_to_many"]},
+                    "check": {"enum": ["required", "none"]},
                     "on_from": {"type": "string", "description": "Left join key column."},
                     "on_to": {"type": "string", "description": "Right join key column."},
                     "type": {

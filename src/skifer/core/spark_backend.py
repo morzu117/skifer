@@ -1439,6 +1439,13 @@ class SparkBackend:
     def filter(self, df: Any, condition: Any) -> Any:
         return df.filter(condition)
 
+    def duplicate_key_count(self, frame, keys):
+        # Group a struct so even a source key named "count" remains unambiguous.
+        if not keys:
+            return int(frame.limit(2).count() > 1)
+        key = F.struct(*[frame[name] for name in keys]).alias("_skifer_key")
+        return frame.groupBy(key).count().where(F.col("count") > 1).count()
+
     def join(self, left: Any, right: Any, on: Any, how: str = "left") -> Any:
         return left.join(right, on=on, how=how)
 

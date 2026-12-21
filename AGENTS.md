@@ -116,6 +116,8 @@ tables:
 `cast:type`, `upper`, `lower`, `trim`, `round:N`, `abs`, `length`, `to_date:fmt`, `nvl:val`, `coalesce:val`, `lit:val`, `calc:arithmetic`, `bool:true|false`, `expr:sql`, `split:sep,idx`, `substring:start,len`, `when:op:val`, `then:...`, `else:...`
 `ceil`,
 
+Checked joins accept paired keys and verify declared one-side uniqueness before publication (Plan 51.12A).
+
 ### Join types
 Canonical join types: `left`, `right`, `inner`, `full`, `cross`, `left_anti`, `left_semi`.
 Accepted aliases include `full outer`/`full_outer`/`outer` → `full`, `anti`/`left anti` → `left_anti`,

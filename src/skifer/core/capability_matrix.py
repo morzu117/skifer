@@ -48,7 +48,7 @@ _KEYS = frozenset({
     "agg:sum_distinct", "agg:approx_count_distinct", "agg:stddev", "agg:variance",
     "agg:first", "agg:last",
     "join:inner", "join:left", "join:right", "join:full", "join:cross",
-    "join:left_semi", "join:left_anti",
+    "join:left_semi", "join:left_anti", "join:composite_keys", "join:cardinality_check",
     # Plan 47.5 — value-conditioned keys: emitted from a filter *value*, not from
     # op_catalog, so they live in their own `literal:` space.
     "literal:decimal_text", "literal:like_backslash",
@@ -69,7 +69,7 @@ _DUCKDB_PROVEN = frozenset({
     "agg:sum", "agg:min", "agg:max", "agg:count", "agg:count_distinct",
     "agg:sum_distinct", "agg:stddev", "agg:variance",
     "join:inner", "join:left", "join:right", "join:full", "join:cross",
-    "join:left_semi", "join:left_anti",
+    "join:left_semi", "join:left_anti", "join:composite_keys", "join:cardinality_check",
 })
 
 _matrix: dict[str, dict[str, Status]] = {

@@ -204,10 +204,10 @@ class PipelinePatterns:
         else:
             logger.info("--- Executing Pattern: process_to_table (Target: %s) ---", target_table_name)
 
+        df = e.process_schema(schema_dict, intermediate_mode=intermediate_mode)
+
         if not uses_jdbc_sink:
             e._ensure_schema_exists(actual_schema)
-
-        df = e.process_schema(schema_dict, intermediate_mode=intermediate_mode)
 
         if has_data_product:
             from skifer.observability.checks import DataQualityError
@@ -410,7 +410,6 @@ class PipelinePatterns:
         fqn = e._build_fqn(actual_schema_target, target_table_name)
 
         logger.info("--- Executing Pattern: union_sources_to_table (Target: %s) ---", target_table_name)
-        e._ensure_schema_exists(actual_schema_target)
 
         list_of_dfs = []
         missing_tables: list[str] = []
@@ -443,6 +442,7 @@ class PipelinePatterns:
             logger.info("-> [Union] dropDuplicates disabled — keeping all rows.")
 
         df_final = e.process_schema(schema_dict, dataframes_in={source_alias: unioned_df})
+        e._ensure_schema_exists(actual_schema_target)
         e._write_dataframe(df_final, fqn, target_table_name)
         logger.info("--- Pattern 'union_sources_to_table' completed. ---")
 

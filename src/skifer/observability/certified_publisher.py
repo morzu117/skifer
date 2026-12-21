@@ -232,6 +232,10 @@ class SparkCertifiedPublisher:
                 if self.engine is not None:
                     source = self.engine.process_schema(source.raw)
                 else:
+                    from skifer.core.sql_compiler import compile_join_checks
+
+                    for join, side, sql in compile_join_checks(source):
+                        join.verify_count(side, self.backend.sql(sql).first()[0])
                     source = self.backend.sql(compile_select(source))
             run = start_publication_run(target_fqn, definition, self.store, run_id)
             return stage_dataframe(self.backend, run, definition, self.store, source)
@@ -331,6 +335,10 @@ def publish_certified(
     previous = store.get_latest_promoted(target_fqn)
     expected_previous = previous.run_id if previous else None
     coordinator = PublicationCoordinator(None, monitor, store)
+    if not isinstance(publisher, SparkCertifiedPublisher):
+        from skifer.core.pipeline import check_join_cardinality
+
+        check_join_cardinality(parsed, getattr(publisher, "monitor", monitor), allow_raw_sql)
     run = publisher.stage(parsed, target_fqn, definition, run_id)
     try:
         expected = [(contract, contract.severity) for contract in contracts]

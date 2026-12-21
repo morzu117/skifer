@@ -67,6 +67,19 @@ def compile(
     )
 
 
+def check_join_cardinality(parsed, connector, allow_raw_sql=None):
+    from skifer.core.sql_compiler import compile_join_checks
+
+    if not any(j.check == "required" for j in parsed.joins):
+        return
+    for join, side, sql in compile_join_checks(
+        parsed, connector.resolve_fqn, allow_raw_sql, dialect=connector.capabilities.dialect
+    ):
+        result = connector.execute_sql_with_metadata(sql)
+        row, = connector.fetch_rows(result.dataframe, 1)
+        join.verify_count(side, next(iter(row.values())))
+
+
 @authoring_run_boundary
 def execute(
     parsed: ParsedSchema,
@@ -75,9 +88,9 @@ def execute(
     allow_raw_sql: bool | None = None,
 ) -> ExecutionResult:
     """Compile and execute a pipeline through a connector."""
-    return connector.execute_sql_with_metadata(
-        compile(parsed, connector, allow_raw_sql=allow_raw_sql)
-    )
+    sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_join_cardinality(parsed, connector, allow_raw_sql)
+    return connector.execute_sql_with_metadata(sql)
 
 
 def _check_publication(
@@ -152,11 +165,9 @@ def publish(
                 "Sink format 'delta' is not guaranteed for this write"
             )
 
-    connector.write_table(
-        fqn,
-        compile(parsed, connector, allow_raw_sql=allow_raw_sql),
-        mode,
-    )
+    sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_join_cardinality(parsed, connector, allow_raw_sql)
+    connector.write_table(fqn, sql, mode)
 
 
 @dataclass(frozen=True)

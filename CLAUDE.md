@@ -492,6 +492,8 @@ après le contrôle du modèle livré par `checked_entry`. L’extension ajoute 
 du graphe. Le certificat et le hash des sources dans les preuves attestent le contrat
 de la table publiée. [Format et bornes](docs/yaml_spec.md#project-owned-model-extensions)
 
+Le pipeline accepte des clés de jointure composées et contrôle les côtés « one » avant publication (51.12A).
+
 ### Graphe de domaine & jointures sémantiques (Plan 29 — feature 6)
 
 Un modèle peut déclarer `grain:`, `entities:` et `relationships:` (voir `docs/yaml_spec.md`).

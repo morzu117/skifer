@@ -751,6 +751,7 @@ class SkiferEngine:
         from skifer.core.interpreter import authoring_preflight
         from skifer.core.ir import parse_to_ir
         from skifer.core.sql_compiler import (
+            compile_join_checks,
             compile_materialized_view_ddl,
             compile_select,
             definition_hash,
@@ -762,15 +763,28 @@ class SkiferEngine:
         # it cannot finish.
         warehouse_id = self.resolve_sql_warehouse_id()
 
-        self._ensure_schema_exists(actual_schema)
         fqn = self._build_fqn(actual_schema, target_table_name)
         backend = self._get_backend()
 
         from skifer.core.authoring_policy import resolve_allow_raw_sql
 
         allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
+        parsed = parse_to_ir(schema_dict)
+        for join, side, sql in compile_join_checks(
+            parsed, self._interpreter.resolve_source_table, allow_raw_sql
+        ):
+            if warehouse_id:
+                (row,) = backend.execute_sql_on_warehouse(sql, warehouse_id)
+                count, = row
+                # Statement Execution returns cell values as strings.
+                if isinstance(count, str) and count.isascii() and count.isdigit():
+                    count = int(count)
+            else:
+                count = backend.sql(sql).first()[0]
+            join.verify_count(side, count)
+        self._ensure_schema_exists(actual_schema)
         select_sql = compile_select(
-            parse_to_ir(schema_dict),
+            parsed,
             resolve_table=self._interpreter.resolve_source_table,
             allow_raw_sql=allow_raw_sql,
         )

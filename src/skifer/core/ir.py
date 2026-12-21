@@ -208,6 +208,86 @@ class ParsedJoin:
     alias_right: str
     keys_right: list[str]
     join_type: str = "left"
+    cardinality: str | None = None
+    check: str = "none"
+
+    def checked_sides(self):
+        if self.check == "required":
+            if self.cardinality in ("one_to_many", "one_to_one"):
+                yield "left", self.alias_left, self.keys_left
+            if self.cardinality in ("many_to_one", "one_to_one"):
+                yield "right", self.alias_right, self.keys_right
+
+    def verify_count(self, side, count):
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Join {self.alias_left} -> {self.alias_right}: invalid {side} duplicate count")
+        if count:
+            raise ValueError(
+                f"Join {self.alias_left} -> {self.alias_right}: {side} side has {count} duplicate keys"
+            )
+
+
+JOIN_CARDINALITIES = ("one_to_one", "many_to_one", "one_to_many", "many_to_many")
+
+
+def parse_join(j: dict) -> ParsedJoin:
+    table_from = j["table_from"]
+    table_to = j["table_to"]
+    if isinstance(table_from, list):
+        alias_l, key_l = table_from[0], table_from[1]
+    else:
+        alias_l = table_from
+        key_l = j.get("on_from")
+    if isinstance(table_to, list):
+        alias_r, key_r = table_to[0], table_to[1]
+    else:
+        alias_r = table_to
+        key_r = j.get("on_to")
+    raw_type = j.get("type", "left")
+    join_type = _normalise_join_type(raw_type)
+    if join_type not in VALID_JOIN_TYPES:
+        raise ValueError(
+            f"Invalid join type {raw_type!r} for join {alias_l!r} → {alias_r!r}. "
+            f"Valid types: {', '.join(sorted(VALID_JOIN_TYPES))}"
+        )
+    cardinality = j.get("cardinality")
+    check = j.get("check", "none")
+    if "cardinality" in j and cardinality not in JOIN_CARDINALITIES:
+        raise ValueError(f"[join] Unknown cardinality: {cardinality!r}")
+    if "check" in j and cardinality is None:
+        raise ValueError("[join] check requires cardinality")
+    if check not in ("required", "none"):
+        raise ValueError("[join] check must be required or none")
+    if "keys" in j:
+        pairs = j["keys"]
+        if key_l is not None or key_r is not None:
+            raise ValueError("[join] keys cannot be combined with on_from/on_to or compact keys")
+        if not isinstance(pairs, list) or not pairs or not all(
+            isinstance(pair, list) and len(pair) == 2 and
+            all(isinstance(k, str) and k.strip() for k in pair) for pair in pairs
+        ):
+            raise ValueError("[join] keys must be a non-empty list of left/right pairs")
+        key_l, key_r = map(list, zip(*pairs))
+    left = key_l if isinstance(key_l, list) else [key_l]
+    right = key_r if isinstance(key_r, list) else [key_r]
+    if len(left) != len(right):
+        raise ValueError("[join] key lists have different lengths")
+    if join_type == "cross" and "keys" in j:
+        raise ValueError("[join] cross join takes no keys")
+    if check == "required":
+        if join_type == "cross":
+            if key_l is not None or key_r is not None:
+                raise ValueError("[join] cross join takes no keys")
+            left, right = [], []
+        elif not all(isinstance(k, str) and k for k in left + right):
+            raise ValueError("[join] required cardinality check needs join keys")
+    return ParsedJoin(
+        alias_left=alias_l,
+        keys_left=left,
+        alias_right=alias_r,
+        keys_right=right,
+        join_type=join_type, cardinality=cardinality, check=check,
+    )
 
 
 @dataclass
@@ -461,32 +541,7 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
     # --- Joins ---
     joins = []
     for j in schema_dict.get("join", []):
-        table_from = j["table_from"]
-        table_to = j["table_to"]
-        if isinstance(table_from, list):
-            alias_l, key_l = table_from[0], table_from[1]
-        else:
-            alias_l = table_from
-            key_l = j.get("on_from")
-        if isinstance(table_to, list):
-            alias_r, key_r = table_to[0], table_to[1]
-        else:
-            alias_r = table_to
-            key_r = j.get("on_to")
-        raw_type = j.get("type", "left")
-        join_type = _normalise_join_type(raw_type)
-        if join_type not in VALID_JOIN_TYPES:
-            raise ValueError(
-                f"Invalid join type {raw_type!r} for join {alias_l!r} → {alias_r!r}. "
-                f"Valid types: {', '.join(sorted(VALID_JOIN_TYPES))}"
-            )
-        joins.append(ParsedJoin(
-            alias_left=alias_l,
-            keys_left=key_l if isinstance(key_l, list) else [key_l],
-            alias_right=alias_r,
-            keys_right=key_r if isinstance(key_r, list) else [key_r],
-            join_type=join_type,
-        ))
+        joins.append(parse_join(j))
 
     # --- Post-join filters (Plan 43) ---
     where = _parse_filter_list(schema_dict.get("where", []), resolve_filter_operator)

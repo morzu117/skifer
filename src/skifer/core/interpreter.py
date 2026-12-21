@@ -15,7 +15,7 @@ import logging
 from functools import reduce
 from typing import TYPE_CHECKING, Any
 
-from skifer.core.ir import _normalise_join_type, _parse_op
+from skifer.core.ir import parse_join, _parse_op
 from skifer.core.registry import RuleRegistry
 from skifer.core.sandbox import SandboxResolver
 from skifer.core.rule_analyzer import RuleAnalyzer
@@ -699,28 +699,18 @@ class SchemaInterpreter:
 
         if "join" in schema_dict:
             for j in schema_dict["join"]:
-                table_from = j["table_from"]
-                table_to = j["table_to"]
-                if isinstance(table_from, list):
-                    alias_l, key_l = table_from[0], table_from[1]
-                else:
-                    alias_l = table_from
-                    key_l = j.get("on_from")
-                if isinstance(table_to, list):
-                    alias_r, key_r = table_to[0], table_to[1]
-                else:
-                    alias_r = table_to
-                    key_r = j.get("on_to")
-
-                on_l = key_l if isinstance(key_l, list) else [key_l]
-                on_r = key_r if isinstance(key_r, list) else [key_r]
-                join_type = _normalise_join_type(j.get("type", "left"))
+                join = parse_join(j)
+                alias_l, alias_r = join.alias_left, join.alias_right
+                on_l, on_r = join.keys_left, join.keys_right
+                join_type = join.join_type
+                for side, alias, keys in join.checked_sides():
+                    join.verify_count(side, b.duplicate_key_count(dfs[alias], keys))
 
                 logger.info("    -> [Join] %s JOIN %s(%s) -> %s(%s)", join_type.upper(), alias_l, on_l, alias_r, on_r)
                 df_to = dfs[alias_r]
 
                 if join_type == "cross":
-                    if key_l is not None or key_r is not None:
+                    if on_l != [None] or on_r != [None]:
                         logger.warning("    -> [Join] cross join: declared keys %s/%s are ignored", on_l, on_r)
                     df_main = b.join(df_main, df_to, on=None, how="cross")
                 elif on_l == on_r:
