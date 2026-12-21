@@ -252,6 +252,41 @@ def _produces_date(spec):
     return op.name == "to_date" or (op.name == "cast" and tuple(a.lower() for a in op.args) == ("date",))
 
 
+def calendar_identity_fields(parsed):
+    """Direct calendar casts, indexed by table alias and projected field name."""
+    if not parsed.calendar_period:
+        return {}
+    fields = calendar_input_fields(parsed.tables, parsed.joins)
+    # A USING key can originate on either side. A chained period has no source field.
+    inputs = {binding.column.casefold() for binding in parsed.calendar_period}
+    identities = {}
+    for table in parsed.tables:
+        projections = {}
+        for spec in table.fields:
+            key = spec.target.casefold()
+            if key in inputs and any(spec is field for field in fields.get(key, ())):
+                if len(spec.ops) == 1 and spec.ops[0].name == "cast" and _produces_date(spec):
+                    projections[spec.target] = spec.source
+        if projections:
+            identities[table.alias] = projections
+    return identities
+
+
+def require_calendar_dates(fields, column_types):
+    """Check physical types before projection, including on an empty source."""
+    for source in fields.values():
+        matches = [dtype for name, dtype in column_types.items() if name.casefold() == source.casefold()]
+        if len(matches) != 1 or matches[0].lower() != "date":
+            raise ValueError(f"calendar_period requires DATE input for cast:date on {source!r}")
+
+
+def check_calendar_table_types(parsed, read_types):
+    identities = calendar_identity_fields(parsed)
+    for table in parsed.tables:
+        if fields := identities.get(table.alias):
+            require_calendar_dates(fields, read_types(table.name))
+
+
 def refuse_civil_override(directory):
     """Reserve the built-in name, including when a dangling symlink occupies it."""
     try:
@@ -301,6 +336,9 @@ def calendar_periods(schema_dict, tables, joins):
             content_hash = sha256(text.encode()).hexdigest()
         if column.casefold() not in dates:
             raise ValueError(f"[calendar_period] {column!r} requires a proven DATE; timestamp or unknown type")
+        for spec in fields.get(column.casefold(), ()):
+            if spec.ops[-1].name == "cast" and (len(spec.ops) != 1 or not spec.source):
+                raise ValueError("[calendar_period] cast:date requires a direct DATE source field")
         column = names[column.casefold()]
         if target.casefold() in names:
             raise ValueError(f"[calendar_period] target {target!r} already exists")

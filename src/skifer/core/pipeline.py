@@ -67,6 +67,15 @@ def compile(
     )
 
 
+def check_calendar_inputs(parsed, connector):
+    from skifer.core.calendar import check_calendar_table_types
+
+    def read_types(name):
+        return {c.name: c.type for c in connector.columns(connector.resolve_fqn(name))}
+
+    check_calendar_table_types(parsed, read_types)
+
+
 def check_join_cardinality(parsed, connector, allow_raw_sql=None):
     from skifer.core.sql_compiler import compile_join_checks
 
@@ -93,6 +102,7 @@ def execute(
 
     certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_calendar_inputs(parsed, connector)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     return connector.execute_sql_with_metadata(sql)
 
@@ -174,6 +184,7 @@ def publish(
 
     certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_calendar_inputs(parsed, connector)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     connector.write_table(fqn, sql, mode)
 
@@ -206,37 +217,6 @@ class PreflightReport:
             "requires_destination": list(self.requires_destination),
             "sql": self.sql,
         }
-
-
-def _guard_civil_identity_casts(sql, parsed):
-    """Narrow DuckDB's conditional cast to a runtime-checked DATE identity."""
-    civil_inputs = {b.column for b in parsed.calendar_period if b.calendar is None}
-    if not civil_inputs:
-        return None
-
-    import sqlglot
-    from sqlglot import exp
-
-    tree = sqlglot.parse_one(sql, read="duckdb")
-    guarded = False
-    for cast in tree.find_all(exp.Cast):
-        if not cast.to.is_type("DATE"):
-            return None
-        if isinstance(cast.this, exp.TimestampTrunc):
-            continue  # Generated period result converted back to DATE.
-        if (not isinstance(cast.this, exp.Column) or not isinstance(cast.parent, exp.Alias)
-                or cast.parent.alias not in civil_inputs):
-            return None
-        # The type and value are checked in the publication statement itself.
-        # A concurrent schema change cannot turn this into a coercion.
-        guard = exp.If(
-            this=exp.func("TYPEOF", cast.this.copy()).eq("DATE"),
-            true=cast.this.copy(),
-            false=exp.func("ERROR", exp.Literal.string("calendar_period requires DATE")),
-        )
-        cast.set("this", guard)
-        guarded = True
-    return tree.sql("duckdb") if guarded else None
 
 
 @authoring_run_boundary
@@ -281,11 +261,6 @@ def preflight(
             blocking.append(str(exc))
     conditions = {key for key, status in statuses.items() if isinstance(status, Conditional)}
     accepted = set(accepted_conditions)
-    if action == "compile" and not blocking and dialect == "duckdb" and "op:cast" in conditions - accepted:
-        guarded = _guard_civil_identity_casts(sql, parsed)
-        if guarded is not None:
-            sql = guarded
-            accepted.add("op:cast")
     for key in sorted(conditions - accepted):
         blocking.append(f"Conditional capability '{key}' on '{dialect}': {statuses[key].reason}")
     for key in sorted(accepted - conditions):

@@ -396,7 +396,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 66
+    assert len(MATRIX["duckdb"]) == 67
 
 
 def test_declared_schema_reports_missing_typed_column():

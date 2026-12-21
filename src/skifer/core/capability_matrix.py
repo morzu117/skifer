@@ -34,7 +34,7 @@ Status = Supported | Conditional | Refused
 # Deliberately enumerated, not generated from op_catalog: adding a language
 # operation must fail the drift guard until its capability is declared here.
 _KEYS = frozenset({
-    "window:row_number", "op:calendar_period",
+    "window:row_number", "op:calendar_period", "cast:date_identity",
     "op:calc", "op:bool", "calc:division",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
@@ -56,7 +56,7 @@ _KEYS = frozenset({
 
 # Only these explicitly named keys have unconditional executed parity evidence.
 _DUCKDB_PROVEN = frozenset({
-    "window:row_number", "op:calendar_period",
+    "window:row_number", "op:calendar_period", "cast:date_identity",
     "op:calc", "op:bool",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
@@ -78,6 +78,8 @@ _matrix: dict[str, dict[str, Status]] = {
     "snowflake": {key: Conditional("parity not executed against a Snowflake account") for key in _KEYS},
     "fabric": {key: Conditional("parity not executed against a Fabric Warehouse") for key in _KEYS},
 }
+for _target in ("fabric", "snowflake"):
+    _matrix[_target]["cast:date_identity"] = Supported()
 for _key in _DUCKDB_PROVEN:
     _matrix["duckdb"][_key] = Supported()
 for _target in ("duckdb", "snowflake"):

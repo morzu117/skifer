@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan 51.13 A/A′ — Certified DuckDB publication accepts a direct DATE-to-DATE field cast feeding fiscal or civil periods. Skifer checks the source type before writing and reports the verified identity as `cast:date_identity`.
+
 - Derived metric division casts the aggregate numerator to floating point, including on Fabric. Fanout checks cover every component.
 
 - Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.

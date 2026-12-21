@@ -232,7 +232,10 @@ class SparkCertifiedPublisher:
                 if self.engine is not None:
                     source = self.engine.process_schema(source.raw)
                 else:
+                    from skifer.core.calendar import check_calendar_table_types
                     from skifer.core.sql_compiler import compile_join_checks
+
+                    check_calendar_table_types(source, lambda name: self.backend.list_column_types(quote_fqn(name)))
 
                     for join, side, sql in compile_join_checks(source):
                         join.verify_count(side, self.backend.sql(sql).first()[0])
@@ -341,9 +344,11 @@ def publish_certified(
     expected_previous = previous.run_id if previous else None
     coordinator = PublicationCoordinator(None, monitor, store)
     if not isinstance(publisher, SparkCertifiedPublisher):
-        from skifer.core.pipeline import check_join_cardinality
+        from skifer.core.pipeline import check_calendar_inputs, check_join_cardinality
 
-        check_join_cardinality(parsed, getattr(publisher, "monitor", monitor), allow_raw_sql)
+        reader = getattr(publisher, "monitor", monitor)
+        check_calendar_inputs(parsed, reader)
+        check_join_cardinality(parsed, reader, allow_raw_sql)
     run = publisher.stage(parsed, target_fqn, definition, run_id)
     try:
         expected = [(contract, contract.severity) for contract in contracts]

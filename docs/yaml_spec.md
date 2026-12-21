@@ -196,9 +196,11 @@ calendar has no version or file. A pipeline-relative `calendars/civil.yaml`
 (including a dangling symlink) is refused without reading it. Inline civil
 pipelines can omit `base_dir`. The definition hash includes `civil` and the grain.
 
-For DuckDB certified publication, a projected `cast:date` feeding a civil period
-can run as an identity: Skifer checks the source column's DATE type in the SQL
-statement itself. Other conversions remain subject to the connector's cast policy.
+A direct source-field `cast:date` feeding a named or civil period uses capability
+`cast:date_identity` on every target. Skifer checks the source schema before
+execution or publication, including for empty tables. TIMESTAMP, text and unknown
+types are refused. A chain ending in `cast:date` cannot establish this identity;
+use `to_date` for explicit parsing. Other casts retain their ordinary capability.
 
 ## Pipeline SQL compilation guardrails
 

@@ -537,11 +537,16 @@ class SchemaInterpreter:
 
         from skifer.core.ir import certified_dependencies
 
+        identities = {}
         calendar_period = ()
         if "calendar_period" in schema_dict:
             from skifer.core.ir import parse_to_ir
 
-            calendar_period = parse_to_ir(schema_dict).calendar_period
+            from skifer.core.calendar import calendar_identity_fields, require_calendar_dates
+
+            parsed = parse_to_ir(schema_dict)
+            calendar_period = parsed.calendar_period
+            identities = calendar_identity_fields(parsed)
         certified_dependencies(schema_dict, getattr(self, "certification_store", None),
                                self.certificate_source, dataframes_in or ())
         logger.info("Processing schema logic...")
@@ -669,6 +674,9 @@ class SchemaInterpreter:
                         df = b.limit(df, dev_limit)
 
                 dfs[alias] = df
+
+            if fields := identities.get(alias):
+                require_calendar_dates(fields, dict(dfs[alias].dtypes))
 
             # Field selection at source
             if "fields" in t:

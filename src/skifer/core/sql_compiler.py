@@ -586,13 +586,24 @@ def _reject_uncompilable(parsed: ParsedSchema) -> None:
 # Compilation
 # ---------------------------------------------------------------------------
 
-def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool) -> str:
+def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool,
+                       identities=(), dialect="databricks") -> str:
     """Compile one source table (projection + all its predicates) to a CTE body."""
     if table.fields:
-        projection = ", ".join(
-            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
-            for f in table.fields
-        )
+        projections = []
+        for field in table.fields:
+            if field.target in identities and dialect in ("duckdb", "databricks"):
+                column = quote_ident(field.source)
+                error = "ERROR" if dialect == "duckdb" else "RAISE_ERROR"
+                dtype = "DATE" if dialect == "duckdb" else "date"
+                # Keep the check in the statement too if the schema changes after preflight.
+                projections.append(
+                    f"CAST(IF(TYPEOF({column}) = '{dtype}', {column}, "
+                    f"{error}('calendar_period requires DATE')) AS DATE) AS {quote_ident(field.target)}"
+                )
+            else:
+                projections.append(compile_column_spec(field, allow_raw_sql, _warn_legacy=False))
+        projection = ", ".join(projections)
     else:
         projection = "*"
 
@@ -740,9 +751,11 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
         elif op.name in ("then", "else"):
             operation(_parse_op(raw_arg) if op.args else ParsedOp("col", ()))
 
-    def columns(items):
+    def columns(items, identities=()):
         for spec in items:
-            if spec.is_conditional:
+            if spec.target in identities:
+                keys.add("cast:date_identity")
+            elif spec.is_conditional:
                 for clause in spec.when_chain:
                     operation(clause.condition)
                     keys.add("op:then")
@@ -754,13 +767,16 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
                 for op in spec.ops:
                     operation(op)
 
+    from skifer.core.calendar import calendar_identity_fields
+
+    identities = calendar_identity_fields(parsed)
     for table in parsed.tables:
         filters(table.filters)
         for group in table.filter_groups:
             filters(group)
         if table.drop_nulls_in:
             keys.add("filter:is_not_null")
-        columns(table.fields)
+        columns(table.fields, identities.get(table.alias, ()))
     filters(parsed.where)
     for group in parsed.where_groups:
         filters(group)
@@ -880,7 +896,10 @@ def _compile_query(parsed, resolve_table, allow_raw_sql, dialect, checked_input=
             from skifer.core.dialect import _render
 
             table, keys = checked_input
-            source = _compile_table_cte(table, resolve_table or str, allow_raw_sql)
+            from skifer.core.calendar import calendar_identity_fields
+
+            fields = calendar_identity_fields(parsed).get(table.alias, ())
+            source = _compile_table_cte(table, resolve_table or str, allow_raw_sql, fields, dialect)
             columns = ", ".join(quote_ident(key) for key in keys)
             present = " AND ".join(f"{quote_ident(key)} IS NOT NULL" for key in keys)
             where = f" WHERE {present}" if keys else ""
@@ -991,10 +1010,14 @@ def _rank_source(parsed, join_tree, where_clause, add_columns):
 def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     resolve = resolve_table or (lambda name: name)
 
-    ctes = ",\n".join(
-        f"{quote_ident(t.alias)} AS (\n  {_compile_table_cte(t, resolve, allow_raw_sql)}\n)"
-        for t in parsed.tables
-    )
+    from skifer.core.calendar import calendar_identity_fields
+
+    identities = calendar_identity_fields(parsed)
+    sources = []
+    for table in parsed.tables:
+        body = _compile_table_cte(table, resolve, allow_raw_sql, identities.get(table.alias, ()), dialect)
+        sources.append(f"{quote_ident(table.alias)} AS (\n  {body}\n)")
+    ctes = ",\n".join(sources)
     join_tree = _compile_join_tree(parsed)
     if parsed.calendar_period:
         from skifer.core.calendar import calendar_input_fields

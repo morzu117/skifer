@@ -101,12 +101,37 @@ def test_component_removed_from_service_model(prepared, tmp_path):
         engine.query(SemanticQuery("taux_de_service", metrics=["taux_de_service"]))
 
 
-def test_civil_certification_refuses_coercion(prepared):
+@pytest.mark.parametrize("pipeline", ["revenu-net-calendar", "taux-de-service"])
+def test_calendar_certifies_date_identity(prepared, pipeline):
+    from skifer.core.dialect import TARGETS
+    from skifer.core.sql_compiler import capability_report
+
+    schema = parsed(pipeline)
+    for target in TARGETS:
+        report = capability_report(schema, target)
+        assert report["cast:date_identity"].kind == "supported"
+        assert "op:cast" not in report
+    assert publish(prepared, pipeline, schema).state == "PROMOTED"
+
+
+@pytest.mark.parametrize("pipeline,table", [("revenu-net-calendar", "factures"), ("taux-de-service", "livraisons")])
+@pytest.mark.parametrize("dtype", ["TIMESTAMP", "VARCHAR"])
+def test_calendar_certification_checks_empty_source_before_stage(prepared, pipeline, table, dtype, monkeypatch):
     db = prepared.monitor
-    db.execute_sql("ALTER TABLE livraisons ALTER jour TYPE TIMESTAMP")
+    db.execute_sql(f"DELETE FROM {table}")
+    db.execute_sql(f"ALTER TABLE {table} ALTER jour TYPE {dtype}")
+    monkeypatch.setattr(prepared, "stage", lambda *args: pytest.fail("staging started before type check"))
+    with pytest.raises(ValueError, match="calendar_period requires DATE"):
+        publish(prepared, pipeline)
+
+
+def test_duckdb_statement_checks_calendar_type_after_compile(prepared):
+    from skifer.core.pipeline import compile
+
+    sql = compile(parsed("revenu-net-calendar"), prepared.monitor)
+    prepared.monitor.execute_sql("ALTER TABLE factures ALTER jour TYPE TIMESTAMP")
     with pytest.raises(duckdb.InvalidInputException, match="calendar_period requires DATE"):
-        publish(prepared, "taux-de-service")
-    assert prepared.store.get_latest_promoted("main.taux_de_service") is None
+        prepared.monitor.execute_sql(sql).fetchall()
 
 
 def test_civil_identity_proof_keeps_unrelated_cast_conditional(prepared):

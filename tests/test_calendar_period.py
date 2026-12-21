@@ -67,8 +67,7 @@ def test_closed_render_and_json_schema():
         jsonschema.validate(document, schema)
     for target, reader in (("fabric", "tsql"), ("databricks", "spark"), ("duckdb", "duckdb")):
         tree = sqlglot.parse_one(compile_select(revenue_pipeline(), dialect=target), read=reader)
-        case, = tree.find_all(sqlglot.exp.Case)
-        assert len(case.args["ifs"]) == 2
+        assert any(len(case.args["ifs"]) == 2 for case in tree.find_all(sqlglot.exp.Case))
 
 
 @pytest.mark.parametrize("change,message", [
@@ -276,3 +275,37 @@ def test_civil_definition_and_refusals(tmp_path):
     (tmp_path / "calendars/civil.yaml").write_bytes(b"\xff")
     with pytest.raises(ValueError, match="civil is built in"):
         parsed()
+
+
+@pytest.mark.parametrize("calendar", ["civil", "fiscal_nordis"])
+def test_calendar_dataframe_checks_source_before_cast(spark, calendar):
+    from skifer.core.spark_backend import SparkBackend
+    from tests.test_sql_compiler import _make_engine
+
+    document = {
+        "tables": [{"name": "calendar_input", "alias": "c", "fields": [["raw_day", "d", ["cast:date"]]]}],
+        "calendar_period": [{"column": "d", "calendar": calendar, "grain": "month", "target": "period"}],
+    }
+    schema = parse_schema(yaml.safe_dump(document), base_dir=ROOT)
+    engine = _make_engine(SparkBackend(spark=spark, is_local=True))
+    for dtype in ("timestamp", "string"):
+        source = spark.createDataFrame([], "raw_day " + dtype)
+        with pytest.raises(ValueError, match="calendar_period requires DATE"):
+            engine.process_schema(schema, dataframes_in={"calendar_input": source})
+
+
+def test_calendar_connector_checks_schema_on_execute_and_publish():
+    from skifer_duckdb import DuckDBConnector
+
+    doc = {
+        "tables": [{"name": "days", "fields": [["raw_day", "day", ["cast:date"]]]}],
+        "calendar_period": [{"column": "day", "calendar": "civil", "grain": "week", "target": "week"}],
+    }
+    schema = parse_to_ir(parse_schema(yaml.safe_dump(doc)))
+    with DuckDBConnector() as connector:
+        connector.execute_sql("CREATE TABLE days(raw_day VARCHAR)")
+        with pytest.raises(ValueError, match="calendar_period requires DATE"):
+            connector.execute_schema(schema)
+        with pytest.raises(ValueError, match="calendar_period requires DATE"):
+            connector.publish_schema(schema, "main.weeks", "overwrite")
+        assert not connector.table_exists("main.weeks")
