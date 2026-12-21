@@ -567,6 +567,11 @@ def _over_bridge(semantic_sql, bridge_sql, target):
     source = outer.args["from_"].this
     if not isinstance(source, exp.Table) or source.name != "_atlas_bridge":
         raise ValueError("Expected the delivered model as the KPI query source")
+    # The splice below replaces one identifier by position: it is only sound for a
+    # single, unaliased reference to the delivered model.
+    references = [table for table in outer.find_all(exp.Table) if table.name == "_atlas_bridge"]
+    if len(references) != 1 or source.alias:
+        raise ValueError("Expected exactly one unaliased reference to the delivered model")
     identifier = source.this.meta
     # Keep WITH at statement level: Fabric cannot use it inside a derived table.
     # Work with token offsets so neither already-rendered SELECT is transpiled again.
@@ -575,8 +580,13 @@ def _over_bridge(semantic_sql, bridge_sql, target):
         if token.token_type == TokenType.SELECT and depth == 0:
             body = bridge_sql[token.start:]
             relation = f"({body}) AS _atlas_bridge"
-            return (bridge_sql[:token.start] + semantic_sql[:identifier["start"]] + relation
-                    + semantic_sql[identifier["end"] + 1:])
+            assembled = (bridge_sql[:token.start] + semantic_sql[:identifier["start"]] + relation
+                         + semantic_sql[identifier["end"] + 1:])
+            # Validate the assembled statement without rendering it again.
+            check = parse_one(assembled, read=target)
+            if sum(1 for table in check.find_all(exp.Table) if table.name == "_atlas_bridge"):
+                raise ValueError("The delivered model reference was not bound to the compiled bridge")
+            return assembled
         if token.token_type == TokenType.L_PAREN:
             depth += 1
         elif token.token_type == TokenType.R_PAREN:

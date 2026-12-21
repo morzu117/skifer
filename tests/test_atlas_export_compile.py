@@ -2,7 +2,6 @@ from importlib.metadata import version
 
 import duckdb
 import pytest
-import yaml
 
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import load_schema
@@ -146,3 +145,25 @@ def test_nonservable_component_refused(suite_export):
     _write_yaml(suite_export / "export.yaml", manifest)
     with pytest.raises(SemanticQueryError, match="nb_commandes.*grain.*commande"):
         compile_export(suite_export, "duckdb")
+
+
+@pytest.mark.parametrize("semantic_sql", [
+    "SELECT SUM(x) AS x FROM _atlas_bridge AS t0",
+    "SELECT SUM(a.x) AS x FROM _atlas_bridge AS a JOIN _atlas_bridge AS b ON a.k = b.k",
+    "SELECT SUM(x) AS x FROM _atlas_bridge WHERE k IN (SELECT k FROM _atlas_bridge)",
+])
+def test_bridge_binding_refuses_what_a_positional_splice_cannot_bind(semantic_sql):
+    from skifer.semantic.atlas_export import _over_bridge
+
+    with pytest.raises(ValueError, match="unaliased reference"):
+        _over_bridge(semantic_sql, "SELECT k, x FROM main.source", "duckdb")
+
+
+@pytest.mark.parametrize("target", ["duckdb", "databricks", "fabric"])
+def test_bridge_binding_leaves_no_unbound_model_reference(target):
+    from skifer.semantic.atlas_export import _over_bridge
+
+    bound = _over_bridge("SELECT k, SUM(x) AS x FROM _atlas_bridge GROUP BY k",
+                         "WITH c AS (SELECT 1 AS k) SELECT k, 2 AS x FROM c", target)
+    assert bound.startswith("WITH c AS")
+    assert "FROM (SELECT k, 2 AS x FROM c) AS _atlas_bridge" in bound
