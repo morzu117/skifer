@@ -552,6 +552,13 @@ vue par une CTE SQL. Deux sous-points, un commit chacun :
   bornes ISO validées) sur le chemin DataFrame et sur `compile_select`, mêmes valeurs ; le contenu
   du calendrier entre dans le hash de définition. Clé `op:calendar_period` dans la matrice,
   `Supported` là où un cas a tourné. Aucun SQL d'auteur : la stricte politique du Plan 50 s'applique.
+- **A′ (`skifer`) — calendrier civil intégré.** `calendar_period` accepte `calendar: civil`, le
+  calendrier intégré d'Atlas (ADR Atlas 0045 : `{key: civil}`, sans fichier ni version). Aucun
+  fichier n'est lu, aucune ligne n'est écartée : la `value` est le premier jour de la période civile
+  du grain (`day`, `week` ISO commençant le lundi, `month`, `quarter`, `year`), rendue par une
+  troncature de date propre à chaque dialecte, mêmes valeurs Spark et `compile_select`. Le
+  contrat accepte `{key: civil}` sans version sur le chemin `pipeline` (R3) ; le hash de
+  définition porte le marqueur `civil` et le grain.
 - **B (`skifer-atlas`) — l'export émet le pipeline.** Pour un graphe dans le gabarit (mesure de
   51.11), `atlas export` émet un pipeline YAML strict à la place de la vue (`construction:
   pipeline`) : sources, `calendar_period`, jointures à clés composées et cardinalité contrôlée,
