@@ -536,6 +536,32 @@ graphes hors gabarit.
 **Terminé quand** un KPI exporté par les deux chemins donne les mêmes valeurs, et que le
 manifeste porte `construction: pipeline`.
 
+**Précisé le 21 décembre 2026 (orchestration).** Le contrat v1 porte déjà le chemin `pipeline`
+(R14, 51.9 B) : le pont devient le pipeline complet et le manifeste ne livre pas de vue. Le seul
+manque est le rattachement d'une date à une période d'un calendrier déclaré, qu'Atlas fait dans sa
+vue par une CTE SQL. Deux sous-points, un commit chacun :
+
+- **A (`skifer`) — opération fermée `calendar_period`.** Dans un pipeline,
+  `calendar_period: [{column, calendar, grain, target}]` rattache la colonne de date `column` à la
+  `value` de la période de grain `grain` du calendrier `calendar` (format 51.5, fichier
+  `calendars/<calendar>.yaml` résolu depuis le dossier du YAML, comme `partials:`), dans la colonne
+  `target`. Appliquée après les jointures, avant `where`, `add_columns` et `aggregate`. Les lignes
+  hors de toute période sont écartées, comme la jointure interne de la vue d'Atlas. Une colonne
+  horodatée est refusée (le fuseau est exigé, 51.5) ; grain absent du calendrier, chevauchement ou
+  trou refusés au chargement. Compilée en une expression fermée bornée (une branche par période,
+  bornes ISO validées) sur le chemin DataFrame et sur `compile_select`, mêmes valeurs ; le contenu
+  du calendrier entre dans le hash de définition. Clé `op:calendar_period` dans la matrice,
+  `Supported` là où un cas a tourné. Aucun SQL d'auteur : la stricte politique du Plan 50 s'applique.
+- **B (`skifer-atlas`) — l'export émet le pipeline.** Pour un graphe dans le gabarit (mesure de
+  51.11), `atlas export` émet un pipeline YAML strict à la place de la vue (`construction:
+  pipeline`) : sources, `calendar_period`, jointures à clés composées et cardinalité contrôlée,
+  `kpi_ref` → `depends_on` vers le produit et la version référencés, agrégat, `keep_rank` pour la
+  ligne de rang k, métriques dérivées dans le modèle. `--construction view` force l'ancien chemin
+  (transition, comparaison) ; un graphe hors gabarit garde le chemin `view` avec la cause de 51.11.
+  Terminé quand les quatre KPI de démonstration s'exportent en `pipeline`, passent
+  `skifer atlas check-export`, et que `revenu-net` exporté par les deux chemins donne les mêmes
+  valeurs sur DuckDB.
+
 ### 51.14 ⚖ D7 — Un seul compilateur par cible (L, 8 à 12 h) · `skifer-atlas` · après 51.13
 
 **Spécification.** Pour un graphe exportable en YAML, Atlas fait compiler le SQL par le moteur et
