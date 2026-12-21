@@ -575,6 +575,25 @@ composant de la liste fermée (§4) relance la comparaison.
 tourne sur deux cibles **dont DuckDB**. DuckDB n'est pas une cible de publication (décision 5),
 mais c'est là que des KPI réels sont aujourd'hui validés et exécutés.
 
+**Précisé le 21 décembre 2026 (orchestration).** Deux sous-points, un commit chacun :
+
+- **A (`skifer`) — compiler un export.** Une fonction publique, pure et sans connexion, prend un
+  dossier `atlas-export/v1` vérifié (`check_export` valide) et une cible, et rend le **pré-contrôle
+  et le SQL du KPI à son grain** : le `SELECT` du pont (`compile_select`), les requêtes de
+  `compile_join_checks`, et, par-dessus, les métriques du modèle livré (dérivées comprises)
+  agrégées au grain déclaré, telles que `QueryResolver` les servirait. Même rendu que les chemins
+  d'exécution du moteur (une seule source) ; refus nommé pour ce qui n'est pas compilable sur la
+  cible (matrice). Le résultat porte les versions de la liste fermée des composants qui changent le
+  sens (moteur, SQLGlot) pour qu'Atlas sache quand relancer.
+- **B (`skifer-atlas`) — la comparaison exécute les deux SQL.** Pour un KPI exporté en `pipeline`,
+  la comparaison d'Atlas exécute avec ses propres connecteurs (droits du lecteur, résultats
+  tronqués refusés) le pré-contrôle puis le SQL du moteur, et son propre SQL, sur la même cible ;
+  elle compare les agrégats cellule par cellule et **signale** un écart (cellules, valeurs des
+  deux côtés) sans jamais choisir. Le compilateur d'Atlas est gelé : sur Fabric, seul le SQL du
+  moteur est exécuté pour un graphe dans le gabarit (aucun nouveau dialecte dans Atlas). Une
+  version différente d'un composant de la liste fermée marque la comparaison à relancer. Run réel
+  hors CI sur Fabric (jeton du propriétaire, lecture seule) et sur DuckDB en CI.
+
 **Jalon C1 — un KPI réel construit en YAML strict, comparé par Atlas avec le SQL du moteur.**
 
 ## 11. Lot D — Publication, certification et contrôle
