@@ -502,6 +502,10 @@ chacun :
   valeur). Même sémantique sur Spark DataFrame et sur le SQL compilé (`compile_select`), donc
   sur DuckDB, Databricks et Fabric ; clés `join:composite_keys` et `join:cardinality_check` dans
   la matrice, `Supported` seulement là où un cas a tourné.
+  `compile_select` reste un compilateur pur d'un `SELECT` (contrat inchangé) ; la fonction
+  publique voisine `compile_join_checks` rend les requêtes de pré-contrôle. Les chemins pilotés par
+  Skifer les exécutent obligatoirement avant toute écriture ; un appelant qui ne prend que le SQL
+  (Atlas en 51.14) les exécute lui-même. `check: required` est refusé en streaming.
 - **B — Référence à un autre KPI : dépendance certifiée entre pipelines.** Une table source peut
   déclarer `depends_on: {data_product: <id>, version: <X.Y.Z>}`. Avant toute lecture, le moteur
   exige dans le registre de certification que le dernier run promu de cette table soit ce
