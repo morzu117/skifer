@@ -1,0 +1,22 @@
+tables:
+- name: main.couts_bruts
+  alias: s
+- name: main.exercice
+  alias: d
+join:
+- table_from: s
+  table_to: d
+  keys:
+  - - jour
+    - date_jour
+  cardinality: many_to_one
+  check: required
+  type: inner
+aggregate:
+  group_by:
+  - mois_fiscal
+  - entite
+  measures:
+  - - cout
+    - cout_ventes
+    - sum

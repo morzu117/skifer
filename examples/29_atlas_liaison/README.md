@@ -91,3 +91,8 @@ Les tables Groupe et la table des scores utilisent l’écriture ordinaire.
 Si le connecteur installé localement ne fournit pas le publisher 49.11,
 le script signale que les étapes de complétude et de provenance sont ignorées. La CI exige ce
 publisher. [Déroulé pour les deux dépôts](../../docs/integrations/atlas/recette.md)
+
+Les [quatre KPI en pipelines stricts](../../tests/fixtures/atlas/kpi_suite/)
+ont une recette DuckDB distincte. Depuis la racine, exécuter
+`pytest tests/test_atlas_four_kpis.py` pour publier les quatre produits, lire les
+métriques au grain déclaré et rejouer les refus de cardinalité, de version et de composante.

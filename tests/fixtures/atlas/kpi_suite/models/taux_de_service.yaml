@@ -1,0 +1,29 @@
+models:
+- key: taux_de_service
+  name: taux_de_service
+  table: main.taux_de_service
+  dimensions:
+  - name: mois
+    sql: mois
+    type: string
+  - name: entite
+    sql: entite
+    type: string
+  metrics:
+  - name: lignes_ok
+    type: sum
+    sql: lignes_ok
+  - name: lignes
+    type: sum
+    sql: lignes
+  - name: taux_de_service
+    type: derived
+    expr: lignes_ok / NULLIF(lignes, 0)
+  grain:
+  - observation
+  entities:
+  - name: observation
+    type: primary
+    key:
+    - mois
+    - entite
