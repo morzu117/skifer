@@ -132,7 +132,10 @@ class PipelinePatterns:
             from skifer.core.ir import parse_to_ir
             from skifer.observability.certification import publication_definition
 
-            definition = publication_definition(parse_to_ir(schema_dict), e._get_backend(), dialect="databricks")
+            definition = publication_definition(
+                parse_to_ir(schema_dict), e._get_backend(), dialect="databricks",
+                store=e.certification_store, resolve=e._interpreter.certificate_source,
+            )
             if e.context.classification_propagation() == "strict":
                 store = getattr(e, "metadata_store", None)
                 if store is None:
@@ -411,6 +414,10 @@ class PipelinePatterns:
 
         logger.info("--- Executing Pattern: union_sources_to_table (Target: %s) ---", target_table_name)
 
+        from skifer.core.ir import certified_dependencies
+
+        certified_dependencies(schema_dict, getattr(e, "certification_store", None),
+                               e._interpreter.certificate_source, (source_alias,))
         list_of_dfs = []
         missing_tables: list[str] = []
         for base in source_base_names:

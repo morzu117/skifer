@@ -290,6 +290,72 @@ def parse_join(j: dict) -> ParsedJoin:
     )
 
 
+@dataclass(frozen=True)
+class SourceDependency:
+    data_product: str
+    version: str
+
+
+def source_dependency(table):
+    """Validate a certified source declaration, including direct dictionary callers."""
+    import re
+
+    if "depends_on" not in table:
+        return None
+    d = table["depends_on"]
+    if (not isinstance(d, dict) or set(d) != {"data_product", "version"}
+            or not isinstance(d["data_product"], str) or not d["data_product"].strip()
+            or not isinstance(d["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", d["version"])):
+        raise ValueError("[depends_on] expected a data_product and version X.Y.Z")
+    if "source" in table or table.get("source_type") == "loader":
+        raise ValueError("[depends_on] requires a certified catalog table")
+    return SourceDependency(**d)
+
+
+def certified_dependencies(raw, store, resolve=str, supplied=()):
+    """Read promotions through the bound registry before any source relation is opened."""
+    import re
+
+    if isinstance(raw, ParsedSchema):
+        tables = ((t.name, t.alias, t.depends_on) for t in raw.tables)
+        children = (partial.schema for partial in raw.partials)
+    else:
+        tables = ((t["name"], t.get("alias"), source_dependency(t)) for t in raw.get("tables", ())
+                  if "depends_on" in t)
+        children = (partial.get("schema", {}) for partial in raw.get("partials", ()))
+    evidence = []
+    for name, alias, dependency in tables:
+        if dependency is None:
+            continue
+        if name in supplied or alias in supplied:
+            raise ValueError(f"[depends_on] supplied frame cannot attest certified table {name}")
+        if store is None:
+            raise ValueError(f"[depends_on] no certification store for {name}")
+        fqn = resolve(name).replace("`", "")
+        event = store.get_latest_promoted(fqn)
+        if event is None or event.target_fqn != fqn or event.state != "PROMOTED":
+            raise ValueError(f"[depends_on] missing promoted run for {fqn}")
+        if event.contract_id != dependency.data_product:
+            raise ValueError(f"[depends_on] different data_product for {fqn}: {event.contract_id}")
+        required = tuple(map(int, dependency.version.split(".")))
+        version = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?",
+                               event.contract_version or "")
+        if version is None:
+            raise ValueError(f"[depends_on] unsupported promoted version for {fqn}")
+        actual = tuple(map(int, version.group(1, 2, 3)))
+        if actual[0] != required[0]:
+            raise ValueError(f"[depends_on] different major version for {fqn}: {event.contract_version}")
+        if actual < required or (actual == required and version[4] is not None):
+            raise ValueError(f"[depends_on] lower version for {fqn}: {event.contract_version}")
+        if not event.definition_hash:
+            raise ValueError(f"[depends_on] missing definition hash for {fqn}")
+        evidence.append(dict(table=fqn, data_product=event.contract_id, version=event.contract_version,
+                             required_version=dependency.version, definition_hash=event.definition_hash))
+    for child in children:
+        evidence.extend(certified_dependencies(child, store, resolve))
+    return evidence
+
+
 @dataclass
 class ParsedTable:
     """Source table spec with all pre-processing resolved."""
@@ -308,6 +374,7 @@ class ParsedTable:
     loader_name: str | None = None
     loader_args: dict = field(default_factory=dict)
     streaming: bool = False               # read via readStream (Plan 27)
+    depends_on: SourceDependency | None = None
 
 
 @dataclass
@@ -706,6 +773,7 @@ def _parse_table(t: dict, resolve_filter_op) -> ParsedTable:
         loader_name=loader_name,
         loader_args=loader_args,
         streaming=bool(t.get("streaming", False)),
+        depends_on=source_dependency(t),
     )
 
 

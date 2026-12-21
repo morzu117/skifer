@@ -651,6 +651,11 @@ def generate_json_schema() -> dict:
                 "additionalProperties": True,
                 "properties": {
                     "name": {"type": "string", "description": "Fully-qualified table name (catalog.schema.table or schema.table)."},
+                    "depends_on": {
+                        "type": "object", "additionalProperties": False, "required": ["data_product", "version"],
+                        "properties": {"data_product": {"type": "string", "minLength": 1},
+                                       "version": {"type": "string", "pattern": r"^[0-9]+\.[0-9]+\.[0-9]+$"}},
+                    },
                     "alias": {"type": "string", "description": "Short alias used in join references."},
                     "source": {
                         "$ref": "#/$defs/SourceDef",

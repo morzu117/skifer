@@ -352,6 +352,7 @@ class SkiferEngine:
         # 5. SCHEMA INTERPRETER + PIPELINE PATTERNS (plan17-2.3/2.4)
         # ======================================================================
         self._interpreter = SchemaInterpreter(backend=self._backend, context=self._context)
+        self._interpreter.certification_store = certification_store
         self._patterns = PipelinePatterns(engine=self)
 
     @property
@@ -769,6 +770,9 @@ class SkiferEngine:
         from skifer.core.authoring_policy import resolve_allow_raw_sql
 
         allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
+        from skifer.core.ir import certified_dependencies
+
+        certified_dependencies(schema_dict, getattr(self, "certification_store", None), self._interpreter.certificate_source)
         parsed = parse_to_ir(schema_dict)
         for join, side, sql in compile_join_checks(
             parsed, self._interpreter.resolve_source_table, allow_raw_sql

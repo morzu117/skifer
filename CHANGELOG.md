@@ -115,6 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.12B — Verify versioned source products before reads and record promoted dependencies in the downstream contract.
+
 - Plan 51.12A — Composite join keys and optional cardinality checks on resolved batch sources before publication.
 
 - Plan 51.16 — Certified DuckDB and Spark publications quarantine the stage if any entity declared in `contract.completeness` is missing. The local API and CLI read per-entity totals from the last promotion with `control_totals:read`. Readers with `contracts:read` can submit observed counts and receive a `complete` or `partial` verdict.

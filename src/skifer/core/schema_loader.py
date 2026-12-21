@@ -1821,6 +1821,11 @@ def _normalize_schema(
                     )
 
     for table in schema_dict.get("tables", []):
+        if "depends_on" in table:
+            from skifer.core.ir import source_dependency
+
+            source_dependency(table)
+
         if "filter" in table:
             filter_val = table["filter"]
             if isinstance(filter_val, dict):

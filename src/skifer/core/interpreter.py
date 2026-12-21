@@ -147,6 +147,15 @@ class SchemaInterpreter:
         # on this interpreter instance so cloned tables are never re-checked.
         self._sandbox_resolver: SandboxResolver | None = None
 
+    def certificate_source(self, name):
+        # Predict sandbox resolution without reading or cloning a source.
+        ctx = self._context
+        if ctx.schema_suffix and not ctx.is_job_execution:
+            catalog, schema, table = SandboxResolver(self._backend).parse_fqn(name)
+            if schema:
+                return ".".join(part for part in (catalog, schema + ctx.schema_suffix, table) if part)
+        return name
+
     def resolve_source_table(self, name: str) -> str:
         """
         Resolve a declared table name to the FQN actually read (Plan 28).
@@ -532,6 +541,10 @@ class SchemaInterpreter:
         authoring_preflight(schema_dict, context=self._context)
         allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
 
+        from skifer.core.ir import certified_dependencies
+
+        certified_dependencies(schema_dict, getattr(self, "certification_store", None),
+                               self.certificate_source, dataframes_in or ())
         logger.info("Processing schema logic...")
         b = self._backend
         ctx = self._context

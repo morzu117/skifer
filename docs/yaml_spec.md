@@ -636,3 +636,14 @@ Les appelants SQL externes exécutent les requêtes de `compile_join_checks`
 avec le même dialecte et le même résolveur que `compile_select`. Chaque triplet
 `(join, side, sql)` donne un SELECT de comptage. Appeler
 `join.verify_count(side, count)` avant d'exécuter le SELECT de la jointure.
+
+### Dépendance certifiée
+
+Sur une table du catalogue, `depends_on: {data_product: revenu-net, version: 4.0.0}`
+exige une promotion de cette table physique pour ce produit, à la même majeure et
+à une version au moins égale. Le contrôle précède la lecture, y compris le clonage
+interactif. Les connecteurs acceptent le registre via `pipeline.execute` ou
+`pipeline.publish` (`certification_store=`). La publication certifiée utilise son
+registre et conserve dans le contrat aval la table, le produit, les versions exigée
+et promue, et le hash de définition promu. Un DataFrame fourni par l'appelant ne
+peut pas attester l'identité de la table.

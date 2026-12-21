@@ -85,9 +85,13 @@ def execute(
     parsed: ParsedSchema,
     connector: Any,
     *,
+    certification_store=None,
     allow_raw_sql: bool | None = None,
 ) -> ExecutionResult:
     """Compile and execute a pipeline through a connector."""
+    from skifer.core.ir import certified_dependencies
+
+    certified_dependencies(parsed, certification_store, lambda name: connector.resolve_fqn(name))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     return connector.execute_sql_with_metadata(sql)
@@ -148,6 +152,7 @@ def publish(
     fqn: str,
     mode: str,
     *,
+    certification_store=None,
     allow_raw_sql: bool | None = None,
 ) -> None:
     """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
@@ -165,6 +170,9 @@ def publish(
                 "Sink format 'delta' is not guaranteed for this write"
             )
 
+    from skifer.core.ir import certified_dependencies
+
+    certified_dependencies(parsed, certification_store, lambda name: connector.resolve_fqn(name))
     sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
     check_join_cardinality(parsed, connector, allow_raw_sql)
     connector.write_table(fqn, sql, mode)
