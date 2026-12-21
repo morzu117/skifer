@@ -9,16 +9,19 @@ par dépôt, un shell Bash ou Zsh, Git et `uv`.
 ## 1. Préparer Atlas et vérifier la démo
 
 Dans le premier terminal, partir de la racine du dépôt **skifer-atlas**. Garder
-ce terminal pour les étapes 1 à 4 et pour l’étape 7. La révision Atlas
-`f9a6bb6` inclut le correctif `2ff1870`, qui recopie le `data_product` du KPI
-dans le pont et met à jour son hash dans le manifeste. Elle inclut aussi
-`atlas certificate check` (plan Atlas 0050). La copie locale isole l’essai sur arbre sale.
+ce terminal pour les étapes 1 à 4, 7 et 8. La révision Atlas `cc1dacd` porte
+tout le Plan 51 : le `data_product` du KPI recopié dans le pont (`2ff1870`),
+`atlas certificate check` (plan Atlas 0050), l’export d’une déclinaison (0051),
+la mesure du gabarit (0052), l’export en pipeline strict (0053) et la
+comparaison des deux compilateurs (0054). Depuis 0053, un KPI du gabarit
+s’exporte par défaut en pipeline : les étapes 2 à 4 rejouent le chemin `view`
+historique avec `--construction view`, l’étape 8 le chemin `pipeline`. La copie locale isole l’essai sur arbre sale.
 Les sorties restent en dehors de cette copie.
 
 ```sh
 RECETTE=$(mktemp -d)
 git clone --quiet --local . "$RECETTE/atlas"
-git -C "$RECETTE/atlas" checkout --quiet --detach f9a6bb6
+git -C "$RECETTE/atlas" checkout --quiet --detach cc1dacd
 cd "$RECETTE/atlas/core"
 uv sync
 source .venv/bin/activate
@@ -33,7 +36,7 @@ reprendre le diagnostic du nœud ou du calendrier dans cet espace.
 ## 2. Exporter le canonique Nordis pour Databricks
 
 ```sh
-atlas export revenu-net --target databricks --entities nordis-fr,nordis-de --out "$RECETTE/databricks"
+atlas export revenu-net --construction view --target databricks --entities nordis-fr,nordis-de --out "$RECETTE/databricks"
 skifer atlas check-export "$RECETTE/databricks" --json
 cat "$RECETTE/databricks/export.yaml"
 ```
@@ -53,16 +56,16 @@ Pour les deux premiers, la ligne `code=1` et le diagnostic nommé ci-dessous
 sont tous deux attendus.
 
 ```sh
-atlas export revenu-net --target duckdb --entities nordis-fr,nordis-de --out "$RECETTE/mauvaise-cible"
+atlas export revenu-net --construction view --target duckdb --entities nordis-fr,nordis-de --out "$RECETTE/mauvaise-cible"
 echo "code=$?"
 ```
 
-Attendu : `Source n01 (gold.finance.fact_facturation) sur databricks, cible duckdb.`
+Attendu : `Plateforme différente : source n01 (gold.finance.fact_facturation) sur databricks, cible duckdb.`
 En cas d’écart, vérifier la plateforme de la source canonique et le dossier actif.
 
 ```sh
 touch recette-arbre-sale
-atlas export revenu-net --target databricks --entities nordis-fr,nordis-de --out "$RECETTE/arbre-sale"
+atlas export revenu-net --construction view --target databricks --entities nordis-fr,nordis-de --out "$RECETTE/arbre-sale"
 echo "code=$?"
 rm recette-arbre-sale
 git status --short
@@ -85,14 +88,13 @@ et `code=1`. Le test prépare l’espace en retirant uniquement `metrics` du KPI
 jetable propre, appelle `atlas export` et vérifie le code 1, le nom
 `revenu_net` dans le diagnostic et l’absence du dossier de sortie. Si un autre
 motif apparaît, vérifier que le KPI a un agrégat de sortie et que la modification
-est dans le commit du jeu de test. Par exemple, Marge brute échoue déjà sur la
-forme de son nœud de sortie.
+est dans le commit du jeu de test.
 
 ## 4. Exporter le miroir DuckDB et comparer les six fichiers
 
 ```sh
 cd "$RECETTE/atlas/core/tests/fixtures/export/contrat-moteur"
-atlas export revenu-net --target duckdb --schema main --out "$RECETTE/duckdb"
+atlas export revenu-net --construction view --target duckdb --schema main --out "$RECETTE/duckdb"
 skifer atlas check-export "$RECETTE/duckdb" --json
 ```
 
@@ -312,6 +314,84 @@ Un refus de lecture du registre rend `indisponible (droits)` sans aucun total
 (code `4`). Le code d’`atlas compare` ne reflète pas ces verdicts. Une
 automatisation appelle `atlas certificate check`.
 
+## 8. Rejouer les points 51.10 à 51.14
+
+Toujours dans le premier terminal, environnement Atlas actif. Chaque commande
+écrit hors de la copie et passe le vérificateur du moteur épinglé.
+
+**51.10 — périmètre d’une déclinaison dans la vue.** Dans l’espace Nordis :
+
+```sh
+cd "$RECETTE/atlas/examples/espace-nordis"
+atlas export revenu-net --variant nordis-de --target databricks --out "$RECETTE/nordis-de"
+skifer atlas check-export "$RECETTE/nordis-de" --json
+grep -rl row_policy "$RECETTE/nordis-de" | wc -l
+```
+
+Attendu : `"valid": true`, puis `0`. Le manifeste ne déclare que DE et AT, et le
+périmètre filtre les sources avant toute agrégation. Les totaux de deux
+déclinaisons égalent ceux d’`atlas compare --variants` : c’est le test
+`core/tests/repo/test_export.py::test_variant_views_match_compare`.
+
+**51.11 — tableau des causes du gabarit.**
+
+```sh
+python "$RECETTE/atlas/scripts/mesure_gabarit.py" "$RECETTE/atlas/examples/espace-nordis"
+```
+
+Attendu : `Dans le gabarit | 8 | 0`, toutes les causes à 0 et aucun nom de page,
+de nœud ni de table dans la sortie. Sur un corpus privé, le même script ne rend
+que ce tableau agrégé (`docs/guides/mesure-gabarit.md` dans Atlas).
+
+**51.12 et 51.13 — les quatre KPI en pipeline strict.**
+
+```sh
+for kpi in revenu-net:databricks marge-brute:databricks panier-moyen:databricks taux-de-service:snowflake; do
+  atlas export "${kpi%%:*}" --target "${kpi##*:}" --out "$RECETTE/pipeline-${kpi%%:*}"
+  skifer atlas check-export "$RECETTE/pipeline-${kpi%%:*}" --json
+done
+grep -A2 "build:" "$RECETTE/pipeline-panier-moyen/export.yaml"
+```
+
+Attendu : quatre `"valid": true` et `path: pipeline`, sans dossier `views/`.
+`marge-brute` et `panier-moyen` lisent la table publiée de `revenu-net` avec
+`depends_on` (produit et version), joignent sur `(mois_fiscal, entite)` avec
+`cardinality: one_to_one` et `check: required`, et livrent leur ratio comme
+métrique `type: derived`. `taux-de-service` rattache ses dates au calendrier
+civil (`calendar_period` avec `calendar: civil`). Les valeurs de ces pipelines
+sur DuckDB (revenu net 140, marge brute 90, panier moyen 70, taux de service
+0,5) sont vérifiées côté moteur par `tests/test_atlas_four_kpis.py` et
+`tests/test_atlas_export_compile.py`.
+
+**51.14 — les deux compilateurs sur le fichier publié de l’étape 7.** Dans
+l’espace `contrat-moteur` :
+
+```sh
+cd "$RECETTE/atlas/core/tests/fixtures/export/contrat-moteur"
+atlas compare . revenu-net --duckdb "$RECETTE/publication.duckdb" --db "$RECETTE/atlas.duckdb"
+```
+
+Attendu, code `0` : une ligne de versions (`Skifer`, `SQLGlot`, tolérance), puis
+trois cellules où le SQL du moteur et celui d’Atlas donnent 140, 180 et 75. La
+comparaison exécute d’abord les pré-contrôles de jointure du moteur : un doublon
+de clé l’arrête avant le SQL du KPI. Un écart est affiché avec les deux valeurs,
+jamais arbitré ; sur la fixture de `taux-de-service`, une entité hors périmètre
+apparaît ainsi côté Atlas seulement (`missing: skifer`). Une version différente
+de Skifer ou de SQLGlot marque un résultat relu comme « à relancer ».
+
+**Sonde réelle Fabric (hors CI, lecture seule).** Elle exécute le SQL du moteur
+sur un point SQL Fabric et le compare à DuckDB, sans créer d’objet. Exporter
+`ATLAS_FABRIC_HOST`, `ATLAS_FABRIC_DATABASE` et `ATLAS_FABRIC_TOKEN` (jeton
+obtenu par l’outil OAuth d’Atlas, voir son `docs/guides/fabric-mode-operatoire.md`),
+puis :
+
+```sh
+cd "$RECETTE/atlas/core"
+pytest -q -p no:cacheprovider -m fabric tests/test_fabric_real.py::test_pipeline_revenu_net_moteur
+```
+
+Attendu : `1 passed`. Sans les variables, `1 skipped`.
+
 ## Sur Databricks (facultatif)
 
 L’export de l’étape 2 prépare le DDL. Pour l’exécuter ultérieurement, il faut
@@ -331,12 +411,14 @@ recette locale ne soumet aucune instruction au warehouse.
 
 ## Limites connues
 
-- Atlas épingle Skifer à `eabd9a4131205dfd702570c0307e4166a40d3dec` dans
+- Atlas épingle Skifer à `c363005337ee6b74a9e68e3e9402576240939921` dans
   `core/pyproject.toml`, en attendant une version publiée avec le vérificateur.
   Le manifeste enregistre le commit de l’espace Atlas, l’exporteur et SQLGlot.
-- 51.10 reste à livrer : le filtre d’entité est visible avant l’agrégation
-  dans la vue canonique. La parité des vues de deux déclinaisons avec les
-  totaux de la comparaison Atlas reste à démontrer.
+- La version du moteur enregistrée par la comparaison 51.14 est celle du paquet
+  (`4.2.0`) : tant qu’aucune version n’est publiée, deux commits du moteur ne se
+  distinguent pas par ce numéro.
+- La mesure 51.11 sur un corpus réel reste à faire hors dépôt ; le dépôt ne
+  contient que le tableau de la démonstration.
 - Le contrôle 51.17 est exécuté sur DuckDB. Sur Databricks, il est testé contre
   un faux serveur ; la sonde réelle demande une publication existante sur le
   warehouse. L’écran de comparaison n’affiche pas encore les trois verdicts ;

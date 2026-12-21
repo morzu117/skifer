@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Plan 51.10–51.14 — The acceptance runbook replays the historical view path with `--construction view` and adds step 8: a variant export, the gabarit causes table, the four demo KPIs exported as strict pipelines and the two-compiler comparison on the published DuckDB file, plus the read-only Fabric probe. Plan 51 tracking marks 51.10–51.14 delivered.
 - Plan 51.17 — The acceptance runbook now ends with Atlas checking the served table against its Skifer certificate (`atlas certificate check`): certified, covered and complete, then expired and partial. Example 29 accepts `ATLAS_EXPORT` (replay a fresh `atlas export`) and `RECETTE_DUCKDB` (keep the published DuckDB file); without them its run is unchanged.
 - Plan 51 — Added a runnable DuckDB example for the Atlas export and a two-repository acceptance runbook covering fiscal revenue, audience publication, last scores, query-time completeness and provenance. The example reads January under the published revenue certificate, then verifies refusal before SQL after changing the delivered view and updating its manifest hash.
 - Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
