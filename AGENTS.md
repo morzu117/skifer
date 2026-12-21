@@ -119,6 +119,8 @@ tables:
 ### Join types
 
 Plan 51.12 supports paired join keys with uniqueness checks, certified table dependencies, and aggregate-first derived metrics that inherit component service restrictions.
+
+Plan 51.14 A: `skifer.semantic.compile_export` returns join prechecks and KPI SQL at graph output grain, with the installed Skifer and SQLGlot versions.
 Canonical join types: `left`, `right`, `inner`, `full`, `cross`, `left_anti`, `left_semi`.
 Accepted aliases include `full outer`/`full_outer`/`outer` → `full`, `anti`/`left anti` → `left_anti`,
 and `semi`/`left semi` → `left_semi`. `left_anti` and `left_semi` are Spark DataFrame-only.

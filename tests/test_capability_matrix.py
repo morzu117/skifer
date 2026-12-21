@@ -261,10 +261,10 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
             "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
         ),
         "join:inner": Conditional(
-            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+            "ON supports different key names and simple composite-key projections; other USING joins are refused"
         ),
         "join:left": Conditional(
-            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+            "ON supports different key names and simple composite-key projections; other USING joins are refused"
         ),
         "join:right": Conditional(
             "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"

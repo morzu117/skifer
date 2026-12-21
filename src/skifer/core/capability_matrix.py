@@ -223,9 +223,13 @@ _matrix["fabric"]["agg:count_distinct"] = Conditional(
 _matrix["fabric"]["agg:approx_count_distinct"] = Conditional(
     "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
 )
-for _key in ("join:inner", "join:left", "join:right", "join:full"):
+for _key in ("join:right", "join:full"):
     _matrix["fabric"][_key] = Conditional(
         "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+    )
+for _key in ("join:inner", "join:left"):
+    _matrix["fabric"][_key] = Conditional(
+        "ON supports different key names and simple composite-key projections; other USING joins are refused"
     )
 _matrix["fabric"]["join:left_semi"] = Conditional(
     "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE EXISTS"

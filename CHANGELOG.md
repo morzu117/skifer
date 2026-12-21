@@ -121,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plan 51.14 A — Added offline Atlas export compilation with join prechecks, grain-level KPI SQL and installed Skifer/SQLGlot versions. Fabric renders simple composite left/inner join projections with explicit predicates.
+
 - Plan 51.13 A — Added strict pipeline `calendar_period` mapping on Spark and compiled SQL, with validated fiscal calendars included in definition hashes.
 
 - Plan 51.12C — Aggregate-first derived semantic metrics inherit component service checks and attest their definitions. Atlas verifies expressions under R16.

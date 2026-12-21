@@ -249,6 +249,8 @@ patch --dry-run` fait les mêmes vérifications sans rien pousser.
 ### YAML schema patterns
 
 Le Plan 51.12 contrôle les clés composées et les dépendances certifiées des sources, puis calcule les métriques dérivées après agrégation sous les restrictions de chaque composante.
+
+Plan 51.14 A : `skifer.semantic.compile_export` rend les pré-contrôles et le SQL de chaque KPI au grain du graphe, avec les versions installées de Skifer et SQLGlot.
 ```yaml
 data_product:                              # optional (Plan 29) — opt-in to certified publication
   id: sales.fact_orders                    # required — stable product identifier

@@ -522,3 +522,122 @@ def export_provenance(manifest_path, connector, target, product_version, *,
         )
     except (OSError, KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Unreadable Atlas provenance in {manifest_path.name}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class CompiledKPI:
+    model_key: str
+    join_checks: tuple[str, ...]
+    bridge_sql: str
+    kpi_sql: str
+    view_sql: str | None
+
+
+@dataclass(frozen=True)
+class CompiledExport:
+    target: str
+    construction: str
+    models: tuple[CompiledKPI, ...]
+    skifer_version: str
+    sqlglot_version: str
+
+
+class _DeliveredCatalog:
+    """Only the delivered model and its validated Atlas binding are visible to the planner."""
+
+    def __init__(self, model, entry, scope):
+        self._catalog = {entry.key: model}
+        self._bindings = {entry.key: (entry, scope)}
+
+    def _get_model(self, key):
+        return self._catalog[key]
+
+    get_model_summary = _get_model
+
+    def _atlas_model_entry(self, key):
+        return self._bindings[key]
+
+
+def _over_bridge(semantic_sql, bridge_sql, target):
+    """Bind the resolver's single FROM to the compiled query, preserving rendered literals."""
+    from sqlglot import Dialect, exp, parse_one
+    from sqlglot.tokens import TokenType
+
+    outer = parse_one(semantic_sql, read=target)
+    source = outer.args["from_"].this
+    if not isinstance(source, exp.Table) or source.name != "_atlas_bridge":
+        raise ValueError("Expected the delivered model as the KPI query source")
+    identifier = source.this.meta
+    # Keep WITH at statement level: Fabric cannot use it inside a derived table.
+    # Work with token offsets so neither already-rendered SELECT is transpiled again.
+    depth = 0
+    for token in Dialect.get_or_raise(target).tokenize(bridge_sql):
+        if token.token_type == TokenType.SELECT and depth == 0:
+            body = bridge_sql[token.start:]
+            relation = f"({body}) AS _atlas_bridge"
+            return (bridge_sql[:token.start] + semantic_sql[:identifier["start"]] + relation
+                    + semantic_sql[identifier["end"] + 1:])
+        if token.token_type == TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type == TokenType.R_PAREN:
+            depth -= 1
+    raise ValueError("Expected a compiled bridge SELECT")
+
+
+def compile_export(export_dir: str | Path, target: str) -> CompiledExport:
+    """Compile every delivered KPI to its graph output grain, without a connection.
+
+    Execute each join check and require a single zero count before using kpi_sql.
+    On the view path, view_sql is the original artifact in its declared dialect.
+    """
+    from importlib.metadata import version
+
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.schema_loader import load_schema
+    from skifer.core.sql_compiler import compile_join_checks, compile_select
+    from skifer.semantic.atlas_manifest import checked_entry, load_manifest
+    from skifer.semantic.planner import SemanticPlanner
+    from skifer.semantic.resolver import QueryResolver, SemanticQuery
+
+    root = Path(export_dir)
+    manifest_path = export_file(root, "export.yaml")
+    manifest = _load(manifest_path)
+    violations = check_export(root, manifest)
+    if violations:
+        raise ValueError("\n".join(f"{rule}: {reason}" for rule, reason in violations))
+    if target not in TARGETS:
+        raise ValueError(f"Unknown Atlas compilation target {target!r}; expected one of {TARGETS}")
+    build = manifest["build"]
+    if build["path"] == "view" and target != build["input_dialect"]:
+        raise ValueError(f"Delivered view requires {build['input_dialect']!r}, requested {target!r}")
+
+    binding = load_manifest(manifest_path)
+    compiled = []
+    for item in manifest["models"]:
+        key = item["key"]
+        model_file = export_file(root, item["model"])
+        model, = (m for m in _load(model_file)["models"] if m.get("key") == key)
+        entry = checked_entry(binding, root, model, key, model_file.resolve())
+        planner = SemanticPlanner(_DeliveredCatalog(model, entry, binding.scope))
+        # R2 binds the ordered dimensions to the graph output (including its entity).
+        query = SemanticQuery(key, metrics=[m["name"] for m in model["metrics"]],
+                              group_by=[d["name"] for d in model["dimensions"]])
+        resolved = QueryResolver(planner, dialect=target).resolve(query, {**model, "table": "_atlas_bridge"}, None)
+
+        pipeline = export_file(root, item["pipeline"])
+        raw = _load(pipeline)
+        if raw.get("partials"):
+            raise ValueError(f"{key}: partials cannot be compiled to SQL")
+        for period in raw.get("calendar_period", []):
+            calendar = pipeline.parent / "calendars" / f"{period['calendar']}.yaml"
+            if not any(calendar.resolve() == export_file(root, c["path"]).resolve()
+                       and c["key"] == period["calendar"] for c in manifest["calendars"]):
+                raise ValueError(f"{key}: calendar_period requires a declared calendar artifact")
+        parsed = parse_to_ir(load_schema(pipeline, allow_raw_sql=False))
+        bridge_sql = compile_select(parsed, dialect=target, allow_raw_sql=False)
+        checks = compile_join_checks(parsed, dialect=target, allow_raw_sql=False)
+        view_sql = (export_file(root, item["view"]).read_bytes().decode("utf-8")
+                    if build["path"] == "view" else None)
+        compiled.append(CompiledKPI(key, tuple(sql for _, _, sql in checks), bridge_sql,
+                                    _over_bridge(resolved.full_sql, bridge_sql, target), view_sql))
+    return CompiledExport(target, build["path"], tuple(compiled), version("skifer"), version("sqlglot"))

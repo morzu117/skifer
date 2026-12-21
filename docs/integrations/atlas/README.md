@@ -381,3 +381,46 @@ fourni. Consommer le contrat ne donne pas un accès en écriture au cœur.
 Pour une jointure contrôlée, un consommateur de SQL compilé doit exécuter les
 pré-contrôles de `compile_join_checks` avant le SELECT. Voir les
 [jointures à clés composées](../../yaml_spec.md#jointures-a-cles-composees-et-cardinalite).
+
+## Compiler un export pour la comparaison Atlas (51.14 A)
+
+Avec les extras `schema` et `dialects`, Atlas peut compiler un export épinglé
+sans connexion. Le résultat immuable contient un élément par modèle, dans
+l’ordre du manifeste. `bridge_sql` est le SELECT du pont. `kpi_sql` applique
+dessus les métriques et les filtres de `QueryResolver`, y compris les métriques
+dérivées après agrégation. Le grain du **KPI** correspond aux dimensions de
+sortie du graphe vérifiées par R2. Ainsi, pour le dernier score, le pont retient
+une ligne par ticker et par jour, puis le KPI agrège par jour et entité.
+
+Exemple pour le connecteur DuckDB d’Atlas, sur une même transaction de lecture
+et avec les sources amont disponibles sous leurs noms déclarés :
+
+```python
+from skifer.semantic import compile_export
+
+compiled = compile_export(export_dir, "duckdb")
+for model in compiled.models:
+    for check_sql in model.join_checks:
+        if connection.execute(check_sql).fetchall() != [(0,)]:
+            raise ValueError(f"{model.model_key} : pré-contrôle de jointure en échec")
+    rows = connection.execute(model.kpi_sql).fetchall()
+    # En 51.14 B, Atlas compare toutes ces cellules au résultat de son propre SQL.
+```
+
+Atlas doit interrompre la comparaison si un contrôle échoue ou si le connecteur
+tronque un résultat. Le chemin `view` exige la cible du dialecte d’entrée et
+fournit aussi `model.view_sql` à l’identique. La vue doit déjà être accessible
+au pont pour exécuter le KPI. Le champ `compiled.construction` indique le chemin.
+La compilation ne publie ni ne certifie les dépendances amont.
+
+Une violation de `check_export` bloque l’export entier. Le compilateur vérifie
+les capacités utilisées par le pont sur la cible demandée, même quand cette
+cible ne figure pas dans le manifeste. Une capacité conditionnelle autorise
+le rendu. Une capacité refusée ou une métrique que le planner refuse au grain
+du KPI bloque la compilation. Pour Fabric, la projection explicite des colonnes
+d’une jointure composite gauche ou interne peut se rendre avec `ON` en gardant
+les clés de gauche. DuckDB exécute les quatre KPI de démonstration.
+Sur Fabric et Databricks, les tests de compilation vérifient le texte produit.
+
+Atlas conserve `compiled.skifer_version` et `compiled.sqlglot_version` avec
+chaque comparaison et la relance si l’une de ces versions installées change.
