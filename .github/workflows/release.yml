@@ -1,16 +1,4 @@
-name: Release
-
-# Montée de version à la demande : bump pyproject/uv.lock/docs, CHANGELOG [Unreleased] -> section
-# datée, commit `chore(release): X.Y.Z`, tag `vX.Y.Z`, puis publication PyPI (+ TestPyPI + Tests).
-#
-# Lancer :  gh workflow run release.yml -f bump=patch      (ou minor / major)
-#           gh workflow run release.yml -f version=3.1.0   (version explicite)
-#           gh workflow run release.yml -f bump=minor -f dry_run=true
-#
-# Pourquoi des `gh workflow run` plutôt que de compter sur `on: push: tags`: un push fait avec
-# GITHUB_TOKEN ne déclenche aucun autre workflow, sauf workflow_dispatch. On évite ainsi tout PAT.
-# Les publications restent faites par publish-pypi.yml / publish-testpypi.yml (mêmes noms de
-# fichier et mêmes environnements prod/test : c'est ce que la publication de confiance PyPI vérifie).
+name: Préparer la release
 
 on:
   workflow_dispatch:
@@ -34,8 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write   # commit + tag sur main, GitHub Release
-  actions: write    # gh workflow run (publish-*.yml, tests.yml)
+  contents: write
 
 jobs:
   release:
@@ -50,68 +37,45 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      # Les deux workflows de publication ne lancent pas les tests : on exige donc ici que la CI
-      # soit verte sur le commit exact qu'on va publier.
-      - name: CI verte sur HEAD
-        run: |
-          sha=$(git rev-parse HEAD)
-          ok=$(gh api "repos/${{ github.repository }}/actions/workflows/tests.yml/runs?head_sha=$sha&status=success" --jq '.total_count')
-          if [ "$ok" -lt 1 ]; then
-            echo "::error::Aucun run 'Tests' vert sur $sha. Attends la CI de main puis relance."
-            exit 1
-          fi
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Préparer la version
-        id: prep
+        env:
+          CIBLE: ${{ inputs.version || inputs.bump }}
+          SIMULATION: ${{ inputs.dry_run }}
         run: |
+          if [ "$SIMULATION" = true ]; then
+            python scripts/release.py --no-git --dry-run -- "$CIBLE"
+          else
+            python scripts/release.py --no-git -- "$CIBLE"
+          fi
+
+      - name: Créer la branche et ouvrir la PR de version
+        if: ${{ !inputs.dry_run }}
+        run: |
+          v=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          branche="release/v$v"
+          titre="chore(release): $v"
+          existante=$(git ls-remote --heads origin "refs/heads/$branche")
+          if [ -n "$existante" ]; then
+            echo "::error::La branche $branche existe déjà sur origin."
+            exit 1
+          fi
+          git switch -c "$branche"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          target="${{ inputs.version || inputs.bump }}"
-          flags=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then flags="--dry-run"; fi
-          python scripts/release.py "$target" $flags | tee release.log
-          echo "version=$(sed -n 's/.* -> \([0-9][^ ]*\) .*/\1/p' release.log | head -1)" >> "$GITHUB_OUTPUT"
-
-      - name: Pousser le commit et le tag
-        if: ${{ !inputs.dry_run }}
-        run: git push origin main "v${{ steps.prep.outputs.version }}"   # échoue si main a bougé : voulu
-
-      - name: Publier (PyPI prod, TestPyPI, Tests)
-        if: ${{ !inputs.dry_run }}
-        run: |
-          v="v${{ steps.prep.outputs.version }}"
-          gh workflow run publish-pypi.yml --ref "$v"
-          gh workflow run publish-testpypi.yml --ref main
-          gh workflow run tests.yml --ref main
-
-      - name: GitHub Release (notes = section du CHANGELOG)
-        if: ${{ !inputs.dry_run }}
-        run: |
-          v="${{ steps.prep.outputs.version }}"
-          awk -v h="## [$v]" 'index($0,h)==1{f=1;next} /^## \[/{f=0} f' CHANGELOG.md > notes.md
-          gh release create "v$v" --verify-tag --title "v$v" --notes-file notes.md
-
-      - name: Attendre la 'publication sur PyPI'
-        if: ${{ !inputs.dry_run }}
-        run: |
-          v="${{ steps.prep.outputs.version }}"
-          # Les quatre distributions, pas seulement `skifer` : en 4.2.0, `skifer` est arrivé
-          # pendant que `skifer-core` était refusé, et la release a été déclarée réussie.
-          missing="skifer skifer-core skifer-engine skifer-databricks"
-          for i in $(seq 1 40); do
-            still=""
-            for p in $missing; do
-              curl -fsS "https://pypi.org/pypi/$p/$v/json" >/dev/null || still="$still $p"
-            done
-            missing="${still# }"
-            if [ -z "$missing" ]; then
-              echo "Les quatre distributions $v sont sur PyPI."; exit 0
-            fi
-            sleep 15
-          done
-          echo "::error::Absentes de PyPI après 10 min : $missing ($v). Voir le run 'Publish to PyPI' (relançable : gh workflow run publish-pypi.yml --ref v$v)."
-          exit 1
+          git add pyproject.toml uv.lock CHANGELOG.md docs/install_databricks.md packaging/*/pyproject.toml
+          git commit -m "$titre"
+          # Une valeur attendue vide impose la création, même en cas de course.
+          git push --force-with-lease="refs/heads/$branche:" origin "HEAD:refs/heads/$branche"
+          # Le dépôt n'autorise pas Actions à ouvrir des PR (can_approve_pull_request_reviews=false) :
+          # la PR de version s'ouvre depuis AID ou à la main, à partir de ce lien.
+          lien="${{ github.server_url }}/${{ github.repository }}/compare/main...$branche?expand=1"
+          {
+            echo "### Branche de version poussée : \`$branche\`"
+            echo ""
+            echo "Ouvrir la PR \`$titre\` : $lien"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Ouvrir la PR $titre : $lien"

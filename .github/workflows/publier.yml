@@ -1,0 +1,82 @@
+name: Publier
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Vérifier la version, le tag et le verdict signé sans publier"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # tag, GitHub Release
+  actions: write    # gh workflow run (publish-*.yml)
+
+jobs:
+  publier:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Vérifier main, le tag et le verdict signé du VPS
+        run: |
+          version=$(python scripts/verifier_publication.py)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Version vérifiée $version"
+
+      - name: Créer et pousser uniquement le tag annoté
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "v$VERSION" HEAD
+          git push origin "refs/tags/v$VERSION"
+
+      # Le push avec GITHUB_TOKEN ne déclenche pas les workflows de publication.
+      - name: Publier sur PyPI et TestPyPI
+        if: ${{ !inputs.dry_run }}
+        run: |
+          gh workflow run publish-pypi.yml --ref "v$VERSION"
+          gh workflow run publish-testpypi.yml --ref main
+
+      - name: GitHub Release (notes = section du CHANGELOG)
+        if: ${{ !inputs.dry_run }}
+        run: |
+          v="$VERSION"
+          awk -v h="## [$v]" 'index($0,h)==1{f=1;next} /^## \[/{f=0} f' CHANGELOG.md > notes.md
+          gh release create "v$v" --verify-tag --title "v$v" --notes-file notes.md
+
+      - name: Attendre la 'publication sur PyPI'
+        if: ${{ !inputs.dry_run }}
+        run: |
+          v="$VERSION"
+          # Les quatre distributions, pas seulement `skifer` : en 4.2.0, `skifer` est arrivé
+          # pendant que `skifer-core` était refusé, et la release a été déclarée réussie.
+          missing="skifer skifer-core skifer-engine skifer-databricks"
+          for i in $(seq 1 40); do
+            still=""
+            for p in $missing; do
+              curl -fsS "https://pypi.org/pypi/$p/$v/json" >/dev/null || still="$still $p"
+            done
+            missing="${still# }"
+            if [ -z "$missing" ]; then
+              echo "Les quatre distributions $v sont sur PyPI."; exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Absentes de PyPI après 10 min : $missing ($v). Voir le run 'Publish to PyPI' (relançable : gh workflow run publish-pypi.yml --ref v$v)."
+          exit 1

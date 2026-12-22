@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.7 (part A) — strict authoring by default: only `allow_raw_sql: true` (boolean) on the operator's environment, or `allow_raw_sql=True` on a pure function, restores the legacy behaviour, with a warning per run that actually uses author SQL; run `skifer lint` to inventory what breaks and migrate those gates.
 
 ### Changed
+- Releases now go through a version PR. Publication requires a successful SSH-signed VPS verdict for the merged commit on `main`.
 - Plan 51 — Refreshed the revenue fixture from Atlas `2ff1870` and pinned `skifer-duckdb` to `c86de9e` so the recette example reads the promoted certificate’s `run_id` and verifies completeness decisions against the published table.
 - (Plan 51.6 B, tests and fixtures) Replaced the reconstructed revenue fixture with the six DuckDB files from Atlas `contrat-moteur` at `d3a57c3`. The project extension supplies the segment join. Tests retain the revenue and headcount expectations and exercise R1–R15 against the export.
 - (Plan 51.9 B) The synthetic skifer-atlas#270 fixture now computes each ticker’s last daily score from raw cycles with a compiled YAML pipeline and an explicit `cycle_id` tiebreaker. DuckDB reproduces the six reference rows and both daily metrics.
