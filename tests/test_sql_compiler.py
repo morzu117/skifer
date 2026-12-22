@@ -144,6 +144,23 @@ keep_all_columns: true
         assert "SELECT `order_id` AS `order_id`, ROUND(`amount`, 2) AS `amount_eur`" in sql
 
 
+#: Issue #83 — rows kept on an integer column holding 9, 10 and 11.
+DECIMAL_BOUNDS = [
+    ("greater_than", 9.5, [10, 11]),
+    ("greater_than_equal", 9.5, [10, 11]),
+    ("less_than", 10.5, [9, 10]),
+    ("less_than_equal", 10.5, [9, 10]),
+    ("equals", 10.5, []),
+    ("equals", 10.0, [10]),
+    ("not_equals", 10.5, [9, 10, 11]),
+    ("between", [9.5, 10.5], [10]),
+    ("not_between", [9.5, 10.5], [9, 11]),
+    ("in", [9, 10.5], [9]),
+    ("not_in", [9, 10.5], [10, 11]),
+    ("less_than", 1e16, [9, 10, 11]),
+]
+
+
 class TestFilterOperators:
     """One assertion per filter operator — the SQL must mirror the Spark dispatch."""
 
@@ -173,24 +190,53 @@ class TestFilterOperators:
 
     @pytest.mark.parametrize("value,expected", [
         (10, "`value` = '10'"),
-        (10.0, "`value` = '10.0'"),
         (True, "`value` = 'true'"),
         (False, "`value` = 'false'"),
-        (Decimal("10.50"), "`value` = '10.50'"),
         (date(2026, 12, 7), "`value` = '2026-12-07'"),
     ])
     def test_python_filter_values_render_as_text_literals(self, value, expected):
         assert compile_filter(ParsedFilter("value", "equals", value)) == expected
 
     @pytest.mark.parametrize("operator,expected", [
-        ("in", "`value` IN ('1', '2.0', 'false')"),
-        ("not_in", "`value` NOT IN ('1', '2.0', 'false')"),
-        ("between", "(`value` >= '1' AND `value` <= '2.0')"),
-        ("not_between", "(`value` < '1' OR `value` > '2.0')"),
+        ("in", "`value` IN ('1', 2.5, 'false')"),
+        ("not_in", "`value` NOT IN ('1', 2.5, 'false')"),
+        ("between", "(`value` >= '1' AND `value` <= 2.5)"),
+        ("not_between", "(`value` < '1' OR `value` > 2.5)"),
     ])
-    def test_list_filter_values_render_each_element_as_text(self, operator, expected):
-        values = [1, 2.0, False] if operator in ("in", "not_in") else [1, 2.0]
+    def test_list_filter_values_render_each_element_by_its_own_type(self, operator, expected):
+        values = [1, 2.5, False] if operator in ("in", "not_in") else [1, 2.5]
         assert compile_filter(ParsedFilter("value", operator, values)) == expected
+
+    @pytest.mark.parametrize("value,literal", [
+        (9.5, "9.5"),
+        (-9.5, "-9.5"),
+        (10.0, "10.0"),
+        (Decimal("10.50"), "10.50"),
+        (1e16, "10000000000000000"),
+        (1e-7, "0.0000001"),
+        (1e300, "1e+300"),
+        (1e-50, "1e-50"),
+        (float("inf"), "'inf'"),
+        (float("nan"), "'nan'"),
+        ("9.5", "'9.5'"),
+    ])
+    def test_decimal_filter_numbers_render_as_numeric_literals(self, value, literal):
+        assert compile_filter(ParsedFilter("value", "equals", value)) == f"`value` = {literal}"
+
+    @pytest.mark.parametrize("operator,value,expected", DECIMAL_BOUNDS)
+    def test_decimal_bound_is_not_rounded_on_an_integer_column(self, operator, value, expected):
+        """Issue #83: the bound was rounded to the column's type before the comparison."""
+        duckdb = pytest.importorskip("duckdb")
+        yaml_value = "1.0e+16" if value == 1e16 else value  # YAML 1.1 reads 1e+16 as text
+        parsed = parse_to_ir(parse_schema(_single_table(f"""    filter:
+      - {{column: qty, operator: {operator}, value: {yaml_value}}}
+select_final: [[qty, qty]]
+""")))
+        sql = compile_select(parsed, dialect="duckdb", resolve_table=lambda _: "t")
+        with duckdb.connect() as connection:
+            connection.execute("CREATE TABLE t AS SELECT * FROM (VALUES (9), (10), (11)) v(qty)")
+            rows = connection.execute(sql).fetchall()
+        assert sorted(row[0] for row in rows) == expected
 
     def test_raw_sql_operator_governed(self):
         schema = _single_table('    filter:\n      - "x:sql:amount > 0"\nkeep_all_columns: true\n')
@@ -481,6 +527,22 @@ def parity_views(request):
         CUSTOMERS, ["cust_id", "cust_country", "name"]
     ).createOrReplaceTempView("customers_alt")
     return spark
+
+
+def test_decimal_bound_agrees_on_dataframe_and_sql_paths(spark):
+    """Issue #83 on the DataFrame path: same rows as the compiled SQL, no rounding."""
+    from skifer.core.spark_backend import SparkBackend
+
+    frame = spark.createDataFrame([(9,), (10,), (11,)], "qty int")
+    frame.createOrReplaceTempView("issue83_decimal_bounds")
+    backend = SparkBackend(spark=spark, is_local=True)
+    for operator, value, expected in DECIMAL_BOUNDS:
+        parsed_filter = ParsedFilter("qty", operator, value)
+        dataframe = sorted(r.qty for r in frame.filter(backend.build_filter(parsed_filter)).collect())
+        sql = sorted(r.qty for r in spark.sql(
+            "SELECT qty FROM issue83_decimal_bounds WHERE " + compile_filter(parsed_filter)
+        ).collect())
+        assert dataframe == sql == expected, (operator, value)
 
 
 def test_dataframe_and_sql_paths_agree(spark):
@@ -1191,8 +1253,8 @@ select_final: [[qty, qty]]
 select_final: [[qty, qty]]
 """))
 
-    def test_a_numeric_yaml_decimal_is_rendered_as_text(self):
-        assert _DECIMAL_TEXT in _used(_single_table("""    filter:
+    def test_a_numeric_yaml_decimal_is_not_decimal_text(self):
+        assert _DECIMAL_TEXT not in _used(_single_table("""    filter:
       - {column: qty, operator: greater_than, value: 6.5}
 select_final: [[qty, qty]]
 """))

@@ -20,6 +20,7 @@ import json
 import logging
 import re
 from contextvars import ContextVar
+from decimal import Decimal
 from functools import wraps
 from typing import Any, Callable
 from uuid import uuid4
@@ -132,7 +133,34 @@ def _filter_text_value(value: Any) -> str | None:
     return str(value)
 
 
+#: Largest precision (and scale) of a DECIMAL on every target.
+_MAX_DECIMAL_DIGITS = 38
+
+
+def _filter_decimal(value: Any) -> Decimal | float | None:
+    """Return the number a filter compares numerically, or ``None`` for a text comparison.
+
+    A YAML number with a decimal point must not be sent as text: compared to an integer
+    column, the engine converts the text to the column's type and rounds the bound, so
+    ``> 9.5`` drops 10 (issue #83). Integers, booleans and strings keep the text form.
+    A number no DECIMAL can hold stays a float. Shared by the SQL and DataFrame paths.
+    """
+    if not isinstance(value, (float, Decimal)):
+        return None
+    number = Decimal(str(value))
+    if not number.is_finite():
+        return None
+    _, digits, exponent = number.as_tuple()
+    scale = max(-exponent, 0)
+    if scale > _MAX_DECIMAL_DIGITS or len(digits) + max(exponent, 0) > _MAX_DECIMAL_DIGITS:
+        return float(value)
+    return Decimal(format(number, "f"))
+
+
 def _filter_sql_literal(value: Any) -> str:
+    number = _filter_decimal(value)
+    if number is not None:
+        return format(number, "f") if isinstance(number, Decimal) else repr(number)
     return sql_literal(_filter_text_value(value))
 
 
@@ -718,7 +746,7 @@ def _value_capabilities(operator: str, value: Any) -> set[str]:
             values = [value]
         if any(
             text is not None and _DECIMAL_TEXT_RE.fullmatch(text)
-            for text in (_filter_text_value(v) for v in values)
+            for text in (_filter_text_value(v) for v in values if _filter_decimal(v) is None)
         ):
             return {"literal:decimal_text"}
     elif operator in _LIKE_FILTERS and "\\" in str(value):

@@ -27,7 +27,7 @@ from skifer.core.environment import (
     is_databricks_sdk_available,
 )
 from skifer.core.constants import VALID_SOURCE_TYPES, VALID_STREAMING_SOURCE_TYPES
-from skifer.core.sql_compiler import _filter_text_value
+from skifer.core.sql_compiler import _filter_decimal, _filter_text_value
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,8 @@ def _isin_list(val):
 
 
 def _filter_lit(value):
-    return F.lit(_filter_text_value(value))
+    number = _filter_decimal(value)
+    return F.lit(_filter_text_value(value) if number is None else number)
 
 
 def _between_cond(c, f, negate: bool):
