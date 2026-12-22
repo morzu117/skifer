@@ -37,11 +37,11 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def _schema_part(fqn: str) -> str:
-    """Return the schema of a 2- or 3-part FQN, quoted or not."""
+    """Return the schema of a 2- or 3-part FQN, with its catalog when it has one."""
     parts = [part.strip("`") for part in fqn.replace("`.`", ".").strip("`").split(".")]
     if len(parts) not in (2, 3):
         raise ValueError(f"Cannot determine the schema of '{fqn}'.")
-    return parts[-2]
+    return ".".join(parts[:-1])
 
 
 def _smart_lit_spark(val_str: str):
