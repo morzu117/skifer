@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Issue #83 — A filter whose YAML value is a number with a decimal point (`{operator: greater_than, value: 9.5}`) is compared numerically again on compiled SQL and the DataFrame path. Sent as text since Plan 50.12, the bound was rounded to an integer column's type: on 9, 10 and 11, `> 9.5` kept only 11 on DuckDB. Integers, booleans and strings, including the compact form `qty:greater_than:9.5`, still compare as text. On a text column, quote a decimal value. The definition hash of a materialized view with such a filter changes once.
 - Plan 51.13 A/A′ — Certified DuckDB publication accepts a direct DATE-to-DATE field cast feeding fiscal or civil periods. Skifer checks the source type before writing and reports the verified identity as `cast:date_identity`.
 
+- Certified Spark publication creates its `_skifer_staging` and `_skifer_quarantine` schemas in the catalog of the published table. They were created in the session's current catalog, so publishing to another Unity Catalog catalog failed with `SCHEMA_NOT_FOUND`.
+
 - Derived metric division casts the aggregate numerator to floating point, including on Fabric. Fanout checks cover every component.
 
 - Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.

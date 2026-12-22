@@ -742,7 +742,7 @@ def test_write_staging_creates_the_staging_schema_on_demand():
     from skifer.core.spark_backend import SparkBackend, _schema_part
 
     assert _schema_part("_skifer_staging.fact_orders_abc") == "_skifer_staging"
-    assert _schema_part("`cat`.`silver`.`orders`") == "silver"
+    assert _schema_part("`cat`.`silver`.`orders`") == "cat.silver"
 
     created: list[str] = []
     written: list[str] = []
@@ -755,6 +755,28 @@ def test_write_staging_creates_the_staging_schema_on_demand():
 
     assert created == ["_skifer_staging"]
     assert written == ["_skifer_staging.fact_orders_abc"]
+
+
+@pytest.mark.parametrize("schema", ["_skifer_staging", "_skifer_quarantine"])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_write_staging_creates_the_schema_in_the_target_catalog(schema, quoted):
+    """The session's current catalog may differ from the published table's catalog.
+
+    Creating a bare schema put it in the current catalog, so the write to
+    `<target catalog>.<schema>` failed with SCHEMA_NOT_FOUND on Unity Catalog.
+    """
+    from skifer.core.spark_backend import SparkBackend
+
+    parts = ["recette", schema, "revenu_net_abc"]
+    fqn = ".".join(f"`{part}`" if quoted else part for part in parts)
+    backend = SparkBackend(MagicMock(), is_local=False)
+    backend.write_table = MagicMock()
+
+    backend.write_staging(object(), fqn)
+
+    backend._spark.sql.assert_called_once_with(
+        f"CREATE SCHEMA IF NOT EXISTS `recette`.`{schema}`"
+    )
 
 
 # `spark` is unused here on purpose: apply_op() builds Spark columns, which need a live
