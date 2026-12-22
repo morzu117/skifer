@@ -222,22 +222,37 @@ A version bump (done by the user) requires all 5 points — they keep `CLAUDE.md
 4. `CLAUDE.md` / `AGENTS.md` updated
 5. mkdocs documentation (`docs/`) updated
 
-### Publier une version (workflow `Release`)
+### Publier une version par PR
 
-La montée de version est automatisée par `.github/workflows/release.yml` (et `scripts/release.py`).
-**L'utilisateur décide de la version et du moment** : un agent ne lance jamais le workflow de lui-même.
+**L’utilisateur choisit la version et le moment.** Un agent ne lance jamais ces workflows de lui-même.
+Les deux se lancent sur `main` et acceptent `-f dry_run=true` pour une vérification sans publication.
 
-1. Vérifier les 5 points ci-dessus et que la CI de `main` est verte.
-2. Essai à blanc d'abord : `gh workflow run release.yml -f bump=patch -f dry_run=true`
-   (`bump` = `patch` | `minor` | `major`, ou `-f version=X.Y.Z` pour une version explicite).
-3. Puis la vraie release : `gh workflow run release.yml -f bump=patch`.
+1. Vérifier les cinq points ci-dessus et remplir `[Unreleased]`. Essayer
+   `gh workflow run release.yml -f bump=patch -f dry_run=true`, puis relancer sans `dry_run`.
+   Choisir `patch`, `minor`, `major` ou donner `-f version=X.Y.Z`. Le workflow exécute
+   `scripts/release.py` avec `--no-git` sur `main`, puis pousse la branche `release/vX.Y.Z`.
+   La branche doit être libre. Le dépôt n'autorise pas Actions à ouvrir des PR : ouvrir la PR
+   `chore(release): X.Y.Z` (depuis AID ou à la main) avec le lien du résumé du run. Le VPS
+   juge la branche comme toute autre.
+2. Relire et fusionner la PR. Conserver exactement `chore(release): X.Y.Z` comme sujet du squash
+   (retirer le suffixe de numéro de PR) ou sur un parent direct du commit de merge. Attendre
+   le verdict du VPS sur le **nouveau SHA de main**, puis lancer `gh workflow run publier.yml`
+   avant toute autre fusion. La simulation de publication effectue aussi les contrôles de signature.
 
-Le workflow exige un run `Tests` vert sur `HEAD` de `main`, met à jour `pyproject.toml`, `uv.lock`,
-`docs/install_databricks.md` et `CHANGELOG.md` (`[Unreleased]` devient une section datée), pousse le commit
-`chore(release): X.Y.Z` et le tag `vX.Y.Z`, déclenche `publish-pypi.yml` (PyPI prod), `publish-testpypi.yml`
-et `tests.yml`, crée la GitHub Release et attend que la version apparaisse sur PyPI. Si la publication
-échoue après le tag : `gh workflow run publish-pypi.yml --ref vX.Y.Z`. En local, `python3 scripts/release.py
-patch --dry-run` fait les mêmes vérifications sans rien pousser.
+La publication exige un tag absent en local et sur `origin`. Elle lit `verdict.json` dans le
+commit sans parent de `refs/aid-ci/<SHA>`. Le verdict `aid-ci-verdict/2` doit porter
+`depot=skifer`, `tete=<SHA>`, une conclusion globale et des jobs `success`, une revue vide
+et `refus` et `fusion` à `null`. Le champ `main` du verdict désigne la base du jugement.
+La signature SSH de ce commit doit être vérifiable avec `.github/aid-ci-signataires`.
+Avant la première publication, faire relire et intégrer par PR la clé publique vérifiée du VPS
+au format OpenSSH `allowed_signers` (principal, type de clé et clé publique sur une ligne).
+Sans ce fichier ou sans signature valide, la publication s’arrête avant le tag.
+
+Le workflow pousse uniquement le tag annoté `vX.Y.Z` sur le commit vérifié, déclenche
+`publish-pypi.yml` sur ce tag et `publish-testpypi.yml` sur `main`, crée la GitHub Release
+avec les notes du CHANGELOG puis attend les quatre distributions sur PyPI. En cas d’échec
+après le tag, reprendre l’étape manquante sans déplacer le tag. Pour PyPI, utiliser
+`gh workflow run publish-pypi.yml --ref vX.Y.Z`.
 
 ## Key conventions
 

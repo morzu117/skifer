@@ -7,8 +7,8 @@ Usage:
     python3 scripts/release.py minor --dry-run       # print what would happen, touch nothing
     python3 scripts/release.py minor --no-git        # edit files only (no commit, no tag)
 
-The script never pushes. Locally, push with `git push origin main vX.Y.Z`.
-In CI, .github/workflows/release.yml pushes and triggers the PyPI publication.
+The script never pushes. Use release.yml to open the version PR, then
+publier.yml on main after merge to tag and publish the verified commit.
 
 Files touched:
     pyproject.toml, uv.lock (skifer entry), CHANGELOG.md, docs/install_databricks.md,
@@ -177,7 +177,7 @@ def main() -> int:
         git("add", *FILES, *packaging_files)
         git("commit", "-m", f"chore(release): {new}")
         git("tag", tag)
-        print(f"Committed and tagged {tag}. Push with: git push origin main {tag}")
+        print(f"Committed and tagged {tag}. Local only. Use the release workflows for publication.")
     return 0
 
 

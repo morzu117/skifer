@@ -565,6 +565,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Releases now go through a version PR. Publication requires a successful SSH-signed VPS verdict for the merged commit on `main`.
 - **Plan 46.5 — explicit SQL strings.** Numeric SQL is refused: `sql: 1` doit s'écrire `sql: "1"`; diagnostics explain quoting for numeric and boolean YAML values.
 
 - **Plan 46.1 — import boundaries.** Package exports in `skifer`, `core`, `semantic` and
