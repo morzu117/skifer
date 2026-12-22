@@ -299,6 +299,23 @@ def test_filter_forms_agree_across_dialects(
     _assert_filter_forms(parity_spark, duck, column, forms)
 
 
+@pytest.mark.parametrize("column,operator,value,expected", [
+    ("customer_id", "greater_than", 6.5, {7, 8, 99}),
+    ("unit_price", "greater_than", 0.75, None),
+    ("amount", "less_than_equal", 50.5, None),
+])
+def test_entry_decimal_agrees_across_dialects(parity_spark, duck, column, operator, value, expected):
+    """Issue #83: a YAML decimal stays numeric, so an integer column is not rounded."""
+    outcome = assert_three_way(parity_spark, duck, _yaml(
+        table={"name": "orders", "alias": "ord", "filter": [
+            {"column": column, "operator": operator, "value": value},
+        ]}, select_final=[[column, column]],
+    ))
+    assert outcome.rows_dataframe
+    if expected is not None:
+        assert {row[0] for row in outcome.rows_dataframe} == expected
+
+
 def filter_forms(column, operator, compact_value, entry_value):
     forms = [
         [f"{column}:{operator}:{compact_value}"],

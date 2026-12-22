@@ -61,8 +61,12 @@ concatenation and nonnumeric literals are outside this grammar. Rename colliding
 names before combining them in a calculation.
 
 A filter compares in the column's type, whatever its form: compact string, entry, or mapping.
-Skifer renders every filter value as a text literal on compiled SQL and the Spark DataFrame path,
-then the engine converts it to the column's type. The definition hash of a materialized view whose
+Skifer renders filter values as text literals on compiled SQL and the Spark DataFrame path,
+then the engine converts them to the column's type. The one exception is a YAML number with a
+decimal point in an entry or a mapping (`value: 9.5`): it stays numeric, because converting it to
+an integer column's type would round the bound. Write such a bound in one of these two forms. A
+compact string (`amount:greater_than:9.5`) or a quoted value carries no type and stays text: on an
+integer column Spark raises and DuckDB rounds. On a text column, quote the value. The definition hash of a materialized view whose
 entry-form filter carries a YAML number changes once after this rule is adopted, so that view is
 recreated once. See [Data observability](observability.md#configurable-checks-via-observability-section).
 Python booleans render as `'true'` or `'false'` because Spark, DuckDB, Snowflake, and T-SQL all convert these text literals to booleans.

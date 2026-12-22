@@ -262,7 +262,8 @@ through three, so the two declarations are not equivalent.
 
 A filter compares in the column's type, whatever its form: compact string, entry, or mapping.
 The value is rendered as a text literal on compiled SQL and the Spark DataFrame path, then the
-engine converts it to the checked column's type. The definition hash of a materialized view whose
+engine converts it to the checked column's type. A YAML number with a decimal point (`value: 9.5`)
+is the exception: it stays numeric so that an integer column does not round the bound. The definition hash of a materialized view whose
 entry-form filter carries a YAML number changes once after this rule is adopted, so that view is
 recreated once.
 
