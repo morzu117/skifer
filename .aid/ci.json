@@ -1,0 +1,81 @@
+{
+  "schema": "aid-ci-declaration/1",
+  "jobs": [
+    {
+      "nom": "pytest-310",
+      "image": "python3.10",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/pip install -e \".[dev,spark,analyzer]\"",
+        ".venv/bin/pip install --no-deps \"skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d\"",
+        ".venv/bin/python -c 'import skifer; print(skifer.__version__)'",
+        ".venv/bin/ruff check src/ --select E4,E7,E9,F",
+        "PATH=\"$PWD/.venv/bin:$PATH\" lint-imports",
+        ".venv/bin/pytest -q --no-header"
+      ],
+      "delaiMinutes": 45
+    },
+    {
+      "nom": "pytest-311",
+      "image": "python3.11",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/pip install -e \".[dev,spark,analyzer]\"",
+        ".venv/bin/pip install --no-deps \"skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d\"",
+        ".venv/bin/python -c 'import skifer; print(skifer.__version__)'",
+        ".venv/bin/ruff check src/ --select E4,E7,E9,F",
+        "PATH=\"$PWD/.venv/bin:$PATH\" lint-imports",
+        ".venv/bin/pytest -q --no-header"
+      ],
+      "delaiMinutes": 45
+    },
+    {
+      "nom": "pytest-312",
+      "image": "python3.12",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/pip install -e \".[dev,spark,analyzer]\"",
+        ".venv/bin/pip install --no-deps \"skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d\"",
+        ".venv/bin/python -c 'import skifer; print(skifer.__version__)'",
+        ".venv/bin/ruff check src/ --select E4,E7,E9,F",
+        "PATH=\"$PWD/.venv/bin:$PATH\" lint-imports",
+        ".venv/bin/pytest -q --no-header"
+      ],
+      "delaiMinutes": 45
+    },
+    {
+      "nom": "pytest-313",
+      "image": "python3.13",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/pip install -e \".[dev,spark,analyzer]\"",
+        ".venv/bin/pip install --no-deps \"skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d\"",
+        ".venv/bin/python -c 'import skifer; print(skifer.__version__)'",
+        ".venv/bin/ruff check src/ --select E4,E7,E9,F",
+        "PATH=\"$PWD/.venv/bin:$PATH\" lint-imports",
+        ".venv/bin/pytest -q --no-header"
+      ],
+      "delaiMinutes": 45
+    },
+    {
+      "nom": "serving",
+      "image": "python3.12",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/pip install -e \".[dev,serving]\"",
+        ".venv/bin/pip install --no-deps \"skifer-duckdb @ git+https://github.com/morzu117/skifer-duckdb@c86de9efc73ab17c3f3c83099c426efb6c846f5d\"",
+        "MLFLOW_DISABLE_AGENT_HINT=1 .venv/bin/pytest -q --no-header tests/test_serving_mlflow_roundtrip.py tests/test_serving_agent_core.py tests/test_tracing_mlflow_real.py"
+      ],
+      "delaiMinutes": 30
+    },
+    {
+      "nom": "wheels",
+      "image": "python3.12",
+      "etapes": [
+        "python -m venv .venv",
+        ".venv/bin/python scripts/check_wheels.py --manifest wheel-manifest.json"
+      ],
+      "delaiMinutes": 30
+    }
+  ]
+}

@@ -103,3 +103,6 @@ _SUCCESS
 .skifer_observability.db
 claude_max_justification.txt
 !tests/authoring_cases/conditions/B.template.json
+
+# Déclaration des jobs de la CI locale du VPS (chantier 77 d’aidboard)
+!.aid/ci.json
