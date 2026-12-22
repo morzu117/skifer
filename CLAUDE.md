@@ -239,18 +239,31 @@ Les deux se lancent sur `main` et acceptent `-f dry_run=true` pour une vérifica
    le verdict du VPS sur le **nouveau SHA de main**, puis lancer `gh workflow run publier.yml`
    avant toute autre fusion. La simulation de publication effectue aussi les contrôles de signature.
 
-La publication exige un tag absent en local et sur `origin`. Elle lit `verdict.json` dans le
+`publier.yml` exige un tag absent en local et sur `origin`. Il lit `verdict.json` dans le
 commit sans parent de `refs/aid-ci/<SHA>`. Le verdict `aid-ci-verdict/2` doit porter
 `depot=skifer`, `tete=<SHA>`, une conclusion globale et des jobs `success`, une revue vide
 et `refus` et `fusion` à `null`. Le champ `main` du verdict désigne la base du jugement.
 La signature SSH de ce commit doit être vérifiable avec `.github/aid-ci-signataires`.
-Avant la première publication, faire relire et intégrer par PR la clé publique vérifiée du VPS
-au format OpenSSH `allowed_signers` (principal, type de clé et clé publique sur une ligne).
-Sans ce fichier ou sans signature valide, la publication s’arrête avant le tag.
+Si la revue n’est pas vide (« oui humain requis »), la publication est refusée.
+Donner le oui humain selon la procédure d’AID, puis relancer `publier.yml` sur un commit
+de `main` dont le verdict est vert avec une revue vide. Ne jamais contourner la vérification.
+
+Avant la première release, faire relire et intégrer par PR la clé publique vérifiée du VPS.
+Le fichier OpenSSH `allowed_signers` doit contenir une seule entrée active au format
+`principal namespaces="git" ssh-ed25519 clé_publique`. Sans ce fichier ou sans signature
+valide, la publication s’arrête avant le tag. Montrer aussi une fois, dans ce dépôt, que
+`git ls-remote origin 'refs/aid-ci/*'` renvoie une ref `refs/aid-ci/<SHA>` pour un commit
+de `main`. Vérifier son appartenance avec `git merge-base --is-ancestor <SHA> origin/main`
+après avoir actualisé `origin/main`.
 
 Le workflow pousse uniquement le tag annoté `vX.Y.Z` sur le commit vérifié, déclenche
 `publish-pypi.yml` sur ce tag et `publish-testpypi.yml` sur `main`, crée la GitHub Release
-avec les notes du CHANGELOG puis attend les quatre distributions sur PyPI. En cas d’échec
+avec les notes du CHANGELOG puis attend les quatre distributions sur PyPI.
+
+Le push d’un tag ne lance plus `publish-pypi.yml`. Sur `workflow_dispatch`, ce workflow
+vérifie lui-même que le tag existe sur `origin`, vise le commit demandé dans l’historique
+de `main` et correspond à la version de son `pyproject.toml`. Il revérifie le verdict signé
+de ce commit avant d’accéder à l’environnement `prod`. En cas d’échec
 après le tag, reprendre l’étape manquante sans déplacer le tag. Pour PyPI, utiliser
 `gh workflow run publish-pypi.yml --ref vX.Y.Z`.
 

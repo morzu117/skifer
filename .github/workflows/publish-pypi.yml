@@ -1,22 +1,39 @@
 name: Publish to PyPI
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # La garde et la clé de confiance viennent de main.
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Vérifier le tag et le verdict signé du commit à publier
+        run: python scripts/verifier_publication.py --tag-existant "$GITHUB_REF" "$GITHUB_SHA"
+
   build-and-publish:
+    needs: verifier
     runs-on: ubuntu-latest
     environment: prod
 
     permissions:
       contents: read
-      id-token: write   # requis par la publication de confiance PyPI (OIDC)
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
