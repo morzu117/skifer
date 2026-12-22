@@ -247,6 +247,10 @@ patch --dry-run` fait les mêmes vérifications sans rien pousser.
 - Session detection order: active Databricks notebook → Databricks Connect serverless (`DATABRICKS_SERVERLESS_COMPUTE_ID`) → Databricks Connect cluster (`.env`) → local PySpark.
 
 ### YAML schema patterns
+
+Le Plan 51.12 contrôle les clés composées et les dépendances certifiées des sources, puis calcule les métriques dérivées après agrégation sous les restrictions de chaque composante.
+
+Plan 51.14 A : `skifer.semantic.compile_export` rend les pré-contrôles et le SQL de chaque KPI au grain du graphe, avec les versions installées de Skifer et SQLGlot.
 ```yaml
 data_product:                              # optional (Plan 29) — opt-in to certified publication
   id: sales.fact_orders                    # required — stable product identifier
@@ -381,6 +385,8 @@ engine.default_params  # → {"catalog": "my_dev_catalog", "env": "DEV", **env_p
 ```
 
 An environment may declare an optional `params:` mapping in `config.yaml`; those keys are merged into `engine.default_params` (so minimal notebooks resolve `{{ key }}` placeholders without passing storage paths). Priority: explicit `run_from_yaml(params=…)` > config environment `params` > built-in `catalog`/`env` (built-ins win on collision). A non-mapping `params:` fails fast. Environment matching against `config.yaml` keys is case-insensitive (`ExecutionContext.env_config()`).
+
+`calendar_period` maps a projected DATE to a declared fiscal period after joins and before post-join filtering (Plan 51.13 A).
 
 ### Nested partials (Plan 25)
 A top-level `partials:` block runs nested YAML schemas as sub-transformations and exposes each output under its `alias` (usable in `join`/`business_rules`) — so a join can depend on a column produced by a business rule without an intermediate table. Child schemas inherit the parent's params, resolve relative paths from the parent YAML dir, never write a final table, and are cycle-checked at load. Materialization is a **run-global** param, not YAML: `run_from_yaml(..., params={..., "intermediate_mode": "inline|temp_view|table"})` (default `inline`). `temp_view`/`table` name the artifact after the partial `alias` (sandbox-suffixed); the parent always keeps using the DataFrame directly. See `docs/core.md`.

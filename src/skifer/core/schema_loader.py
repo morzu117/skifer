@@ -1138,6 +1138,35 @@ def _collect_table_refs(schema_dict: dict) -> set[str]:
     return refs
 
 
+def _load_calendar_periods(entries, base_dir):
+    from skifer.core.calendar import refuse_civil_override, validate_calendar_identifiers
+
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("[calendar_period] requires a non-empty list and a pipeline directory")
+    definitions = {}
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"column", "calendar", "grain", "target"}:
+            raise ValueError("[calendar_period] expected exactly column, calendar, grain and target")
+        validate_calendar_identifiers(entry)
+        key = entry["calendar"]
+        if key == "civil":
+            if base_dir is not None:
+                refuse_civil_override(base_dir)
+            result.append(dict(entry))
+            continue
+        if base_dir is None:
+            raise ValueError("[calendar_period] named calendar requires a pipeline directory")
+        if key not in definitions:
+            path = Path(base_dir, "calendars", key + ".yaml")
+            try:
+                definitions[key] = path.read_bytes().decode("utf-8")
+            except (OSError, UnicodeError) as exc:
+                raise ValueError(f"[calendar_period] cannot read calendar {key!r}: {exc}") from exc
+        result.append({**entry, "definition": definitions[key]})
+    return result
+
+
 def _normalize_partials(
     partials, params, base_dir, seen_paths, table_refs, allow_raw_sql
 ):
@@ -1821,6 +1850,11 @@ def _normalize_schema(
                     )
 
     for table in schema_dict.get("tables", []):
+        if "depends_on" in table:
+            from skifer.core.ir import source_dependency
+
+            source_dependency(table)
+
         if "filter" in table:
             filter_val = table["filter"]
             if isinstance(filter_val, dict):
@@ -1892,6 +1926,14 @@ def _normalize_schema(
         sorted_refs = sorted(known_refs)
         join_errors: list[str] = []
         for j in schema_dict["join"]:
+            from skifer.core.ir import parse_join
+
+            if any(k in j for k in ("keys", "cardinality", "check")) or (
+                isinstance(j.get("on_from"), list) or isinstance(j.get("on_to"), list)
+            ):
+                parsed_join = parse_join(j)
+                if parsed_join.check == "required" and any(t.get("streaming") for t in schema_dict["tables"]):
+                    raise ValueError("[streaming] required cardinality checks need bounded batch inputs")
             if _normalise_join_type(j.get("type", "left")) == "cross" and (
                 "on_from" in j or "on_to" in j
             ):
@@ -2013,6 +2055,12 @@ def _normalize_schema(
 
     # Fail-fast operator validation — must happen after normalization so all filters are dicts
     _validate_schema_ops(schema_dict)
+
+    if "calendar_period" in schema_dict:
+        from skifer.core.ir import parse_to_ir
+
+        schema_dict["calendar_period"] = _load_calendar_periods(schema_dict["calendar_period"], base_dir)
+        parse_to_ir(schema_dict)  # Reject invalid calendars and input types at load time.
 
     return schema_dict
 

@@ -13,6 +13,7 @@ import pytest
 
 
 LANGUAGE_MODULES = {
+    "skifer.core.calendar",
     "skifer.core.authoring_policy",
     "skifer.core.capability_matrix",
     "skifer.core.connector",
@@ -60,6 +61,7 @@ def _run_python(source):
 @pytest.mark.parametrize(
     ("module", "measured_count"),
     [
+        ("skifer.core.calendar", 3),
         ("skifer.core.authoring_policy", 7),
         ("skifer.core.capability_matrix", 3),
         ("skifer.core.connector", 4),

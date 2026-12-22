@@ -586,13 +586,24 @@ def _reject_uncompilable(parsed: ParsedSchema) -> None:
 # Compilation
 # ---------------------------------------------------------------------------
 
-def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool) -> str:
+def _compile_table_cte(table: Any, resolve_table: Callable[[str], str], allow_raw_sql: bool,
+                       identities=(), dialect="databricks") -> str:
     """Compile one source table (projection + all its predicates) to a CTE body."""
     if table.fields:
-        projection = ", ".join(
-            compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
-            for f in table.fields
-        )
+        projections = []
+        for field in table.fields:
+            if field.target in identities and dialect in ("duckdb", "databricks"):
+                column = quote_ident(field.source)
+                error = "ERROR" if dialect == "duckdb" else "RAISE_ERROR"
+                dtype = "DATE" if dialect == "duckdb" else "date"
+                # Keep the check in the statement too if the schema changes after preflight.
+                projections.append(
+                    f"CAST(IF(TYPEOF({column}) = '{dtype}', {column}, "
+                    f"{error}('calendar_period requires DATE')) AS DATE) AS {quote_ident(field.target)}"
+                )
+            else:
+                projections.append(compile_column_spec(field, allow_raw_sql, _warn_legacy=False))
+        projection = ", ".join(projections)
     else:
         projection = "*"
 
@@ -740,9 +751,11 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
         elif op.name in ("then", "else"):
             operation(_parse_op(raw_arg) if op.args else ParsedOp("col", ()))
 
-    def columns(items):
+    def columns(items, identities=()):
         for spec in items:
-            if spec.is_conditional:
+            if spec.target in identities:
+                keys.add("cast:date_identity")
+            elif spec.is_conditional:
                 for clause in spec.when_chain:
                     operation(clause.condition)
                     keys.add("op:then")
@@ -754,16 +767,21 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
                 for op in spec.ops:
                     operation(op)
 
+    from skifer.core.calendar import calendar_identity_fields
+
+    identities = calendar_identity_fields(parsed)
     for table in parsed.tables:
         filters(table.filters)
         for group in table.filter_groups:
             filters(group)
         if table.drop_nulls_in:
             keys.add("filter:is_not_null")
-        columns(table.fields)
+        columns(table.fields, identities.get(table.alias, ()))
     filters(parsed.where)
     for group in parsed.where_groups:
         filters(group)
+    if parsed.calendar_period:
+        keys.add("op:calendar_period")
     if parsed.keep_rank:
         keys.add("window:row_number")
     columns(parsed.select_final)
@@ -771,6 +789,10 @@ def used_capabilities(parsed: ParsedSchema) -> set[str]:
     if parsed.aggregate:
         filters(parsed.aggregate.having)
         keys.update(f"agg:{measure.func}" for measure in parsed.aggregate.measures)
+    if any(len(j.keys_left) > 1 for j in parsed.joins):
+        keys.add("join:composite_keys")
+    if any(j.check == "required" for j in parsed.joins):
+        keys.add("join:cardinality_check")
     keys.update(f"join:{join.join_type}" for join in parsed.joins)
     return keys
 
@@ -828,6 +850,10 @@ def compile_select(
         SqlCompilationError: when the schema uses a construct with no faithful
                              SQL equivalent (Python rules, loaders, file sources…).
     """
+    return _compile_query(parsed, resolve_table, allow_raw_sql, dialect)
+
+
+def _compile_query(parsed, resolve_table, allow_raw_sql, dialect, checked_input=None):
     from skifer.core.authoring_policy import (
         AuthoringPolicyError,
         enforce_authoring,
@@ -866,9 +892,35 @@ def compile_select(
         marker = f"_skifer_calc_div_{uuid4().hex}"
     token = _calc_division_marker.set(marker)
     try:
+        if checked_input is not None:
+            from skifer.core.dialect import _render
+
+            table, keys = checked_input
+            from skifer.core.calendar import calendar_identity_fields
+
+            fields = calendar_identity_fields(parsed).get(table.alias, ())
+            source = _compile_table_cte(table, resolve_table or str, allow_raw_sql, fields, dialect)
+            columns = ", ".join(quote_ident(key) for key in keys)
+            present = " AND ".join(f"{quote_ident(key)} IS NOT NULL" for key in keys)
+            where = f" WHERE {present}" if keys else ""
+            grouping = f" GROUP BY {columns}" if columns else ""
+            query = (f"SELECT COUNT(*) AS duplicate_keys FROM (SELECT COUNT(*) AS n FROM ({source}) src"
+                     f"{where}{grouping} HAVING COUNT(*) > 1) duplicates")
+            return _render(query, dialect, division_marker=marker)
         return _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker)
     finally:
         _calc_division_marker.reset(token)
+
+
+def compile_join_checks(parsed, resolve_table=None, allow_raw_sql=None, *, dialect="databricks"):
+    """Return (join, side, SQL) triples. Each SELECT returns only a duplicate-group count."""
+    queries = []
+    tables = {t.alias: t for t in parsed.tables}
+    for join in parsed.joins:
+        for side, alias, keys in join.checked_sides():
+            sql = _compile_query(parsed, resolve_table, allow_raw_sql, dialect, (tables[alias], keys))
+            queries.append((join, side, sql))
+    return queries
 
 
 def _projection_inputs(spec):
@@ -958,11 +1010,41 @@ def _rank_source(parsed, join_tree, where_clause, add_columns):
 def _compile_select_body(parsed, resolve_table, allow_raw_sql, dialect, marker):
     resolve = resolve_table or (lambda name: name)
 
-    ctes = ",\n".join(
-        f"{quote_ident(t.alias)} AS (\n  {_compile_table_cte(t, resolve, allow_raw_sql)}\n)"
-        for t in parsed.tables
-    )
+    from skifer.core.calendar import calendar_identity_fields
+
+    identities = calendar_identity_fields(parsed)
+    sources = []
+    for table in parsed.tables:
+        body = _compile_table_cte(table, resolve, allow_raw_sql, identities.get(table.alias, ()), dialect)
+        sources.append(f"{quote_ident(table.alias)} AS (\n  {body}\n)")
+    ctes = ",\n".join(sources)
     join_tree = _compile_join_tree(parsed)
+    if parsed.calendar_period:
+        from skifer.core.calendar import calendar_input_fields
+
+        inputs = calendar_input_fields(parsed.tables, parsed.joins)
+        carried = [quote_ident(sources[0].target) for sources in inputs.values()]
+    for index, binding in enumerate(parsed.calendar_period):
+        column = quote_ident(binding.column)
+        target = quote_ident(binding.target)
+        if binding.calendar is None:
+            grain = binding.grain
+            # The explicit ISO units are independent of session week settings.
+            unit = {"fabric": "iso_week", "snowflake": "week_iso"}.get(dialect, grain) if grain == "week" else grain
+            value = f"DATE_TRUNC('{unit}', {column})"
+            mapped = f"SELECT {', '.join(carried)}, CAST({value} AS DATE) AS {target} FROM {join_tree}"
+            join_tree = f"({mapped}) AS {quote_ident(f'_skifer_civil_{grain}_{index}')}"
+            carried.append(target)
+            continue
+        branches = " ".join(
+            f"WHEN {column} BETWEEN DATE '{p.start.isoformat()}' AND DATE '{p.end.isoformat()}' "
+            f"THEN DATE '{p.value.isoformat()}'" for p in binding.periods
+        )
+        mapped = f"SELECT {', '.join(carried)}, CASE {branches} END AS {target} FROM {join_tree}"
+        carried.append(target)
+        alias = quote_ident(f"_skifer_calendar_{binding.content_hash}")
+        join_tree = (f"(SELECT * FROM ({mapped}) AS {alias} WHERE {target} IS NOT NULL) "
+                     f"AS {quote_ident(f'_skifer_period_{index}')}")
     add_columns = [
         compile_column_spec(f, allow_raw_sql, _warn_legacy=False)
         for f in parsed.add_columns

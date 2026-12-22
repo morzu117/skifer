@@ -176,7 +176,8 @@ class ProjectSession:
             raise pipeline.PublicationRefused("\n".join(check.blocking))
         target = binding.resolve_destination(layer, table)
         run_id = str(uuid4())
-        pipeline.publish(parsed, binding.connector, target, mode, allow_raw_sql=allow_raw_sql)
+        pipeline.publish(parsed, binding.connector, target, mode, allow_raw_sql=allow_raw_sql,
+                         certification_store=binding.certification_store)
         return ProjectRun(run_id, target)
 
     def preview(self, layer: str, table: str, limit: int = 20) -> list[dict[str, Any]]:

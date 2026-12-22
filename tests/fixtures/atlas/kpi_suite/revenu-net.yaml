@@ -1,0 +1,42 @@
+data_product:
+  id: revenu-net
+  version: 4.0.0
+contract:
+  grain:
+  - mois_fiscal
+  - entite
+  output:
+    mois_fiscal:
+      logical_type: string
+    entite:
+      logical_type: string
+    revenu_net:
+      logical_type: decimal
+tables:
+- name: main.factures
+  alias: f
+  filter:
+  - statut:equals:validee
+- name: main.exercice
+  alias: d
+join:
+- table_from: f
+  table_to: d
+  keys:
+  - - jour
+    - date_jour
+  cardinality: many_to_one
+  check: required
+  type: inner
+add_columns:
+- - ttc
+  - ht
+  - - calc:ttc - taxes - avoirs
+aggregate:
+  group_by:
+  - mois_fiscal
+  - entite
+  measures:
+  - - ht
+    - revenu_net
+    - sum

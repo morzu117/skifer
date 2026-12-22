@@ -117,6 +117,10 @@ tables:
 `ceil`,
 
 ### Join types
+
+Plan 51.12 supports paired join keys with uniqueness checks, certified table dependencies, and aggregate-first derived metrics that inherit component service restrictions.
+
+Plan 51.14 A: `skifer.semantic.compile_export` returns join prechecks and KPI SQL at graph output grain, with the installed Skifer and SQLGlot versions.
 Canonical join types: `left`, `right`, `inner`, `full`, `cross`, `left_anti`, `left_semi`.
 Accepted aliases include `full outer`/`full_outer`/`outer` → `full`, `anti`/`left anti` → `left_anti`,
 and `semi`/`left semi` → `left_semi`. `left_anti` and `left_semi` are Spark DataFrame-only.
@@ -144,6 +148,8 @@ by `core/sql_compiler.py`, so it also applies to materialized views.
 `keep_rank: {partition_by: [customer_id], order_by: [[order_date, desc]], tiebreak: [[order_id, asc]], k: 1}`
 keeps the latest row per customer. Use `k: 2` for the penultimate row. Batch only,
 after filters and added columns, before explicit projection or aggregation.
+
+`calendar_period` binds a civil DATE to a pipeline-relative fiscal calendar after joins and before `where` (Plan 51.13 A).
 
 ### Nested partials (Plan 25)
 A top-level `partials:` block (`{alias, path}` entries) runs nested YAML schemas as sub-transformations

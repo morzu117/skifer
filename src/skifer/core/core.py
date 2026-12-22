@@ -352,6 +352,7 @@ class SkiferEngine:
         # 5. SCHEMA INTERPRETER + PIPELINE PATTERNS (plan17-2.3/2.4)
         # ======================================================================
         self._interpreter = SchemaInterpreter(backend=self._backend, context=self._context)
+        self._interpreter.certification_store = certification_store
         self._patterns = PipelinePatterns(engine=self)
 
     @property
@@ -751,9 +752,11 @@ class SkiferEngine:
         from skifer.core.interpreter import authoring_preflight
         from skifer.core.ir import parse_to_ir
         from skifer.core.sql_compiler import (
+            compile_join_checks,
             compile_materialized_view_ddl,
             compile_select,
             definition_hash,
+            quote_fqn,
         )
 
         authoring_preflight(schema_dict, context=self._context)
@@ -762,15 +765,42 @@ class SkiferEngine:
         # it cannot finish.
         warehouse_id = self.resolve_sql_warehouse_id()
 
-        self._ensure_schema_exists(actual_schema)
         fqn = self._build_fqn(actual_schema, target_table_name)
         backend = self._get_backend()
 
         from skifer.core.authoring_policy import resolve_allow_raw_sql
 
         allow_raw_sql = resolve_allow_raw_sql(self._context.env_config())
+        from skifer.core.ir import certified_dependencies
+
+        certified_dependencies(schema_dict, getattr(self, "certification_store", None), self._interpreter.certificate_source)
+        parsed = parse_to_ir(schema_dict)
+        from skifer.core.calendar import check_calendar_table_types
+
+        if warehouse_id or self.is_local:
+            def read_types(name):
+                source = quote_fqn(self._interpreter.resolve_source_table(name))
+                if warehouse_id:
+                    rows = backend.execute_sql_on_warehouse(f"DESCRIBE TABLE {source}", warehouse_id)
+                    return {row[0]: row[1] for row in rows}
+                return backend.list_column_types(source)
+
+            check_calendar_table_types(parsed, read_types)
+        for join, side, sql in compile_join_checks(
+            parsed, self._interpreter.resolve_source_table, allow_raw_sql
+        ):
+            if warehouse_id:
+                (row,) = backend.execute_sql_on_warehouse(sql, warehouse_id)
+                count, = row
+                # Statement Execution returns cell values as strings.
+                if isinstance(count, str) and count.isascii() and count.isdigit():
+                    count = int(count)
+            else:
+                count = backend.sql(sql).first()[0]
+            join.verify_count(side, count)
+        self._ensure_schema_exists(actual_schema)
         select_sql = compile_select(
-            parse_to_ir(schema_dict),
+            parsed,
             resolve_table=self._interpreter.resolve_source_table,
             allow_raw_sql=allow_raw_sql,
         )

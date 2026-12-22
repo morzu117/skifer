@@ -67,17 +67,44 @@ def compile(
     )
 
 
+def check_calendar_inputs(parsed, connector):
+    from skifer.core.calendar import check_calendar_table_types
+
+    def read_types(name):
+        return {c.name: c.type for c in connector.columns(connector.resolve_fqn(name))}
+
+    check_calendar_table_types(parsed, read_types)
+
+
+def check_join_cardinality(parsed, connector, allow_raw_sql=None):
+    from skifer.core.sql_compiler import compile_join_checks
+
+    if not any(j.check == "required" for j in parsed.joins):
+        return
+    for join, side, sql in compile_join_checks(
+        parsed, connector.resolve_fqn, allow_raw_sql, dialect=connector.capabilities.dialect
+    ):
+        result = connector.execute_sql_with_metadata(sql)
+        row, = connector.fetch_rows(result.dataframe, 1)
+        join.verify_count(side, next(iter(row.values())))
+
+
 @authoring_run_boundary
 def execute(
     parsed: ParsedSchema,
     connector: Any,
     *,
+    certification_store=None,
     allow_raw_sql: bool | None = None,
 ) -> ExecutionResult:
     """Compile and execute a pipeline through a connector."""
-    return connector.execute_sql_with_metadata(
-        compile(parsed, connector, allow_raw_sql=allow_raw_sql)
-    )
+    from skifer.core.ir import certified_dependencies
+
+    certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
+    sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_calendar_inputs(parsed, connector)
+    check_join_cardinality(parsed, connector, allow_raw_sql)
+    return connector.execute_sql_with_metadata(sql)
 
 
 def _check_publication(
@@ -135,6 +162,7 @@ def publish(
     fqn: str,
     mode: str,
     *,
+    certification_store=None,
     allow_raw_sql: bool | None = None,
 ) -> None:
     """Compile and publish to ``fqn``; refuse conflicting sink target overrides."""
@@ -152,11 +180,13 @@ def publish(
                 "Sink format 'delta' is not guaranteed for this write"
             )
 
-    connector.write_table(
-        fqn,
-        compile(parsed, connector, allow_raw_sql=allow_raw_sql),
-        mode,
-    )
+    from skifer.core.ir import certified_dependencies
+
+    certified_dependencies(parsed, certification_store, getattr(connector, "resolve_fqn", None))
+    sql = compile(parsed, connector, allow_raw_sql=allow_raw_sql)
+    check_calendar_inputs(parsed, connector)
+    check_join_cardinality(parsed, connector, allow_raw_sql)
+    connector.write_table(fqn, sql, mode)
 
 
 @dataclass(frozen=True)

@@ -232,6 +232,13 @@ class SparkCertifiedPublisher:
                 if self.engine is not None:
                     source = self.engine.process_schema(source.raw)
                 else:
+                    from skifer.core.calendar import check_calendar_table_types
+                    from skifer.core.sql_compiler import compile_join_checks
+
+                    check_calendar_table_types(source, lambda name: self.backend.list_column_types(quote_fqn(name)))
+
+                    for join, side, sql in compile_join_checks(source):
+                        join.verify_count(side, self.backend.sql(sql).first()[0])
                     source = self.backend.sql(compile_select(source))
             run = start_publication_run(target_fqn, definition, self.store, run_id)
             return stage_dataframe(self.backend, run, definition, self.store, source)
@@ -317,9 +324,14 @@ def publish_certified(
 ) -> PublicationResult:
     """Validate a versioned product on its immutable stage before publishing it."""
     if isinstance(publisher, SparkCertifiedPublisher):
-        definition = publication_definition(parsed, publisher.backend, dialect="databricks")
+        resolver = publisher.engine._interpreter.certificate_source if publisher.engine is not None else None
+        definition = publication_definition(parsed, publisher.backend, dialect="databricks", store=store, resolve=resolver)
     else:
-        definition = publication_definition(parsed, getattr(publisher, "monitor", monitor))
+        reader = getattr(publisher, "monitor", None)
+        definition = publication_definition(
+            parsed, reader if reader is not None else monitor, store=store,
+            resolve=getattr(reader, "resolve_fqn", None),
+        )
     allow_raw_sql = _preflight_policies(parsed, publisher)
     contracts = ContractExtractor().extract(parsed.raw, allow_raw_sql=allow_raw_sql, _warn_legacy=False)
     profile = publisher.check_profile
@@ -331,6 +343,12 @@ def publish_certified(
     previous = store.get_latest_promoted(target_fqn)
     expected_previous = previous.run_id if previous else None
     coordinator = PublicationCoordinator(None, monitor, store)
+    if not isinstance(publisher, SparkCertifiedPublisher):
+        from skifer.core.pipeline import check_calendar_inputs, check_join_cardinality
+
+        reader = getattr(publisher, "monitor", monitor)
+        check_calendar_inputs(parsed, reader)
+        check_join_cardinality(parsed, reader, allow_raw_sql)
     run = publisher.stage(parsed, target_fqn, definition, run_id)
     try:
         expected = [(contract, contract.severity) for contract in contracts]

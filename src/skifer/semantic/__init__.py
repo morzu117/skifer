@@ -2,6 +2,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .atlas_export import compile_export
     from .semantic import SemanticEngine
     from .builder import SemanticBuilder
     from .domain import EntityDef
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from .evidence import SemanticResult
 
 _EXPORTS = {
+    "compile_export": "atlas_export",
     "SemanticEngine": "semantic",
     "SemanticBuilder": "builder",
     "EntityDef": "domain",
@@ -73,6 +75,7 @@ def __dir__():
 
 
 __all__ = [
+    "compile_export",
     "SemanticEngine",
     "SemanticBuilder",
     "EntityDef",

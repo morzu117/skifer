@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- Plan 51.10–51.14 — The acceptance runbook replays the historical view path with `--construction view` and adds step 8: a variant export, the gabarit causes table, the four demo KPIs exported as strict pipelines and the two-compiler comparison on the published DuckDB file, plus the read-only Fabric probe. Plan 51 tracking marks 51.10–51.14 delivered.
 - Plan 51.17 — The acceptance runbook now ends with Atlas checking the served table against its Skifer certificate (`atlas certificate check`): certified, covered and complete, then expired and partial. Example 29 accepts `ATLAS_EXPORT` (replay a fresh `atlas export`) and `RECETTE_DUCKDB` (keep the published DuckDB file); without them its run is unchanged.
 - Plan 51 — Added a runnable DuckDB example for the Atlas export and a two-repository acceptance runbook covering fiscal revenue, audience publication, last scores, query-time completeness and provenance. The example reads January under the published revenue certificate, then verifies refusal before SQL after changing the delivered view and updating its manifest hash.
 - Plan 49.12 — Documented warehouse qualification, governed reads and certified publication guarantees by surface, and synchronized the package maps and Plan 49 status.
@@ -61,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plan 50.5 (part B) — the builder and rule snippets never produce author SQL; `write_pipeline`/`write_rule` validate against the project environment's `allow_raw_sql` before writing; candidate restrictions cannot be relaxed.
 
 ### Fixed
+
+- Plan 51.13 A/A′ — Certified DuckDB publication accepts a direct DATE-to-DATE field cast feeding fiscal or civil periods. Skifer checks the source type before writing and reports the verified identity as `cast:date_identity`.
+
+- Derived metric division casts the aggregate numerator to floating point, including on Fabric. Fanout checks cover every component.
+
+- Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.
+
+- Checked joins reject a required check with no one-side and count only fully non-null join keys on Spark and SQL targets.
 
 - Plan 51.16 — Control-total verification now checks every expected entity and limits each subject to five comparisons per dataset and promoted run in the service process. The API rejects bodies over 64 KiB before JSON decoding and rejects observations with excess entries.
 - (Plan 51.9 B) The output projector preserves the declared entity when `select_final` uses an `add_columns` result. Projecting such a column previously raised a `TypeError`.
@@ -114,6 +123,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule examples now return `dict[str, Column]`.
 
 ### Added
+
+- Plan 51.13 A′ — Pipeline `calendar_period` supports the built-in Atlas `civil` calendar at day, ISO week, month, quarter and year grain. Civil pipeline exports require no calendar artifact.
+
+- Plan 51.14 A — `compile_export` binds the delivered model to the compiled bridge only through a single unaliased reference and re-parses the assembled statement, instead of trusting a positional splice.
+
+- Plan 51.14 A — Added offline Atlas export compilation with join prechecks, grain-level KPI SQL and installed Skifer/SQLGlot versions. Fabric renders simple composite left/inner join projections with explicit predicates.
+
+- Plan 51.13 A — Added strict pipeline `calendar_period` mapping on Spark and compiled SQL, with validated fiscal calendars included in definition hashes.
+
+- Plan 51.12C — Aggregate-first derived semantic metrics inherit component service checks and attest their definitions. Atlas verifies expressions under R16.
+
+- Plan 51.12B — Verify versioned source products before reads and record promoted dependencies in the downstream contract.
+
+- Plan 51.12A — Composite join keys and optional cardinality checks on resolved batch sources before publication.
 
 - Plan 51.16 — Certified DuckDB and Spark publications quarantine the stage if any entity declared in `contract.completeness` is missing. The local API and CLI read per-entity totals from the last promotion with `control_totals:read`. Readers with `contracts:read` can submit observed counts and receive a `complete` or `partial` verdict.
 

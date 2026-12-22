@@ -1,0 +1,44 @@
+data_product:
+  id: panier-moyen
+  version: 1.0.0
+contract:
+  grain:
+  - mois_fiscal
+  - entite
+  output:
+    mois_fiscal:
+      logical_type: string
+    entite:
+      logical_type: string
+    revenu_net:
+      logical_type: decimal
+    nb_commandes:
+      logical_type: integer
+tables:
+- name: main.revenu_net
+  alias: r
+  depends_on:
+    data_product: revenu-net
+    version: 4.0.0
+- name: main.commandes
+  alias: s
+join:
+- table_from: r
+  table_to: s
+  keys:
+  - - mois_fiscal
+    - mois_fiscal
+  - - entite
+    - entite
+  cardinality: one_to_one
+  check: required
+  type: inner
+select_final:
+- - mois_fiscal
+  - mois_fiscal
+- - entite
+  - entite
+- - revenu_net
+  - revenu_net
+- - nb_commandes
+  - nb_commandes

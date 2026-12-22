@@ -1,0 +1,23 @@
+models:
+- key: revenu_net
+  name: revenu_net
+  table: main.revenu_net
+  dimensions:
+  - name: mois_fiscal
+    sql: mois_fiscal
+    type: string
+  - name: entite
+    sql: entite
+    type: string
+  metrics:
+  - name: revenu_net
+    type: sum
+    sql: revenu_net
+  grain:
+  - observation
+  entities:
+  - name: observation
+    type: primary
+    key:
+    - mois_fiscal
+    - entite

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from skifer.core.constants import DEFAULT_CONTRACT_STATUS
 
 if TYPE_CHECKING:
+    from skifer.core.calendar import ParsedCalendarPeriod
     from skifer.core.op_catalog import CalcNode
 
 VALID_JOIN_TYPES: frozenset[str] = frozenset(
@@ -208,6 +209,157 @@ class ParsedJoin:
     alias_right: str
     keys_right: list[str]
     join_type: str = "left"
+    cardinality: str | None = None
+    check: str = "none"
+
+    def checked_sides(self):
+        if self.check == "required":
+            if self.cardinality in ("one_to_many", "one_to_one"):
+                yield "left", self.alias_left, self.keys_left
+            if self.cardinality in ("many_to_one", "one_to_one"):
+                yield "right", self.alias_right, self.keys_right
+
+    def verify_count(self, side, count):
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Join {self.alias_left} -> {self.alias_right}: invalid {side} duplicate count")
+        if count:
+            raise ValueError(
+                f"Join {self.alias_left} -> {self.alias_right}: {side} side has {count} duplicate keys"
+            )
+
+
+JOIN_CARDINALITIES = ("one_to_one", "many_to_one", "one_to_many", "many_to_many")
+
+
+def parse_join(j: dict) -> ParsedJoin:
+    table_from = j["table_from"]
+    table_to = j["table_to"]
+    if isinstance(table_from, list):
+        alias_l, key_l = table_from[0], table_from[1]
+    else:
+        alias_l = table_from
+        key_l = j.get("on_from")
+    if isinstance(table_to, list):
+        alias_r, key_r = table_to[0], table_to[1]
+    else:
+        alias_r = table_to
+        key_r = j.get("on_to")
+    raw_type = j.get("type", "left")
+    join_type = _normalise_join_type(raw_type)
+    if join_type not in VALID_JOIN_TYPES:
+        raise ValueError(
+            f"Invalid join type {raw_type!r} for join {alias_l!r} → {alias_r!r}. "
+            f"Valid types: {', '.join(sorted(VALID_JOIN_TYPES))}"
+        )
+    cardinality = j.get("cardinality")
+    check = j.get("check", "none")
+    if "cardinality" in j and cardinality not in JOIN_CARDINALITIES:
+        raise ValueError(f"[join] Unknown cardinality: {cardinality!r}")
+    if "check" in j and cardinality is None:
+        raise ValueError("[join] check requires cardinality")
+    if check not in ("required", "none"):
+        raise ValueError("[join] check must be required or none")
+    if "keys" in j:
+        pairs = j["keys"]
+        if key_l is not None or key_r is not None:
+            raise ValueError("[join] keys cannot be combined with on_from/on_to or compact keys")
+        if not isinstance(pairs, list) or not pairs or not all(
+            isinstance(pair, list) and len(pair) == 2 and
+            all(isinstance(k, str) and k.strip() for k in pair) for pair in pairs
+        ):
+            raise ValueError("[join] keys must be a non-empty list of left/right pairs")
+        key_l, key_r = map(list, zip(*pairs))
+    left = key_l if isinstance(key_l, list) else [key_l]
+    right = key_r if isinstance(key_r, list) else [key_r]
+    if len(left) != len(right):
+        raise ValueError("[join] key lists have different lengths")
+    if join_type == "cross" and "keys" in j:
+        raise ValueError("[join] cross join takes no keys")
+    if check == "required":
+        if join_type == "cross":
+            if key_l is not None or key_r is not None:
+                raise ValueError("[join] cross join takes no keys")
+            left, right = [], []
+        elif not all(isinstance(k, str) and k for k in left + right):
+            raise ValueError("[join] required cardinality check needs join keys")
+    result = ParsedJoin(
+        alias_left=alias_l,
+        keys_left=left,
+        alias_right=alias_r,
+        keys_right=right,
+        join_type=join_type, cardinality=cardinality, check=check,
+    )
+    if check == "required" and not any(result.checked_sides()):
+        raise ValueError("[join] check: required exige au moins un côté one")
+    return result
+
+
+@dataclass(frozen=True)
+class SourceDependency:
+    data_product: str
+    version: str
+
+
+def source_dependency(table):
+    """Validate a certified source declaration, including direct dictionary callers."""
+    import re
+
+    if "depends_on" not in table:
+        return None
+    d = table["depends_on"]
+    if (not isinstance(d, dict) or set(d) != {"data_product", "version"}
+            or not isinstance(d["data_product"], str) or not d["data_product"].strip()
+            or not isinstance(d["version"], str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", d["version"])):
+        raise ValueError("[depends_on] expected a data_product and version X.Y.Z")
+    if "source" in table or table.get("source_type") == "loader":
+        raise ValueError("[depends_on] requires a certified catalog table")
+    return SourceDependency(**d)
+
+
+def certified_dependencies(raw, store, resolve=None, supplied=()):
+    """Read promotions through the bound registry before any source relation is opened."""
+    import re
+
+    if isinstance(raw, ParsedSchema):
+        tables = ((t.name, t.alias, t.depends_on) for t in raw.tables)
+        children = (partial.schema for partial in raw.partials)
+    else:
+        tables = ((t["name"], t.get("alias"), source_dependency(t)) for t in raw.get("tables", ())
+                  if "depends_on" in t)
+        children = (partial.get("schema", {}) for partial in raw.get("partials", ()))
+    evidence = []
+    for name, alias, dependency in tables:
+        if dependency is None:
+            continue
+        if name in supplied or alias in supplied:
+            raise ValueError(f"[depends_on] supplied frame cannot attest certified table {name}")
+        if store is None:
+            raise ValueError(f"[depends_on] no certification store for {name}")
+        if not callable(resolve):
+            raise ValueError(f"[depends_on] no source table resolver for {name}")
+        fqn = resolve(name).replace("`", "")
+        event = store.get_latest_promoted(fqn)
+        if event is None or event.target_fqn != fqn or event.state != "PROMOTED":
+            raise ValueError(f"[depends_on] missing promoted run for {fqn}")
+        if event.contract_id != dependency.data_product:
+            raise ValueError(f"[depends_on] different data_product for {fqn}: {event.contract_id}")
+        required = tuple(map(int, dependency.version.split(".")))
+        version = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?",
+                               event.contract_version or "")
+        if version is None:
+            raise ValueError(f"[depends_on] unsupported promoted version for {fqn}")
+        actual = tuple(map(int, version.group(1, 2, 3)))
+        if actual[0] != required[0]:
+            raise ValueError(f"[depends_on] different major version for {fqn}: {event.contract_version}")
+        if actual < required or (actual == required and version[4] is not None):
+            raise ValueError(f"[depends_on] lower version for {fqn}: {event.contract_version}")
+        if not event.definition_hash:
+            raise ValueError(f"[depends_on] missing definition hash for {fqn}")
+        evidence.append(dict(table=fqn, data_product=event.contract_id, version=event.contract_version,
+                             required_version=dependency.version, definition_hash=event.definition_hash))
+    for child in children:
+        evidence.extend(certified_dependencies(child, store, resolve))
+    return evidence
 
 
 @dataclass
@@ -228,6 +380,7 @@ class ParsedTable:
     loader_name: str | None = None
     loader_args: dict = field(default_factory=dict)
     streaming: bool = False               # read via readStream (Plan 27)
+    depends_on: SourceDependency | None = None
 
 
 @dataclass
@@ -421,6 +574,22 @@ class ParsedSchema:
     raw: dict = field(default_factory=dict)
     keep_rank: ParsedKeepRank | None = None
     contract_completeness: ParsedCompleteness | None = None
+    calendar_period: tuple[ParsedCalendarPeriod, ...] = ()
+
+    def calendar_definitions(self):
+        """Calendar fingerprints for this pipeline and its nested partials."""
+        definitions = [binding.definition() for binding in self.calendar_period]
+
+        def collect(raw, path):
+            if "calendar_period" in raw:
+                for binding in parse_to_ir(raw).calendar_period:
+                    definitions.append({"partial": path, **binding.definition()})
+            for partial in raw.get("partials", ()):
+                collect(partial["schema"], [*path, partial["alias"]])
+
+        for partial in self.partials:
+            collect(partial.schema, [partial.alias])
+        return definitions
 
 
 # ---------------------------------------------------------------------------
@@ -461,32 +630,13 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
     # --- Joins ---
     joins = []
     for j in schema_dict.get("join", []):
-        table_from = j["table_from"]
-        table_to = j["table_to"]
-        if isinstance(table_from, list):
-            alias_l, key_l = table_from[0], table_from[1]
-        else:
-            alias_l = table_from
-            key_l = j.get("on_from")
-        if isinstance(table_to, list):
-            alias_r, key_r = table_to[0], table_to[1]
-        else:
-            alias_r = table_to
-            key_r = j.get("on_to")
-        raw_type = j.get("type", "left")
-        join_type = _normalise_join_type(raw_type)
-        if join_type not in VALID_JOIN_TYPES:
-            raise ValueError(
-                f"Invalid join type {raw_type!r} for join {alias_l!r} → {alias_r!r}. "
-                f"Valid types: {', '.join(sorted(VALID_JOIN_TYPES))}"
-            )
-        joins.append(ParsedJoin(
-            alias_left=alias_l,
-            keys_left=key_l if isinstance(key_l, list) else [key_l],
-            alias_right=alias_r,
-            keys_right=key_r if isinstance(key_r, list) else [key_r],
-            join_type=join_type,
-        ))
+        joins.append(parse_join(j))
+
+    calendar_period = ()
+    if "calendar_period" in schema_dict:
+        from skifer.core.calendar import calendar_periods
+
+        calendar_period = calendar_periods(schema_dict, tables, joins)
 
     # --- Post-join filters (Plan 43) ---
     where = _parse_filter_list(schema_dict.get("where", []), resolve_filter_operator)
@@ -587,6 +737,7 @@ def parse_to_ir(schema_dict: dict) -> ParsedSchema:
             ParsedCompleteness.from_mapping(raw_contract["completeness"]) if "completeness" in raw_contract else None
         ),
         semantic=semantic,
+        calendar_period=calendar_period,
         raw=schema_dict,
     )
 
@@ -651,6 +802,7 @@ def _parse_table(t: dict, resolve_filter_op) -> ParsedTable:
         loader_name=loader_name,
         loader_args=loader_args,
         streaming=bool(t.get("streaming", False)),
+        depends_on=source_dependency(t),
     )
 
 

@@ -10,6 +10,7 @@ import re
 
 import yaml
 
+from skifer.core.calendar import refuse_civil_override
 from skifer.core.capability_matrix import capability
 from skifer.core.connector import execution_engine_version
 from skifer.core.dialect import TARGETS
@@ -72,6 +73,60 @@ def _check_last_value(errors, metric, model_entry, build_path, bridge):
         _error(errors, "R14", f"{name}: last_value.relation differs from the model relation")
 
 
+def _derived_output(nodes, output, definitions, model_entry, bridge, errors):
+    """Trace aggregate inputs of a metric_op only along its declared edges."""
+    pending = [output.get("id")]
+    seen = set()
+    grains = []
+    names = []
+    expressions = {}
+    while pending:
+        node_id = pending.pop()
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        node = nodes.get(node_id, {})
+        kind = node.get("type")
+        if kind == "kpi_ref":
+            upstream = definitions.get(node.get("kpi"), {})
+            version = node.get("version")
+            required = f"{version}.0.0" if isinstance(version, int) else version
+            sources = [t for t in bridge.get("tables", []) if t.get("depends_on") == {
+                "data_product": node.get("kpi"), "version": required,
+            }]
+            if not sources:
+                _error(errors, "R2", f"missing certified source for KPI reference: {node.get('kpi')}")
+                continue
+            graph = upstream.get("graph", {})
+            target = next((n for n in graph.get("nodes", []) if n["id"] == graph.get("output")), {})
+            if target.get("type") != "aggregate" or upstream.get("data_product", {}).get("version") != node.get("version"):
+                _error(errors, "R2", f"unresolved KPI reference: {node.get('kpi')}")
+                continue
+            node, kind = target, "aggregate"
+        if kind == "aggregate":
+            grains.append(node.get("group_by"))
+            names.extend(measure[1] for measure in node.get("measures", []))
+            continue
+        if kind == "metric_op":
+            if node.get("order") != "aggregate_first":
+                _error(errors, "R16", f"metric_op requires aggregate_first: {node_id}")
+            for metric in node.get("metrics", []):
+                name = metric.get("name")
+                if name in expressions:
+                    _error(errors, "R16", f"duplicate derived graph metric: {name}")
+                expressions[name] = metric.get("expr")
+        elif kind != "join":
+            _error(errors, "R2", f"expected aggregated input for metric_op: {node_id}")
+            continue
+        inputs = node.get("inputs") or []
+        pending.extend(inputs.values() if isinstance(inputs, dict) else inputs)
+    declared = {m["name"]: m["expr"] for m in model_entry["metrics"] if "expr" in m}
+    if not expressions or declared != expressions:
+        _error(errors, "R16", f"derived graph output mismatch: {model_entry['key']}")
+    grain = grains[0] if grains and all(g == grains[0] for g in grains) else None
+    return names + list(expressions), grain
+
+
 def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
     """Validate one export without writing anything and return cross-file violations."""
     import jsonschema
@@ -95,8 +150,12 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             errors, f"metric name in {model_entry['key']}", model_entry["metrics"], lambda item: item["name"]
         )
 
+    pipeline_build = manifest["build"]["path"] == "pipeline"
     calendars = {}
     for key, entry in calendar_entries.items():
+        if pipeline_build and key == "civil":
+            _error(errors, "R3", "civil is built in and cannot declare a calendar artifact")
+            continue
         try:
             calendar = parse_calendar(_load(export_file(root, entry["path"])))
         except (OSError, ValueError, yaml.YAMLError) as exc:
@@ -171,26 +230,48 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
                 _error(errors, "R8", f"Atlas manifest link mismatch: {model_entry['key']}")
         output_metrics = [item[1] for item in output.get("measures", [])]
         expected_dimensions = output.get("group_by")
+        bridge = _load(export_file(root, model_entry["pipeline"]))
+        derived_output = output.get("type") == "metric_op"
+        if derived_output:
+            output_metrics, expected_dimensions = _derived_output(nodes, output, definitions, model_entry, bridge, errors)
+        elif any("expr" in m for m in model_entry["metrics"]):
+            _error(errors, "R16", f"derived metrics require a metric_op graph output: {model_entry['key']}")
         if (len(scope.expected_entities) == 1 and isinstance(expected_dimensions, list)
                 and entity_dimension not in expected_dimensions):
             expected_dimensions = [*expected_dimensions, entity_dimension]
         if definition_valid and (
-            output.get("type") != "aggregate"
-            or output_metrics != manifest_metrics
-            or output_metrics != semantic_metrics
+            (output.get("type") != "aggregate" and not derived_output)
+            or (set(output_metrics) != set(manifest_metrics) if derived_output else output_metrics != manifest_metrics)
+            or manifest_metrics != semantic_metrics
             or expected_dimensions != semantic_dimensions
         ):
             _error(errors, "R2", f"aggregate output mismatch: {model_entry['key']}")
 
         calendar_entry = calendar_entries.get(model_entry["calendar"])
         calendar = calendars.get(model_entry["calendar"])
-        calendar_known = calendar_entry is not None
+        civil = pipeline_build and model_entry["calendar"] == "civil"
+        calendar_known = civil or calendar_entry is not None
         if not calendar_known or any(
-            item["calendar"] not in calendar_entries for item in manifest["scope"]["expected_entities"]
+            item["calendar"] not in calendar_entries and not (pipeline_build and item["calendar"] == "civil")
+            for item in manifest["scope"]["expected_entities"]
         ):
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
         elif "calendar" in semantic_model and semantic_model["calendar"] != model_entry["calendar"]:
             _error(errors, "R7", f"calendar assignment mismatch: {model_entry['key']}")
+
+        if civil and definition_valid:
+            if definition.get("semantics", {}).get("calendar") != {"key": "civil"}:
+                _error(errors, "R3", f"expected unversioned civil calendar: {model_entry['key']}")
+            try:
+                refuse_civil_override((root / model_entry["pipeline"]).parent)
+            except ValueError as exc:
+                _error(errors, "R3", str(exc))
+            for node in nodes.values():
+                if node.get("type") == "temporal" and node.get("operation") == "period":
+                    expected = {key: node.get(key) for key in ("column", "grain", "target")}
+                    periods = bridge.get("calendar_period")
+                    if not isinstance(periods, list) or {**expected, "calendar": "civil"} not in periods:
+                        _error(errors, "R4", f"civil period does not match the pipeline: {model_entry['key']}")
 
         if definition_valid and calendar is not None:
             calendar_ref = definition.get("semantics", {}).get("calendar", {})
@@ -213,7 +294,6 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
             ):
                 _error(errors, "R4", f"requested grain mismatch: {calendar.key}")
 
-        bridge = _load(export_file(root, model_entry["pipeline"]))
         if "completeness" in model_entry:
             expected_block = {
                 "entity_column": entity_dimension,
@@ -233,6 +313,17 @@ def check_export(root: Path, manifest: dict) -> list[tuple[str, str]]:
 
         semantic_metric_map = {item["name"]: item for item in semantic_model.get("metrics", [])}
         for metric in model_metrics[model_entry["key"]].values():
+            semantic_metric = semantic_metric_map.get(metric["name"]) or {}
+            if "expr" in metric or semantic_metric.get("type") == "derived":
+                from .derived import definitions as derived_definitions
+                try:
+                    if (semantic_metric.get("type") != "derived" or not metric.get("expr")
+                            or semantic_metric.get("expr") != metric["expr"]):
+                        raise ValueError("manifest and semantic expression differ")
+                    derived_definitions(semantic_model["metrics"])
+                except (ValueError, RecursionError) as exc:
+                    _error(errors, "R16", f"{metric['name']}: {exc}")
+                continue
             if "last_value" in metric:
                 _check_last_value(errors, metric, model_entry, manifest["build"]["path"], bridge)
             semantic_metric = semantic_metric_map.get(metric["name"])
@@ -452,3 +543,134 @@ def export_provenance(manifest_path, connector, target, product_version, *,
         )
     except (OSError, KeyError, TypeError, yaml.YAMLError, RecursionError) as exc:
         raise ValueError(f"Unreadable Atlas provenance in {manifest_path.name}: {exc}") from exc
+
+
+@dataclass(frozen=True)
+class CompiledKPI:
+    model_key: str
+    join_checks: tuple[str, ...]
+    bridge_sql: str
+    kpi_sql: str
+    view_sql: str | None
+
+
+@dataclass(frozen=True)
+class CompiledExport:
+    target: str
+    construction: str
+    models: tuple[CompiledKPI, ...]
+    skifer_version: str
+    sqlglot_version: str
+
+
+class _DeliveredCatalog:
+    """Only the delivered model and its validated Atlas binding are visible to the planner."""
+
+    def __init__(self, model, entry, scope):
+        self._catalog = {entry.key: model}
+        self._bindings = {entry.key: (entry, scope)}
+
+    def _get_model(self, key):
+        return self._catalog[key]
+
+    get_model_summary = _get_model
+
+    def _atlas_model_entry(self, key):
+        return self._bindings[key]
+
+
+def _over_bridge(semantic_sql, bridge_sql, target):
+    """Bind the resolver's single FROM to the compiled query, preserving rendered literals."""
+    from sqlglot import Dialect, exp, parse_one
+    from sqlglot.tokens import TokenType
+
+    outer = parse_one(semantic_sql, read=target)
+    source = outer.args["from_"].this
+    if not isinstance(source, exp.Table) or source.name != "_atlas_bridge":
+        raise ValueError("Expected the delivered model as the KPI query source")
+    # The splice below replaces one identifier by position: it is only sound for a
+    # single, unaliased reference to the delivered model.
+    references = [table for table in outer.find_all(exp.Table) if table.name == "_atlas_bridge"]
+    if len(references) != 1 or source.alias:
+        raise ValueError("Expected exactly one unaliased reference to the delivered model")
+    identifier = source.this.meta
+    # Keep WITH at statement level: Fabric cannot use it inside a derived table.
+    # Work with token offsets so neither already-rendered SELECT is transpiled again.
+    depth = 0
+    for token in Dialect.get_or_raise(target).tokenize(bridge_sql):
+        if token.token_type == TokenType.SELECT and depth == 0:
+            body = bridge_sql[token.start:]
+            relation = f"({body}) AS _atlas_bridge"
+            assembled = (bridge_sql[:token.start] + semantic_sql[:identifier["start"]] + relation
+                         + semantic_sql[identifier["end"] + 1:])
+            # Validate the assembled statement without rendering it again.
+            check = parse_one(assembled, read=target)
+            if sum(1 for table in check.find_all(exp.Table) if table.name == "_atlas_bridge"):
+                raise ValueError("The delivered model reference was not bound to the compiled bridge")
+            return assembled
+        if token.token_type == TokenType.L_PAREN:
+            depth += 1
+        elif token.token_type == TokenType.R_PAREN:
+            depth -= 1
+    raise ValueError("Expected a compiled bridge SELECT")
+
+
+def compile_export(export_dir: str | Path, target: str) -> CompiledExport:
+    """Compile every delivered KPI to its graph output grain, without a connection.
+
+    Execute each join check and require a single zero count before using kpi_sql.
+    On the view path, view_sql is the original artifact in its declared dialect.
+    """
+    from importlib.metadata import version
+
+    from skifer.core.ir import parse_to_ir
+    from skifer.core.schema_loader import load_schema
+    from skifer.core.sql_compiler import compile_join_checks, compile_select
+    from skifer.semantic.atlas_manifest import checked_entry, load_manifest
+    from skifer.semantic.planner import SemanticPlanner
+    from skifer.semantic.resolver import QueryResolver, SemanticQuery
+
+    root = Path(export_dir)
+    manifest_path = export_file(root, "export.yaml")
+    manifest = _load(manifest_path)
+    violations = check_export(root, manifest)
+    if violations:
+        raise ValueError("\n".join(f"{rule}: {reason}" for rule, reason in violations))
+    if target not in TARGETS:
+        raise ValueError(f"Unknown Atlas compilation target {target!r}; expected one of {TARGETS}")
+    build = manifest["build"]
+    if build["path"] == "view" and target != build["input_dialect"]:
+        raise ValueError(f"Delivered view requires {build['input_dialect']!r}, requested {target!r}")
+
+    binding = load_manifest(manifest_path)
+    compiled = []
+    for item in manifest["models"]:
+        key = item["key"]
+        model_file = export_file(root, item["model"])
+        model, = (m for m in _load(model_file)["models"] if m.get("key") == key)
+        entry = checked_entry(binding, root, model, key, model_file.resolve())
+        planner = SemanticPlanner(_DeliveredCatalog(model, entry, binding.scope))
+        # R2 binds the ordered dimensions to the graph output (including its entity).
+        query = SemanticQuery(key, metrics=[m["name"] for m in model["metrics"]],
+                              group_by=[d["name"] for d in model["dimensions"]])
+        resolved = QueryResolver(planner, dialect=target).resolve(query, {**model, "table": "_atlas_bridge"}, None)
+
+        pipeline = export_file(root, item["pipeline"])
+        raw = _load(pipeline)
+        if raw.get("partials"):
+            raise ValueError(f"{key}: partials cannot be compiled to SQL")
+        for period in raw.get("calendar_period", []):
+            if build["path"] == "pipeline" and period["calendar"] == "civil":
+                continue
+            calendar = pipeline.parent / "calendars" / f"{period['calendar']}.yaml"
+            if not any(calendar.resolve() == export_file(root, c["path"]).resolve()
+                       and c["key"] == period["calendar"] for c in manifest["calendars"]):
+                raise ValueError(f"{key}: calendar_period requires a declared calendar artifact")
+        parsed = parse_to_ir(load_schema(pipeline, allow_raw_sql=False))
+        bridge_sql = compile_select(parsed, dialect=target, allow_raw_sql=False)
+        checks = compile_join_checks(parsed, dialect=target, allow_raw_sql=False)
+        view_sql = (export_file(root, item["view"]).read_bytes().decode("utf-8")
+                    if build["path"] == "view" else None)
+        compiled.append(CompiledKPI(key, tuple(sql for _, _, sql in checks), bridge_sql,
+                                    _over_bridge(resolved.full_sql, bridge_sql, target), view_sql))
+    return CompiledExport(target, build["path"], tuple(compiled), version("skifer"), version("sqlglot"))

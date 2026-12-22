@@ -1,0 +1,24 @@
+data_product: {id: revenu-net, version: 4.0.0}
+contract:
+  grain: [mois_fiscal, entite]
+  output:
+    mois_fiscal: {logical_type: date}
+    entite: {logical_type: string}
+    revenu_net: {logical_type: decimal}
+tables:
+  - name: main.factures
+    alias: f
+    filter: ["statut:equals:validee"]
+    fields:
+      - [jour, jour, ["cast:date"]]
+      - [entite, entite]
+      - [ttc, ttc]
+      - [taxes, taxes]
+      - [avoirs, avoirs]
+calendar_period:
+  - {column: jour, calendar: fiscal_nordis, grain: month, target: mois_fiscal}
+add_columns:
+  - [ttc, ht, ["calc:ttc - taxes - avoirs"]]
+aggregate:
+  group_by: [mois_fiscal, entite]
+  measures: [[ht, revenu_net, sum]]

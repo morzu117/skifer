@@ -11,10 +11,12 @@
     "artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/artifact"}},
     "build": {"$ref": "#/definitions/build"},
     "targets": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/target"}},
-    "calendars": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/calendar"}},
+    "calendars": {"type": "array", "items": {"$ref": "#/definitions/calendar"}},
     "scope": {"$ref": "#/definitions/scope"},
     "models": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/model"}}
   },
+  "if": {"properties": {"build": {"properties": {"path": {"const": "view"}}}}},
+  "then": {"properties": {"calendars": {"minItems": 1}}},
   "definitions": {
     "identifier": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -135,10 +137,13 @@
     },
     "metric": {
       "type": "object", "additionalProperties": false,
-      "required": ["name", "unit", "additivity", "multi_entity"],
+      "required": ["name", "unit", "multi_entity"],
+      "if": {"required": ["expr"]}, "then": {"not": {"required": ["additivity"]}},
+      "else": {"required": ["additivity"]},
       "properties": {
         "name": {"$ref": "#/definitions/identifier"}, "unit": {"enum": ["currency", "count", "ratio", "quantity"]},
         "currency": {"$ref": "#/definitions/currency"},
+        "expr": {"type": "string", "minLength": 1},
         "additivity": {"enum": ["additive", "semi_additive", "non_additive"]},
         "non_additive_dimensions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/identifier"}},
         "multi_entity": {"enum": ["combine_results", "union_rows"]},

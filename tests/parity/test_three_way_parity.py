@@ -53,6 +53,19 @@ def _yaml(*, table=None, **parts):
     return yaml.safe_dump({"tables": [table or {"name": "orders", "alias": "ord"}], **parts})
 
 
+CHECKED_JOIN = ParityCase("checked_composite", yaml.safe_dump({
+    "tables": [{"name": "orders", "alias": "a"}, {"name": "customers", "alias": "b"}],
+    "join": [{"table_from": "a", "table_to": "b", "type": "inner",
+              "keys": [["customer_id", "customer_id"], ["country", "cust_country"]],
+              "cardinality": "many_to_one", "check": "required"}],
+    "select_final": [["order_id", "order_id"], ["name", "name"]],
+}))
+
+
+def test_checked_composite_three_way(parity_spark, duck):
+    assert_three_way(parity_spark, duck, CHECKED_JOIN.yaml)
+
+
 RANK_CASES = [
     ParityCase(f"keep_rank_{k}", _yaml(
         table={"name": "rank_events", "alias": "ev"},
@@ -363,7 +376,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
                 assert key not in case.condition, (case.id, key)
         exercised.update(keys)
         conditioned.update(case.condition)
-    for case in (*CALC_CASES, *RANK_CASES):
+    for case in (*CALC_CASES, *RANK_CASES, CHECKED_JOIN):
         keys = used_capabilities(parse_to_ir(parse_schema(case.yaml)))
         assert case.condition == {
             key: capability("duckdb", key).reason for key in keys
@@ -372,6 +385,8 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
         assert all(not isinstance(capability("duckdb", key), Refused) for key in keys)
         exercised.update(keys)
         conditioned.update(case.condition)
+    from tests.test_calendar_period import revenue_pipeline
+    exercised.update(used_capabilities(revenue_pipeline()))
     refused = {key for key, _ in REFUSED_CASES}
     supported = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Supported)}
     conditional = {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Conditional)}
@@ -381,7 +396,7 @@ def test_duckdb_matrix_is_backed_by_executed_parity():
     assert refused == {key for key, status in MATRIX["duckdb"].items() if isinstance(status, Refused)}
     assert supported | conditioned | refused == set(MATRIX["duckdb"])
     assert supported.isdisjoint(refused) and conditioned.isdisjoint(refused)
-    assert len(MATRIX["duckdb"]) == 63
+    assert len(MATRIX["duckdb"]) == 67
 
 
 def test_declared_schema_reports_missing_typed_column():

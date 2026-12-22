@@ -1439,6 +1439,15 @@ class SparkBackend:
     def filter(self, df: Any, condition: Any) -> Any:
         return df.filter(condition)
 
+    def duplicate_key_count(self, frame, keys):
+        # Group a struct so even a source key named "count" remains unambiguous.
+        if not keys:
+            return int(frame.limit(2).count() > 1)
+        for name in keys:
+            frame = frame.where(frame[name].isNotNull())
+        key = F.struct(*[frame[name] for name in keys]).alias("_skifer_key")
+        return frame.groupBy(key).count().where(F.col("count") > 1).count()
+
     def join(self, left: Any, right: Any, on: Any, how: str = "left") -> Any:
         return left.join(right, on=on, how=how)
 
@@ -1509,6 +1518,20 @@ class SparkBackend:
     # ------------------------------------------------------------------
     # Window
     # ------------------------------------------------------------------
+
+    def apply_calendar_period(self, df, binding):
+        """Truncate civil dates or map them to matching declared fiscal periods."""
+        if df.schema[binding.column].dataType.simpleString() != "date":
+            raise ValueError(f"[calendar_period] {binding.column!r} must have type DATE")
+        column = F.col(binding.column)
+        if binding.calendar is None:
+            return df.withColumn(binding.target, F.date_trunc(binding.grain, column).cast("date"))
+        expression = None
+        for period in binding.periods:
+            condition = column.between(period.start, period.end)
+            expression = (F.when(condition, period.value) if expression is None
+                          else expression.when(condition, period.value))
+        return df.withColumn(binding.target, expression).filter(F.col(binding.target).isNotNull())
 
     def row_number_over(
         self, df: Any, partition_by: list[str], order_by: list[dict], *, output: str = "_rn"

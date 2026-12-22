@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from skifer.core.dialect import TARGETS, DialectError, render
+from skifer.core.dialect import TARGETS, DialectError, _render
 
 from .calendar import parse_iso_date
 from .dependencies import BoundModel
@@ -110,6 +110,7 @@ class SelectedExpression:
     sql: str
     aggregate_type: str | None = None
     inline_filters: tuple[str, ...] = ()
+    component_definitions: tuple[str, ...] = ()
 
 
 @dataclass
@@ -195,6 +196,8 @@ class QueryResolver:
                     "A period query requires a SemanticPlanner to resolve its "
                     "declared calendar definition."
                 )
+            if any(m.get("type") == "derived" and m.get("name") in query.metrics for m in model.get("metrics", [])):
+                raise SemanticQueryError("A derived metric requires a SemanticPlanner for component service checks.")
             self._validate(query, model)
             return self._target_sql(self._build_sql(query, model, catalog_fqn))
 
@@ -212,7 +215,8 @@ class QueryResolver:
         """Render the requested dialect after deterministic semantic compilation."""
         resolved.dialect = self.dialect
         try:
-            resolved.full_sql = render(resolved.full_sql, self.dialect)
+            derived = any(member.aggregate_type == "derived" for member in resolved.selected_expressions)
+            resolved.full_sql = _render(resolved.full_sql, self.dialect, division_marker=None, derived_metrics=derived)
         except DialectError as exc:
             raise SemanticQueryError(str(exc)) from exc
         return resolved
@@ -293,7 +297,7 @@ class QueryResolver:
             ref = metric_refs[reference]
             metric = self._definition(models[ref.model_key], "metrics", ref.name)
             select_metrics.append(
-                self._build_metric_expr(metric, qualifier=aliases[ref.model_key], scope=scopes.get(reference))
+                self._model_metric_expr(metric, models[ref.model_key], ref.model_key, scopes, reference, aliases[ref.model_key])
             )
 
         root_alias = aliases[plan.root_model]
@@ -468,7 +472,7 @@ class QueryResolver:
         select_metrics: list[str] = []
         for met_name in query.metrics:
             met = met_dict[met_name]
-            select_metrics.append(self._build_metric_expr(met, scope=scopes.get(met_name)))
+            select_metrics.append(self._model_metric_expr(met, model, query.model_name, scopes, met_name))
 
         select_exprs = select_dims + select_metrics
 
@@ -504,7 +508,7 @@ class QueryResolver:
             self._describe_member("dimension", model_key, dim_dict[name])
             for name in query.group_by
         ) + tuple(
-            self._describe_member("metric", model_key, met_dict[name])
+            self._describe_member("metric", model_key, met_dict[name], model)
             for name in query.metrics
         )
         return ResolvedQuery(
@@ -523,15 +527,32 @@ class QueryResolver:
     def _selected_expression(self, kind: str, ref, models: dict) -> SelectedExpression:
         block = "metrics" if kind == "metric" else "dimensions"
         definition = self._definition(models[ref.model_key], block, ref.name)
-        return self._describe_member(kind, ref.model_key, definition)
+        return self._describe_member(kind, ref.model_key, definition, models[ref.model_key])
 
     @staticmethod
-    def _describe_member(kind: str, model_key: str, definition: dict) -> SelectedExpression:
+    def _describe_member(kind: str, model_key: str, definition: dict, model=None) -> SelectedExpression:
+        import json
+        from .derived import definitions, components
+
+        details = ()
+        if kind == "metric" and definition.get("type") == "derived":
+            trees = definitions(model["metrics"])
+            members = {m["name"]: m for m in model["metrics"]}
+            fields = ("name", "type", "sql", "expr", "additivity", "non_additive_dimensions")
+            def component_definition(name):
+                member = members[name]
+                payload = {key: member[key] for key in fields if key in member}
+                payload["filters"] = [f["sql"] for f in member.get("filters", []) or []]
+                return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+            details = tuple(component_definition(n) for n in
+                            (definition["name"], *components(definition["name"], trees)))
         return SelectedExpression(
             kind=kind,
             model_key=model_key,
             name=str(definition.get("name", "")),
             sql=str(definition.get("sql", "")),
+            component_definitions=details,
             aggregate_type=(
                 str(definition["type"]) if kind == "metric" and definition.get("type") else None
             ),
@@ -561,18 +582,54 @@ class QueryResolver:
         # FQN déjà complet
         return table_ref
 
+    def _model_metric_expr(self, metric, model, model_key, scopes, reference, qualifier=None):
+        if metric.get("type") != "derived":
+            return self._build_metric_expr(metric, qualifier, scope=scopes.get(reference))
+        from .derived import definitions
+
+        trees = definitions(model["metrics"])
+        by_name = {m["name"]: m for m in model["metrics"]}
+        guards = []
+        aggregated = False
+
+        def build(name):
+            nonlocal aggregated
+            if name in trees:
+                scope = scopes.get(reference if name == metric["name"] else f"{model_key}.{name}")
+                if scope is not None and scope.across_entities:
+                    guards.append(self._coverage_condition({"sql": "*"}, qualifier, scope))
+                return trees[name].render(build)
+            aggregated = True
+            member = by_name[name]
+            scope = scopes.get(f"{model_key}.{name}")
+            if scope is not None and scope.across_entities:
+                guards.append(self._coverage_condition(member, qualifier, scope))
+            return self.aggregate_expression(member, qualifier)
+
+        aggregate = build(metric["name"])
+        if not aggregated:
+            # Keep one result per group even when the expression contains only literals.
+            guards.append("COUNT(*) >= 0")
+        if guards:
+            aggregate = f"CASE WHEN {' AND '.join(dict.fromkeys(guards))} THEN {aggregate} END"
+        return f"{aggregate} AS {metric['name']}"
+
+    def _coverage_condition(self, met, qualifier, scope):
+        alias = qualifier or "m0"
+        entity = self._qualified_column(alias, scope.entity_column, "entity dimension")
+        complete = f"COUNT(DISTINCT {entity}) = {scope.expected_count}"
+        if met["sql"] != "*":
+            raw = self._qualified_column(alias, met["sql"], "metric")
+            complete += f" AND COUNT(*) = COUNT({raw})"
+        return complete
+
     def _build_metric_expr(
         self, met: dict, qualifier: str | None = None, *, scope: PlannedEntityScope | None = None,
     ) -> str:
         """Construit l'expression SQL d'agrégation pour une métrique, avec son alias."""
         aggregate = self.aggregate_expression(met, qualifier)
         if scope is not None and scope.across_entities:
-            alias = qualifier or "m0"
-            entity = self._qualified_column(alias, scope.entity_column, "entity dimension")
-            complete = f"COUNT(DISTINCT {entity}) = {scope.expected_count}"
-            if met["sql"] != "*":
-                raw = self._qualified_column(alias, met["sql"], "metric")
-                complete += f" AND COUNT(*) = COUNT({raw})"
+            complete = self._coverage_condition(met, qualifier, scope)
             aggregate = f"CASE WHEN {complete} THEN {aggregate} END"
         return f"{aggregate} AS {met['name']}"
 

@@ -487,6 +487,47 @@ entre métriques (métrique dérivée de la couche sémantique). Chaque capacit�
 **Terminé quand** chacun des 4 KPI de démonstration entre dans le gabarit, ou que son refus est
 nommé et voulu.
 
+**Précisé le 21 décembre 2026 (orchestration, sur les causes rejouées).** `atlas export` refuse
+`marge-brute`, `panier-moyen` et `taux-de-service` (« le contrat exige un agrégat de sortie ») ;
+leurs graphes portent quatre constructions hors gabarit, traitées en quatre sous-points, un commit
+chacun :
+
+- **A — Jointure à clés composées, cardinalité déclarée et contrôlée.** Un `join:` accepte une
+  liste de paires de clés (`keys: [[gauche, droite], …]`, forme existante à une clé inchangée)
+  et `cardinality: one_to_one | many_to_one | one_to_many | many_to_many` avec
+  `check: required | none` (défaut `none`, comportement historique). Avec `required`, le moteur
+  vérifie l'unicité des clés de chaque côté que la cardinalité déclare « one », **avant toute
+  écriture de la sortie** (staging, cible, DDL ; le provisionnement sandbox des sources en mode
+  interactif, existant, reste inchangé et le contrôle porte sur la source résolue), et refuse avec le côté, la jointure et le nombre de clés en double (jamais une
+  valeur). Même sémantique sur Spark DataFrame et sur le SQL compilé (`compile_select`), donc
+  sur DuckDB, Databricks et Fabric ; clés `join:composite_keys` et `join:cardinality_check` dans
+  la matrice, `Supported` seulement là où un cas a tourné.
+  `compile_select` reste un compilateur pur d'un `SELECT` (contrat inchangé) ; la fonction
+  publique voisine `compile_join_checks` rend les requêtes de pré-contrôle. Les chemins pilotés par
+  Skifer les exécutent obligatoirement avant toute écriture ; un appelant qui ne prend que le SQL
+  (Atlas en 51.14) les exécute lui-même. `check: required` est refusé en streaming.
+- **B — Référence à un autre KPI : dépendance certifiée entre pipelines.** Une table source peut
+  déclarer `depends_on: {data_product: <id>, version: <X.Y.Z>}`. Avant toute lecture, le moteur
+  exige dans le registre de certification que le dernier run promu de cette table soit ce
+  `data_product` à une version de même majeure, au moins égale ; sinon refus nommé, fail-closed
+  sans registre. La provenance du certificat du pipeline aval cite la dépendance (produit,
+  version, hash de définition), de sorte que republier l'amont sous une autre définition se
+  voit en aval.
+- **C — Métrique dérivée dans la couche sémantique.** Une métrique `type: derived` porte
+  `expr`, une expression fermée sur les **autres métriques du même modèle** : noms de métriques,
+  littéraux numériques, `+ - * /`, parenthèses, `NULLIF(x, 0)` et `COALESCE(x, littéral)` ;
+  rien d'autre (pas de colonne, pas de SQL libre, pas de référence à un autre modèle). Elle se
+  calcule après l'agrégation de ses composantes (`order: aggregate_first` d'Atlas) ; elle n'est
+  servie que là où chacune de ses composantes l'est (additivité, grain, `union_rows`, complétude)
+  et n'a pas d'`additivity` propre. Cycle, composante inconnue ou dérivée de dérivée au-delà
+  d'une profondeur de 4 refusés au chargement. Le contrat `atlas-export/v1` s'élargit d'autant
+  (champ facultatif, `v1` ne fait que s'élargir) avec une règle R qui vérifie l'expression.
+- **D — Les quatre KPI de démonstration dans le gabarit.** Fixtures synthétiques de pipelines
+  stricts (Plan 50) et de modèles pour `revenu-net`, `marge-brute`, `panier-moyen` et
+  `taux-de-service`, exécutées sur DuckDB avec leurs valeurs attendues et une mutation qui doit
+  échouer par capacité. La jointure et le ratio se font dans le pipeline ou dans le modèle,
+  jamais par une vue SQL. Un KPI qui reste hors gabarit l'est par un refus nommé et testé.
+
 ### 51.13 — Mode construction : Atlas émet un pipeline YAML strict (L, 8 à 14 h) · `skifer-atlas` · après 51.12 et Plan 50 J2
 
 **But.** Pour un graphe dans le gabarit, Atlas émet un pipeline YAML strict au sens du Plan 50
@@ -494,6 +535,39 @@ nommé et voulu.
 graphes hors gabarit.
 **Terminé quand** un KPI exporté par les deux chemins donne les mêmes valeurs, et que le
 manifeste porte `construction: pipeline`.
+
+**Précisé le 21 décembre 2026 (orchestration).** Le contrat v1 porte déjà le chemin `pipeline`
+(R14, 51.9 B) : le pont devient le pipeline complet et le manifeste ne livre pas de vue. Le seul
+manque est le rattachement d'une date à une période d'un calendrier déclaré, qu'Atlas fait dans sa
+vue par une CTE SQL. Deux sous-points, un commit chacun :
+
+- **A (`skifer`) — opération fermée `calendar_period`.** Dans un pipeline,
+  `calendar_period: [{column, calendar, grain, target}]` rattache la colonne de date `column` à la
+  `value` de la période de grain `grain` du calendrier `calendar` (format 51.5, fichier
+  `calendars/<calendar>.yaml` résolu depuis le dossier du YAML, comme `partials:`), dans la colonne
+  `target`. Appliquée après les jointures, avant `where`, `add_columns` et `aggregate`. Les lignes
+  hors de toute période sont écartées, comme la jointure interne de la vue d'Atlas. Une colonne
+  horodatée est refusée (le fuseau est exigé, 51.5) ; grain absent du calendrier, chevauchement ou
+  trou refusés au chargement. Compilée en une expression fermée bornée (une branche par période,
+  bornes ISO validées) sur le chemin DataFrame et sur `compile_select`, mêmes valeurs ; le contenu
+  du calendrier entre dans le hash de définition. Clé `op:calendar_period` dans la matrice,
+  `Supported` là où un cas a tourné. Aucun SQL d'auteur : la stricte politique du Plan 50 s'applique.
+- **A′ (`skifer`) — calendrier civil intégré.** `calendar_period` accepte `calendar: civil`, le
+  calendrier intégré d'Atlas (ADR Atlas 0045 : `{key: civil}`, sans fichier ni version). Aucun
+  fichier n'est lu, aucune ligne n'est écartée : la `value` est le premier jour de la période civile
+  du grain (`day`, `week` ISO commençant le lundi, `month`, `quarter`, `year`), rendue par une
+  troncature de date propre à chaque dialecte, mêmes valeurs Spark et `compile_select`. Le
+  contrat accepte `{key: civil}` sans version sur le chemin `pipeline` (R3) ; le hash de
+  définition porte le marqueur `civil` et le grain.
+- **B (`skifer-atlas`) — l'export émet le pipeline.** Pour un graphe dans le gabarit (mesure de
+  51.11), `atlas export` émet un pipeline YAML strict à la place de la vue (`construction:
+  pipeline`) : sources, `calendar_period`, jointures à clés composées et cardinalité contrôlée,
+  `kpi_ref` → `depends_on` vers le produit et la version référencés, agrégat, `keep_rank` pour la
+  ligne de rang k, métriques dérivées dans le modèle. `--construction view` force l'ancien chemin
+  (transition, comparaison) ; un graphe hors gabarit garde le chemin `view` avec la cause de 51.11.
+  Terminé quand les quatre KPI de démonstration s'exportent en `pipeline`, passent
+  `skifer atlas check-export`, et que `revenu-net` exporté par les deux chemins donne les mêmes
+  valeurs sur DuckDB.
 
 ### 51.14 ⚖ D7 — Un seul compilateur par cible (L, 8 à 12 h) · `skifer-atlas` · après 51.13
 
@@ -507,6 +581,25 @@ composant de la liste fermée (§4) relance la comparaison.
 écart entre les deux compilateurs est signalé au lieu d'être choisi, et que la comparaison
 tourne sur deux cibles **dont DuckDB**. DuckDB n'est pas une cible de publication (décision 5),
 mais c'est là que des KPI réels sont aujourd'hui validés et exécutés.
+
+**Précisé le 21 décembre 2026 (orchestration).** Deux sous-points, un commit chacun :
+
+- **A (`skifer`) — compiler un export.** Une fonction publique, pure et sans connexion, prend un
+  dossier `atlas-export/v1` vérifié (`check_export` valide) et une cible, et rend le **pré-contrôle
+  et le SQL du KPI à son grain** : le `SELECT` du pont (`compile_select`), les requêtes de
+  `compile_join_checks`, et, par-dessus, les métriques du modèle livré (dérivées comprises)
+  agrégées au grain déclaré, telles que `QueryResolver` les servirait. Même rendu que les chemins
+  d'exécution du moteur (une seule source) ; refus nommé pour ce qui n'est pas compilable sur la
+  cible (matrice). Le résultat porte les versions de la liste fermée des composants qui changent le
+  sens (moteur, SQLGlot) pour qu'Atlas sache quand relancer.
+- **B (`skifer-atlas`) — la comparaison exécute les deux SQL.** Pour un KPI exporté en `pipeline`,
+  la comparaison d'Atlas exécute avec ses propres connecteurs (droits du lecteur, résultats
+  tronqués refusés) le pré-contrôle puis le SQL du moteur, et son propre SQL, sur la même cible ;
+  elle compare les agrégats cellule par cellule et **signale** un écart (cellules, valeurs des
+  deux côtés) sans jamais choisir. Le compilateur d'Atlas est gelé : sur Fabric, seul le SQL du
+  moteur est exécuté pour un graphe dans le gabarit (aucun nouveau dialecte dans Atlas). Une
+  version différente d'un composant de la liste fermée marque la comparaison à relancer. Run réel
+  hors CI sur Fabric (jeton du propriétaire, lecture seule) et sur DuckDB en CI.
 
 **Jalon C1 — un KPI réel construit en YAML strict, comparé par Atlas avec le SQL du moteur.**
 
@@ -699,7 +792,7 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.8 B | Livrée : en requête et en vue, un total `combine_results` vaut NULL si une entité attendue manque au groupe ou si un montant brut est NULL. Un filtre `in` restreint le périmètre aux entités demandées. |
 | 51.8 C | Livrée. Une table par audience sur `single_provider`, avec contrôle du périmètre déclaré et des relations sources avant écriture. Les trois parties de 51.8 sont livrées. |
 | Relecture externe du 9 décembre (deuxième passe) | Intégrée le 14 décembre 2026 : §2.2 scindé (utilisateur d'Atlas / système voisin), D4 rouvert (ligne de rang k), D5, D6 et D9 précisés ou corrigés, 51.9, 51.11 et 51.16 révisés, §12 et §13 complétés. D6 et D9 arbitrés par Julien le même jour. |
-| 51.0 – 51.2 (`skifer-atlas`, plan Atlas 0047) | Livrés sur branches, sans PR : moteur `v4.2.0` et imports du moteur testés (51.0) ; calendrier fiscal à grains déclarés, plus de troncature au calendrier civil, ADR 0098 (51.1) ; garde SQL prouvé par emplacement (51.2). |
+| 51.0 – 51.2 (`skifer-atlas`, plan Atlas 0047) | Fusionnés (skifer-atlas#294) : moteur `v4.2.0` et imports du moteur testés (51.0) ; calendrier fiscal à grains déclarés, plus de troncature au calendrier civil, ADR 0098 (51.1) ; garde SQL prouvé par emplacement (51.2). |
 | 51.11 (script) | Script de mesure livré dans `skifer-atlas` (plan Atlas 0048), fusionné. La mesure du corpus réel reste à faire hors dépôt ; aucun chiffre n'entre ici. |
 | 51.9 A et B | Livrés. A fournit l’opération fermée `keep_rank`. B relie le `last_value` du manifeste au pipeline par R14. La fixture de #270 calcule les six lignes de `n03` et retrouve les valeurs quotidiennes sur DuckDB sans vue SQL manuelle. |
 | 51.9 C | Livré. C1 enregistre les comptes du run promu. C2 applique la clôture et le seuil à la requête selon la politique de certification. La preuve signale les couples incomplets. Les quatre parties A, B, C1 et C2 de 51.9 sont livrées. |
@@ -707,4 +800,8 @@ construction, qui n'a de valeur que sur des KPI réels.
 | 51.15 A et B | Livrés. Le hash du contrat lie l’export, le niveau, la cible et la version du moteur. La recette publie le pont livré pour `revenu-net` `4.0.0` avec la version réelle de DuckDB. Janvier est autorisé en `enforce`, puis refusé avant SQL (`PROVENANCE_CHANGED`) après modification de la vue et mise à jour de son hash. Les tests couvrent aussi le calendrier et la version du moteur. La preuve affiche le niveau et la cible par source. |
 | 51.16 | Implémenté dans Skifer. DuckDB et Spark mettent en quarantaine une sortie à laquelle manque une entité attendue. L’API locale et la CLI lisent les totaux du dernier run promu avec `control_totals:read`. La comparaison sous `contracts:read` rend `complete` ou `partial`. L’exemple 29 exerce les deux verdicts. |
 | 51.17 | Livré dans Atlas (plan 0050, variante A — local, v1). `atlas certificate check` rend trois verdicts : certificat, définition et lecture. Le contrôle lit le registre du moteur en lecture seule et réexporte avec les mêmes `--schema` et `--entities` qu'`atlas export`. Il compte la sortie du KPI sous les droits du lecteur. La recette publie l'export frais d'un clone Atlas. Elle obtient « certifié, couverte, complète », puis « expiré » avec un autre schéma et « partielle » sans B. Databricks est testé contre un faux serveur. |
-| 51.10 – 51.14 (hors script de 51.11) | Non commencés |
+| 51.10 | Livré dans Atlas (plan 0051). `atlas export --variant` applique le périmètre de la déclinaison sur les sources, avant toute agrégation. Deux déclinaisons donnent les totaux de la comparaison Atlas (DE 43 415 990, ES 16 335 000) ; aucun export ne contient de `row_policy`. |
+| 51.11 | Script des causes du gabarit livré dans Atlas (plan 0052) en plus du script du rang k (0048). Sur la démo : 8 documents sur 8 dans le gabarit, aucune cause. La mesure du corpus réel reste hors dépôt, au propriétaire. |
+| 51.12 | Livré (A–D + correctifs de revue) : jointures à clés composées et cardinalité contrôlée avant écriture (`compile_join_checks`), dépendance certifiée `depends_on`, métrique `type: derived` (division non entière sur toute cible), les quatre KPI de démonstration exécutés sur DuckDB (140 / 90 / 70 / 0,5). |
+| 51.13 | Livré : `calendar_period` (calendrier déclaré, et civil intégré sans fichier) dans le moteur, cast DATE identitaire vérifié ; Atlas (plan 0053) exporte par défaut les KPI du gabarit en pipeline strict, `--construction view` garde l'ancien chemin à l'octet. Parité vue / pipeline sur DuckDB. |
+| 51.14 | Livré : `compile_export` dans le moteur ; la comparaison d'Atlas (plan 0054) exécute pré-contrôles et SQL du moteur et son propre SQL, signale les écarts sans choisir, n'exécute que le SQL du moteur sur Fabric et marque « à relancer » sur changement de version. Fabric : faux serveur en CI ; la sonde réelle demande le jeton du propriétaire. |

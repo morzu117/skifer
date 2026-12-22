@@ -1,0 +1,16 @@
+grains:
+- month
+key: fiscal_nordis
+periods:
+- end: '2026-01-25'
+  grain: month
+  name: m2026_01
+  start: '2025-12-26'
+  value: '2026-01-01'
+- end: '2026-02-25'
+  grain: month
+  name: m2026_02
+  start: '2026-01-26'
+  value: '2026-02-01'
+timezone: Europe/Paris
+version: '2026.1'

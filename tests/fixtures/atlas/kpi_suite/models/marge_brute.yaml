@@ -1,0 +1,29 @@
+models:
+- key: marge_brute
+  name: marge_brute
+  table: main.marge_brute
+  dimensions:
+  - name: mois_fiscal
+    sql: mois_fiscal
+    type: string
+  - name: entite
+    sql: entite
+    type: string
+  metrics:
+  - name: revenu_net
+    type: sum
+    sql: revenu_net
+  - name: cout_ventes
+    type: sum
+    sql: cout_ventes
+  - name: marge_brute
+    type: derived
+    expr: revenu_net - COALESCE(cout_ventes, 0)
+  grain:
+  - observation
+  entities:
+  - name: observation
+    type: primary
+    key:
+    - mois_fiscal
+    - entite

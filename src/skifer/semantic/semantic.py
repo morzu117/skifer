@@ -334,6 +334,9 @@ class SemanticEngine:
             model = models_in_file[0]
             from .domain import atlas_additivity_errors
 
+            from .derived import definitions
+
+            definitions(model.get("metrics", []))
             errors = atlas_additivity_errors(model)
             if errors:
                 raise ValueError(errors[0])
@@ -1420,7 +1423,8 @@ class SemanticEngine:
                     if end:
                         time_filters.append({"operator": "lte", "value": end})
             try:
-                calendar = self._get_calendar(spec.calendar_key, path=spec.calendar_path)
+                calendar = (None if spec.calendar_key == "civil" and spec.calendar_path is None
+                            else self._get_calendar(spec.calendar_key, path=spec.calendar_path))
             except ValueError:
                 calendar = None
             zone = next((d.get("timezone") for d in model.get("dimensions", ())

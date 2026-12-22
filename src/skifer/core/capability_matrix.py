@@ -34,7 +34,7 @@ Status = Supported | Conditional | Refused
 # Deliberately enumerated, not generated from op_catalog: adding a language
 # operation must fail the drift guard until its capability is declared here.
 _KEYS = frozenset({
-    "window:row_number",
+    "window:row_number", "op:calendar_period", "cast:date_identity",
     "op:calc", "op:bool", "calc:division",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
@@ -48,7 +48,7 @@ _KEYS = frozenset({
     "agg:sum_distinct", "agg:approx_count_distinct", "agg:stddev", "agg:variance",
     "agg:first", "agg:last",
     "join:inner", "join:left", "join:right", "join:full", "join:cross",
-    "join:left_semi", "join:left_anti",
+    "join:left_semi", "join:left_anti", "join:composite_keys", "join:cardinality_check",
     # Plan 47.5 — value-conditioned keys: emitted from a filter *value*, not from
     # op_catalog, so they live in their own `literal:` space.
     "literal:decimal_text", "literal:like_backslash",
@@ -56,7 +56,7 @@ _KEYS = frozenset({
 
 # Only these explicitly named keys have unconditional executed parity evidence.
 _DUCKDB_PROVEN = frozenset({
-    "window:row_number",
+    "window:row_number", "op:calendar_period", "cast:date_identity",
     "op:calc", "op:bool",
     "filter:is_null", "filter:is_not_null", "filter:equals", "filter:not_equals",
     "filter:greater_than", "filter:less_than", "filter:greater_than_equal",
@@ -69,7 +69,7 @@ _DUCKDB_PROVEN = frozenset({
     "agg:sum", "agg:min", "agg:max", "agg:count", "agg:count_distinct",
     "agg:sum_distinct", "agg:stddev", "agg:variance",
     "join:inner", "join:left", "join:right", "join:full", "join:cross",
-    "join:left_semi", "join:left_anti",
+    "join:left_semi", "join:left_anti", "join:composite_keys", "join:cardinality_check",
 })
 
 _matrix: dict[str, dict[str, Status]] = {
@@ -78,6 +78,8 @@ _matrix: dict[str, dict[str, Status]] = {
     "snowflake": {key: Conditional("parity not executed against a Snowflake account") for key in _KEYS},
     "fabric": {key: Conditional("parity not executed against a Fabric Warehouse") for key in _KEYS},
 }
+for _target in ("fabric", "snowflake"):
+    _matrix[_target]["cast:date_identity"] = Supported()
 for _key in _DUCKDB_PROVEN:
     _matrix["duckdb"][_key] = Supported()
 for _target in ("duckdb", "snowflake"):
@@ -223,9 +225,13 @@ _matrix["fabric"]["agg:count_distinct"] = Conditional(
 _matrix["fabric"]["agg:approx_count_distinct"] = Conditional(
     "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
 )
-for _key in ("join:inner", "join:left", "join:right", "join:full"):
+for _key in ("join:right", "join:full"):
     _matrix["fabric"][_key] = Conditional(
         "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+    )
+for _key in ("join:inner", "join:left"):
+    _matrix["fabric"][_key] = Conditional(
+        "ON supports different key names and simple composite-key projections; other USING joins are refused"
     )
 _matrix["fabric"]["join:left_semi"] = Conditional(
     "same-named keys emit USING and are refused by the Fabric guard; differently named keys render as WHERE EXISTS"

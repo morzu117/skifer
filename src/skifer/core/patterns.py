@@ -132,7 +132,10 @@ class PipelinePatterns:
             from skifer.core.ir import parse_to_ir
             from skifer.observability.certification import publication_definition
 
-            definition = publication_definition(parse_to_ir(schema_dict), e._get_backend(), dialect="databricks")
+            definition = publication_definition(
+                parse_to_ir(schema_dict), e._get_backend(), dialect="databricks",
+                store=e.certification_store, resolve=e._interpreter.certificate_source,
+            )
             if e.context.classification_propagation() == "strict":
                 store = getattr(e, "metadata_store", None)
                 if store is None:
@@ -204,10 +207,10 @@ class PipelinePatterns:
         else:
             logger.info("--- Executing Pattern: process_to_table (Target: %s) ---", target_table_name)
 
+        df = e.process_schema(schema_dict, intermediate_mode=intermediate_mode)
+
         if not uses_jdbc_sink:
             e._ensure_schema_exists(actual_schema)
-
-        df = e.process_schema(schema_dict, intermediate_mode=intermediate_mode)
 
         if has_data_product:
             from skifer.observability.checks import DataQualityError
@@ -410,8 +413,11 @@ class PipelinePatterns:
         fqn = e._build_fqn(actual_schema_target, target_table_name)
 
         logger.info("--- Executing Pattern: union_sources_to_table (Target: %s) ---", target_table_name)
-        e._ensure_schema_exists(actual_schema_target)
 
+        from skifer.core.ir import certified_dependencies
+
+        certified_dependencies(schema_dict, getattr(e, "certification_store", None),
+                               e._interpreter.certificate_source, (source_alias,))
         list_of_dfs = []
         missing_tables: list[str] = []
         for base in source_base_names:
@@ -443,6 +449,7 @@ class PipelinePatterns:
             logger.info("-> [Union] dropDuplicates disabled — keeping all rows.")
 
         df_final = e.process_schema(schema_dict, dataframes_in={source_alias: unioned_df})
+        e._ensure_schema_exists(actual_schema_target)
         e._write_dataframe(df_final, fqn, target_table_name)
         logger.info("--- Pattern 'union_sources_to_table' completed. ---")
 

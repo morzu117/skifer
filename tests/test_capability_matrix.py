@@ -17,8 +17,8 @@ from tests.parity.test_three_way_parity import CASES, _yaml
 
 ALL_KEYS = (
     {f"filter:{key}" for key in FILTER_OPERATORS}
-    | {"window:row_number"}
-    | {"calc:division"}
+    | {"window:row_number", "join:composite_keys", "join:cardinality_check"}
+    | {"calc:division", "op:calendar_period"}
     | {f"op:{key}" for key in COLUMN_OPS}
     | {f"agg:{key}" for key in AGGREGATE_FUNCTIONS}
     | {f"join:{key}" for key in VALID_JOIN_TYPES | set(_JOIN_TYPE_ALIASES.values())}
@@ -28,7 +28,7 @@ ALL_KEYS = (
 @pytest.mark.parametrize("target", TARGETS)
 def test_catalog_drift_guard(target):
     assert set(MATRIX) == set(TARGETS)
-    assert set(MATRIX[target]) == ALL_KEYS | VALUE_KEYS
+    assert set(MATRIX[target]) == ALL_KEYS | VALUE_KEYS | {"cast:date_identity"}
 
 
 def test_duckdb_supported_keys_are_explicitly_proven():
@@ -137,7 +137,7 @@ def test_matrix_entries_are_read_only(target):
 
 def test_snowflake_has_no_executed_parity_even_with_a_connector():
     assert {key for key, status in MATRIX["snowflake"].items() if isinstance(status, Supported)} == {
-        "window:row_number",
+        "window:row_number", "cast:date_identity",
     }
     special = {"op:split", "op:to_date", "op:cast", "literal:decimal_text"}
     for key, status in MATRIX["snowflake"].items():
@@ -145,7 +145,7 @@ def test_snowflake_has_no_executed_parity_even_with_a_connector():
             assert status.reason == "parity not executed against a Snowflake account"
 
 
-def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilities():
+def test_fabric_has_exactly_the_motivated_statuses():
     expected = Conditional("parity not executed against a Fabric Warehouse")
     base = expected
     refused = {
@@ -261,10 +261,10 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
             "APPROX_COUNT_DISTINCT uses an engine-specific approximate algorithm"
         ),
         "join:inner": Conditional(
-            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+            "ON supports different key names and simple composite-key projections; other USING joins are refused"
         ),
         "join:left": Conditional(
-            "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
+            "ON supports different key names and simple composite-key projections; other USING joins are refused"
         ),
         "join:right": Conditional(
             "same-named keys emit USING and are refused by the Fabric guard; differently named keys emit ON"
@@ -284,10 +284,9 @@ def test_fabric_has_exactly_the_motivated_statuses_without_supported_capabilitie
     }
 
     assert MATRIX["fabric"]
-    assert not any(isinstance(status, Supported) for status in MATRIX["fabric"].values())
     assert {
         key: status for key, status in MATRIX["fabric"].items() if status != base
-    } == refused | conditional
+    } == refused | conditional | {"cast:date_identity": Supported()}
     assert {
         key for key, status in MATRIX["fabric"].items() if isinstance(status, Refused)
     } == set(refused)

@@ -1,0 +1,35 @@
+models:
+- key: revenu_net
+  file: revenu_net.yaml
+  dimensions:
+  - mois_fiscal
+  - entite
+  metrics:
+  - revenu_net
+- key: panier_moyen
+  file: panier_moyen.yaml
+  dimensions:
+  - mois_fiscal
+  - entite
+  metrics:
+  - revenu_net
+  - nb_commandes
+  - panier_moyen
+- key: marge_brute
+  file: marge_brute.yaml
+  dimensions:
+  - mois_fiscal
+  - entite
+  metrics:
+  - revenu_net
+  - cout_ventes
+  - marge_brute
+- key: taux_de_service
+  file: taux_de_service.yaml
+  dimensions:
+  - mois
+  - entite
+  metrics:
+  - lignes_ok
+  - lignes
+  - taux_de_service

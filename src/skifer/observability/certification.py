@@ -66,7 +66,15 @@ class ContractDiff:
     completeness_changed: bool = False
 
 
-def publication_definition(schema: ParsedSchema, connector, *, dialect=None) -> ContractDefinition:
+_CONNECTOR_RESOLVER = object()
+
+
+def publication_definition(schema: ParsedSchema, connector, *, dialect=None, store=None, resolve=_CONNECTOR_RESOLVER) -> ContractDefinition:
+    from skifer.core.ir import certified_dependencies
+
+    if resolve is _CONNECTOR_RESOLVER:
+        resolve = getattr(connector, "resolve_fqn", None)
+    dependencies = certified_dependencies(schema, store, resolve)
     source = schema.raw
     if isinstance(source, FileSchema):
         manifest = source.source_path.with_name("export.yaml")
@@ -82,11 +90,11 @@ def publication_definition(schema: ParsedSchema, connector, *, dialect=None) -> 
                 manifest, connector, dialect or connector.capabilities.dialect,
                 schema.data_product.version, pipeline=source.source_path.name, loaded_hash=source.source_hash,
             )
-            return canonicalize_contract(schema, provenance=provenance)
-    return canonicalize_contract(schema)
+            return canonicalize_contract(schema, provenance=provenance, dependencies=dependencies)
+    return canonicalize_contract(schema, dependencies=dependencies)
 
 
-def canonicalize_contract(schema: ParsedSchema, *, provenance: AtlasProvenance | None = None) -> ContractDefinition:
+def canonicalize_contract(schema: ParsedSchema, *, provenance: AtlasProvenance | None = None, dependencies=()) -> ContractDefinition:
     """Build a stable definition from a parsed pipeline contract.
 
     Field ordering is retained because it can be meaningful to downstream model
@@ -150,6 +158,10 @@ def canonicalize_contract(schema: ParsedSchema, *, provenance: AtlasProvenance |
             else None
         ),
     }
+    if calendars := schema.calendar_definitions():
+        payload["calendar_period"] = calendars
+    if dependencies:
+        payload["dependencies"] = dependencies
     if provenance is not None:
         payload["provenance"] = asdict(provenance)
     completeness = schema.contract_completeness

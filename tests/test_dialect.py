@@ -801,3 +801,21 @@ def test_fabric_semantic_multi_model_exact_sql():
         "ON [m0].[customer_id] = [m1].[id] AND [m0].[customer_tenant] = "
         "[m1].[tenant] GROUP BY [m1].[segment]"
     )
+
+
+def test_fabric_composite_left_join_preserves_unmatched_left_keys():
+    from sqlglot import exp, parse_one
+
+    tree = parse_one(render("SELECT a AS x, b, amount FROM sales LEFT JOIN costs USING (a, b)", "fabric"),
+                     read="fabric")
+    assert [col.table for col in tree.expressions[0].find_all(exp.Column)] == ["sales"]
+    assert tree.expressions[1].table == "sales"
+    assert tree.expressions[2].table == ""
+    join, = tree.args["joins"]
+    assert join.side == "LEFT"
+    assert [(eq.this.table, eq.this.name, eq.expression.table, eq.expression.name)
+            for eq in join.args["on"].find_all(exp.EQ)] == [
+                ("sales", "a", "costs", "a"), ("sales", "b", "costs", "b")]
+    for projection, side in [("*", "LEFT"), ("a", "FULL"), ("a", "RIGHT")]:
+        with pytest.raises(DialectError, match="USING"):
+            render(f"SELECT {projection} FROM sales {side} JOIN costs USING (a, b)", "fabric")

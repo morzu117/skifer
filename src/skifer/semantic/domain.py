@@ -84,7 +84,7 @@ def atlas_additivity_errors(model: dict[str, Any]) -> tuple[str, ...]:
         f"Model '{model_name}', metric '{metric.get('name') or index}': déclarer "
         "additivity: additive | semi_additive | non_additive, arbitré dans Atlas."
         for index, metric in enumerate(model.get("metrics") or [])
-        if isinstance(metric, dict) and "additivity" not in metric
+        if isinstance(metric, dict) and metric.get("type") != "derived" and "additivity" not in metric
     )
 
 

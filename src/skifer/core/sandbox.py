@@ -64,7 +64,7 @@ class SandboxResolver:
             return catalog, suffixed_schema, table
         return None, suffixed_schema, table
 
-    def resolve(self, table_name, schema_suffix, missing_table_behavior="copy"):
+    def resolve(self, table_name, schema_suffix, missing_table_behavior="copy", *, provision=True):
         """
         Resolve a table name to its sandbox equivalent.
 
@@ -75,6 +75,7 @@ class SandboxResolver:
             table_name (str): Original table name from schema (e.g. "silver.orders")
             schema_suffix (str): User sandbox suffix (e.g. "_jdoe")
             missing_table_behavior (str): "copy" or "error"
+            provision (bool): False computes the same physical name without touching the backend.
 
         Returns:
             str: The resolved table name to actually load (sandboxed or original).
@@ -83,11 +84,12 @@ class SandboxResolver:
         if cache_key in self._resolve_cache:
             return self._resolve_cache[cache_key]
 
-        result = self._do_resolve(table_name, schema_suffix, missing_table_behavior)
-        self._resolve_cache[cache_key] = result
+        result = self._do_resolve(table_name, schema_suffix, missing_table_behavior, provision=provision)
+        if provision:
+            self._resolve_cache[cache_key] = result
         return result
 
-    def _do_resolve(self, table_name, schema_suffix, missing_table_behavior="copy"):
+    def _do_resolve(self, table_name, schema_suffix, missing_table_behavior="copy", *, provision=True):
         """Internal resolution logic — called only when the cache misses."""
         catalog, schema, table = self.parse_fqn(table_name)
 
@@ -96,14 +98,16 @@ class SandboxResolver:
 
         tgt_catalog, tgt_schema, tgt_table = self.build_suffixed_fqn(catalog, schema, table, schema_suffix)
 
+        target = ".".join(f"`{part}`" for part in (tgt_catalog, tgt_schema, tgt_table) if part)
+        if not provision:
+            return target
+
         sandbox_schema_exists = self.schema_exists(tgt_catalog, tgt_schema)
 
         if sandbox_schema_exists:
             if self.table_exists(tgt_catalog, tgt_schema, tgt_table):
                 # Table exists in sandbox — use it transparently
-                if tgt_catalog:
-                    return f"`{tgt_catalog}`.`{tgt_schema}`.`{tgt_table}`"
-                return f"`{tgt_schema}`.`{tgt_table}`"
+                return target
             else:
                 # Table missing in sandbox
                 if missing_table_behavior == "error":
@@ -135,6 +139,4 @@ class SandboxResolver:
             self.clone_table(catalog, schema, table, tgt_catalog, tgt_schema, tgt_table)
             print("    -> [Sandbox] Clone complete. Resuming workflow.")
 
-        if tgt_catalog:
-            return f"`{tgt_catalog}`.`{tgt_schema}`.`{tgt_table}`"
-        return f"`{tgt_schema}`.`{tgt_table}`"
+        return target

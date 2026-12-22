@@ -1,0 +1,30 @@
+models:
+- key: panier_moyen
+  name: panier_moyen
+  table: main.panier_moyen
+  dimensions:
+  - name: mois_fiscal
+    sql: mois_fiscal
+    type: string
+  - name: entite
+    sql: entite
+    type: string
+  metrics:
+  - name: revenu_net
+    type: sum
+    sql: revenu_net
+  - name: nb_commandes
+    type: sum
+    sql: nb_commandes
+    additivity: non_additive
+  - name: panier_moyen
+    type: derived
+    expr: revenu_net / NULLIF(nb_commandes, 0)
+  grain:
+  - observation
+  entities:
+  - name: observation
+    type: primary
+    key:
+    - mois_fiscal
+    - entite

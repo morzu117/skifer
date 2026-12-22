@@ -108,6 +108,18 @@ def generate_json_schema() -> dict:
                 "description": "Pass all source columns through unchanged. Mutually exclusive with select_final.",
                 "type": "boolean",
             },
+            "calendar_period": {
+                "description": "Bind a DATE to a built-in civil period or a named period in calendars/<calendar>.yaml.",
+                "type": "array", "minItems": 1,
+                "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["column", "calendar", "grain", "target"],
+                    "properties": {
+                        "column": rank_column, "calendar": rank_column, "target": rank_column,
+                        "grain": {"enum": ["day", "week", "month", "quarter", "year"]},
+                    },
+                },
+            },
             "keep_rank": {
                 "description": "Keep row k per partition after filtering and adding columns.",
                 "type": "object",
@@ -651,6 +663,11 @@ def generate_json_schema() -> dict:
                 "additionalProperties": True,
                 "properties": {
                     "name": {"type": "string", "description": "Fully-qualified table name (catalog.schema.table or schema.table)."},
+                    "depends_on": {
+                        "type": "object", "additionalProperties": False, "required": ["data_product", "version"],
+                        "properties": {"data_product": {"type": "string", "minLength": 1},
+                                       "version": {"type": "string", "pattern": r"^[0-9]+\.[0-9]+\.[0-9]+$"}},
+                    },
                     "alias": {"type": "string", "description": "Short alias used in join references."},
                     "source": {
                         "$ref": "#/$defs/SourceDef",
@@ -696,6 +713,16 @@ def generate_json_schema() -> dict:
                 "description": "A JOIN specification.",
                 "type": "object",
                 "additionalProperties": False,
+                "dependencies": {"check": ["cardinality"]},
+                "allOf": [{
+                    "if": {"required": ["keys"]},
+                    "then": {"properties": {"table_from": {"type": "string"}, "table_to": {"type": "string"}},
+                             "not": {"anyOf": [{"required": ["on_from"]}, {"required": ["on_to"]},
+                                               {"properties": {"type": {"const": "cross"}}, "required": ["type"]}]}},
+                }, {
+                    "if": {"properties": {"check": {"const": "required"}}, "required": ["check"]},
+                    "then": {"properties": {"cardinality": {"enum": ["one_to_one", "many_to_one", "one_to_many"]}}},
+                }],
                 "properties": {
                     "table_from": {
                         "oneOf": [
@@ -711,6 +738,11 @@ def generate_json_schema() -> dict:
                         ],
                         "description": "Right table alias (or [alias, key] compact form).",
                     },
+                    "keys": {"type": "array", "minItems": 1, "items": {
+                        "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}
+                    }},
+                    "cardinality": {"enum": ["one_to_one", "many_to_one", "one_to_many", "many_to_many"]},
+                    "check": {"enum": ["required", "none"]},
                     "on_from": {"type": "string", "description": "Left join key column."},
                     "on_to": {"type": "string", "description": "Right join key column."},
                     "type": {

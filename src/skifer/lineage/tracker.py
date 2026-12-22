@@ -611,4 +611,19 @@ class LineageTracker:
                     edge_type="metric",
                 ))
 
+        from skifer.semantic.derived import components, definitions
+
+        trees = definitions(model_dict.get("metrics", []))
+        if trees:
+            base_edges = tuple(graph.edges)
+            for name in trees:
+                leaves = set(components(name, trees)) - trees.keys()
+                for edge in base_edges:
+                    if edge.target_column in leaves:
+                        graph.add_edge(LineageEdge(
+                            source_table=edge.source_table, source_column=edge.source_column,
+                            target_table=model_key, target_column=name,
+                            transformations=[*edge.transformations, "derived"], edge_type="metric",
+                        ))
+
         return graph

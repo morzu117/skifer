@@ -148,6 +148,60 @@ because T-SQL truncates integer quotients. [Snowflake division examples](https:/
 case-insensitive and works in `then:` and `else:`. Use `lit:true` for the
 string `true`.
 
+## Civil and fiscal periods in a pipeline
+
+`calendar_period` maps a civil date to a fiscal period after the joins and before
+`where`, business rules, `add_columns` and aggregation. A named fiscal calendar uses
+`calendars/<key>.yaml` relative to the pipeline file. For inline YAML, pass
+`base_dir` to `parse_schema`.
+
+```yaml
+tables:
+  - name: main.factures
+    fields:
+      - [jour, jour, ["cast:date"]]
+      - [montant, montant]
+calendar_period:
+  - {column: jour, calendar: fiscal_nordis, grain: month, target: mois_fiscal}
+aggregate:
+  group_by: [mois_fiscal]
+  measures: [[montant, revenu_net, sum]]
+```
+
+The loader reads no source catalog. Use explicit source `fields` so it can
+establish the joined date and check that each target is new. The input must
+be a projected `DATE` (final `cast:date` or `to_date`), or the date produced
+by an earlier calendar binding. Supply a civil date in the calendar's timezone.
+Resolve timestamp inputs to civil dates upstream using their declared timezone.
+A timestamp or unknown projected type fails at load.
+
+Calendar, column and target names are SQL identifiers. The calendar's internal
+key must match its filename. The requested grain must have consecutive,
+non-overlapping periods with validated ISO bounds and date values. Each
+inclusive interval produces its declared `value`. A null or out-of-range date
+drops the row. The definition hash includes the complete calendar file read at
+load, including its version. The operation runs under strict authoring.
+
+Use the reserved key `civil` to produce the first date of a civil period:
+
+```yaml
+calendar_period:
+  - {column: jour, calendar: civil, grain: month, target: mois}
+```
+
+The target is a DATE for all five grains: `day`, ISO `week` (Monday), `month`,
+`quarter` and `year`. Every row survives, including a NULL date, which produces
+a NULL target. The same projected DATE requirement applies. The built-in
+calendar has no version or file. A pipeline-relative `calendars/civil.yaml`
+(including a dangling symlink) is refused without reading it. Inline civil
+pipelines can omit `base_dir`. The definition hash includes `civil` and the grain.
+
+A direct source-field `cast:date` feeding a named or civil period uses capability
+`cast:date_identity` on every target. Skifer checks the source schema before
+execution or publication, including for empty tables. TIMESTAMP, text and unknown
+types are refused. A chain ending in `cast:date` cannot establish this identity;
+use `to_date` for explicit parsing. Other casts retain their ordinary capability.
+
 ## Pipeline SQL compilation guardrails
 
 The SQL compiler accepts a closed grammar for the type argument of a
@@ -621,3 +675,43 @@ catalog_entry = {
 }
 SemanticEngine.update_catalog("semantic_models", catalog_entry)
 ```
+
+### Jointures à clés composées et cardinalité
+
+`keys: [[mois, mois], [entite, entite]]` déclare les paires de colonnes dans l’ordre.
+La forme compacte à une clé reste valide. La cardinalité accepte `one_to_one`,
+`many_to_one`, `one_to_many` et `many_to_many`. Un `check: required` exige au moins un côté « one ».
+Chaque côté « one » est contrôlé après résolution, filtres et projection.
+Le contrôle compte les groupes de clés répétées avant publication et ignore
+toute ligne dont une des clés est NULL.
+Le défaut est `none`. Le streaming ne permet pas de vérifier une unicité globale
+avant la première écriture et refuse `required`.
+
+Les appelants SQL externes exécutent les requêtes de `compile_join_checks`
+avec le même dialecte et le même résolveur que `compile_select`. Chaque triplet
+`(join, side, sql)` donne un SELECT de comptage. Appeler
+`join.verify_count(side, count)` avant d'exécuter le SELECT de la jointure.
+
+### Dépendance certifiée
+
+Sur une table du catalogue, `depends_on: {data_product: revenu-net, version: 4.0.0}`
+exige une promotion de cette table physique pour ce produit, à la même majeure et
+à une version au moins égale. Le contrôle précède la lecture, y compris le clonage
+interactif. Les connecteurs acceptent le registre via `pipeline.execute` ou
+`pipeline.publish` (`certification_store=`). La publication certifiée utilise son
+registre. Une dépendance exige le résolveur de la source effectivement lue.
+En sandbox, le certificat utilise le même nom physique avant tout clonage.
+La publication conserve dans le contrat aval la table, le produit, les versions exigée
+et promue, et le hash de définition promu. Un DataFrame fourni par l'appelant ne
+peut pas attester l'identité de la table.
+
+### Métrique dérivée
+
+Une métrique de type `derived` déclare `expr: revenu_net / NULLIF(nb_commandes, 0)`.
+Les opérandes sont les métriques du même modèle et des littéraux décimaux.
+Les opérateurs sont `+`, `-`, `*`, `/`, les parenthèses, `NULLIF(x, 0)` et
+`COALESCE(x, littéral)`. Chaque composante est agrégée avant le calcul et
+conserve ses restrictions de service. La division convertit le numérateur agrégé
+en flottant, y compris lorsque les deux composantes sont entières. Une dérivée n'a pas d'additivité propre.
+Les cycles, composantes inconnues et chaînes de plus de quatre dérivées sont
+refusés au chargement. Les metric views refusent les dérivées.

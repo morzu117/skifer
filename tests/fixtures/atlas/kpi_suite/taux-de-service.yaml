@@ -1,0 +1,36 @@
+data_product:
+  id: taux-de-service
+  version: 1.0.0
+contract:
+  grain:
+  - mois
+  - entite
+  output:
+    mois:
+      logical_type: date
+    entite:
+      logical_type: string
+    lignes_ok:
+      logical_type: integer
+    lignes:
+      logical_type: integer
+tables:
+- name: main.livraisons
+  alias: s
+  fields:
+  - [jour, jour, ["cast:date"]]
+  - [entite, entite]
+  - [livree, livree]
+calendar_period:
+- {column: jour, calendar: civil, grain: month, target: mois}
+aggregate:
+  group_by:
+  - mois
+  - entite
+  measures:
+  - - livree
+    - lignes_ok
+    - sum
+  - - '*'
+    - lignes
+    - count
