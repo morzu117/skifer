@@ -1,0 +1,79 @@
+{
+  "schema": "aid-ci-verdict/2",
+  "depot": "skifer",
+  "tete": "8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629",
+  "main": "8663493af3fafbc62031c4862fac7f05f127f545",
+  "empreinte": "09e285e0b01584c80f8342415e49a56973a490a4",
+  "conclusion": "action_required",
+  "jobs": [
+    {
+      "nom": "pytest-310",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-pytest-310.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:46:49.334Z",
+      "fin": "2026-12-28T13:46:52.532Z",
+      "invocation": "b692ce9999844c278b414f605c8c3e8f",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    },
+    {
+      "nom": "pytest-311",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-pytest-311.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:46:52.533Z",
+      "fin": "2026-12-28T13:46:54.734Z",
+      "invocation": "88288662289f4486bbb79944fe420b14",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    },
+    {
+      "nom": "pytest-312",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-pytest-312.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:46:54.735Z",
+      "fin": "2026-12-28T13:46:56.926Z",
+      "invocation": "2c28b5efbcfb4cb7bc5c845fed23a53e",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    },
+    {
+      "nom": "pytest-313",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-pytest-313.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:46:56.927Z",
+      "fin": "2026-12-28T13:46:59.114Z",
+      "invocation": "7386c83e76e44de9a2b6a63eb3868a14",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    },
+    {
+      "nom": "serving",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-serving.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:46:59.114Z",
+      "fin": "2026-12-28T13:47:01.327Z",
+      "invocation": "fdf44403651644a6a953a1b2eb52fdf7",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    },
+    {
+      "nom": "wheels",
+      "unite": "aid-ci-job@skifer-8ab94dfc4e71e6c6d1e5ca80f3283ea3e6ab3629-8663493af3fafbc62031c4862fac7f05f127f545-wheels.service",
+      "conclusion": "action_required",
+      "raison": "Panne de l’hôte",
+      "debut": "2026-12-28T13:47:01.328Z",
+      "fin": "2026-12-28T13:47:03.513Z",
+      "invocation": "ce42b6c6760841e791bdfe8bda37532f",
+      "journal": "Panne de l’hôte pendant préparation de l’image\n"
+    }
+  ],
+  "juge_le": "2026-12-28T13:47:03.513Z",
+  "juge_par": "aid-ci-locale-morzu",
+  "revue": {
+    "chemins": [],
+    "trop_large": false,
+    "illisible": false
+  },
+  "refus": null,
+  "fusion": null
+}
