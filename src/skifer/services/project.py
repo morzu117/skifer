@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib.machinery import all_suffixes
 import os
 from pathlib import Path
 import tempfile
 from typing import Any
+import unicodedata
 
 import yaml
 
@@ -94,6 +96,10 @@ def _config_without_secrets(value: Any) -> Any:
     if isinstance(value, list):
         return [_config_without_secrets(child) for child in value]
     return value
+
+
+def _folded(path: Path) -> str:
+    return unicodedata.normalize("NFC", str(path)).casefold()
 
 
 class ProjectService:
@@ -295,6 +301,7 @@ class ProjectService:
         target = self._resolve_project_path(path)
         if self._is_startup_file(target):
             raise InvalidRequest("Pipeline writes cannot replace operator startup configuration.")
+        self._check_pipeline_target(target)
         normalized, issues = parse_schema_localized(text, base_dir=str(target.parent))
         if normalized is None or issues:
             raise InvalidRequest("Pipeline schema is invalid.")
@@ -328,6 +335,28 @@ class ProjectService:
                     pass
             raise
         return str(target)
+
+    def _check_pipeline_target(self, target: Path) -> None:
+        message = "Pipeline writes are limited to .yaml or .yml files that are not Python modules."
+        if target.suffix.casefold() not in {".yaml", ".yml"}:
+            raise InvalidRequest(message)
+        suffixes = tuple(suffix.casefold() for suffix in all_suffixes())
+        for directory, _, files in os.walk(self._root, followlinks=False):
+            for name in files:
+                if not name.casefold().endswith(suffixes):
+                    continue
+                entry = Path(directory) / name
+                if not entry.is_symlink():
+                    continue
+                try:
+                    # A missing target can still match on a case-insensitive file system.
+                    aliased = _folded(entry.resolve()) == _folded(target) or (
+                        target.exists() and entry.exists() and os.path.samefile(target, entry)
+                    )
+                except (OSError, RuntimeError):  # A link loop names no module.
+                    continue
+                if aliased:
+                    raise InvalidRequest(message)
 
     def _is_startup_file(self, target: Path) -> bool:
         def reserved(name: str) -> bool:

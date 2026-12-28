@@ -333,3 +333,102 @@ def test_missing_dotenv_variant_cannot_be_created(tmp_path):
     with pytest.raises(InvalidRequest, match="startup configuration"):
         service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), target.name, VALID_PIPELINE)
     assert not target.exists()
+
+
+@pytest.fixture
+def marker_pipeline(tmp_path):
+    from skifer.core.schema_loader import parse_schema_localized
+
+    marker = tmp_path / "imported"
+    text = (
+        'tables: [{"name": "bronze.orders", "alias": "ord"}]\n'
+        'select_final: [["amount", "amount"]]\n'
+        f"description: __import__('pathlib').Path({str(marker)!r}).touch()\n"
+    )
+    normalized, issues = parse_schema_localized(text, base_dir=str(tmp_path))
+    assert normalized is not None and not issues
+    compile(text, "myrules.py", "exec")
+    return text
+
+
+@pytest.mark.parametrize("path", [
+    "myrules.py", "rules/x.py", "pkg/__init__.py", "MYRULES.PY", "x.pyi", "x.so", "x",
+    "pipeline.yaml",
+])
+def test_pipeline_refuses_module_target(tmp_path, marker_pipeline, path):
+    service = _project(tmp_path)
+    module = tmp_path / ("myrules.py" if path == "pipeline.yaml" else path)
+    module.parent.mkdir(exist_ok=True)
+    module.write_text("# original\n")
+    if path == "pipeline.yaml":
+        (tmp_path / path).symlink_to(module)
+    before = set(tmp_path.rglob("*"))
+    with pytest.raises(InvalidRequest, match="Python modules"):
+        service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), path, marker_pipeline)
+    assert module.read_text() == "# original\n"
+    assert set(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_pipeline_refuses_module_symlink(tmp_path, marker_pipeline, existing):
+    service = _project(tmp_path)
+    target = tmp_path / "notes.yaml"
+    if existing:
+        target.write_text("# original\n")
+    module = tmp_path / "rules" / "x.py"
+    module.parent.mkdir()
+    module.symlink_to("../notes.yaml")
+    before = set(tmp_path.rglob("*"))
+    with pytest.raises(InvalidRequest, match="Python modules"):
+        service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), target.name, marker_pipeline)
+    assert set(tmp_path.rglob("*")) == before
+    if existing:
+        assert target.read_text() == "# original\n"
+
+
+def test_pipeline_refuses_dangling_module_symlink_in_another_case(tmp_path, marker_pipeline):
+    service = _project(tmp_path)
+    (tmp_path / "x.py").symlink_to("Notes.yaml")
+    with pytest.raises(InvalidRequest, match="Python modules"):
+        service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), "notes.yaml", marker_pipeline)
+    assert not (tmp_path / "notes.yaml").exists()
+
+
+def test_pipeline_write_ignores_module_link_loop(tmp_path):
+    service = _project(tmp_path)
+    (tmp_path / "loop.py").symlink_to("loop.py")
+    service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), "orders.yaml", VALID_PIPELINE)
+    assert (tmp_path / "orders.yaml").read_text() == VALID_PIPELINE
+
+
+def test_pipeline_module_hard_link_preserves_module(tmp_path, marker_pipeline):
+    service = _project(tmp_path)
+    module = tmp_path / "myrules.py"
+    module.write_text("# original\n")
+    target = tmp_path / "notes.yaml"
+    target.hardlink_to(module)
+    service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), target.name, marker_pipeline)
+    assert module.read_text() == "# original\n"
+    assert target.read_text() == marker_pipeline
+
+
+@pytest.mark.parametrize("path", ["orders.yaml", "orders.yml", "schemas/x.yaml", "schemas/x.yml"])
+def test_pipeline_yaml_paths(tmp_path, path):
+    service = _project(tmp_path)
+    service.write_pipeline(_context(SCOPE_PIPELINES_WRITE), path, VALID_PIPELINE)
+    assert (tmp_path / path).read_text() == VALID_PIPELINE
+
+
+def test_pipeline_http_refuses_module(tmp_path, marker_pipeline):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from skifer.api.app import create_app
+
+    module = tmp_path / "myrules.py"
+    module.write_text("# original\n")
+    ctx = _context(SCOPE_PIPELINES_WRITE)
+    with TestClient(create_app(str(tmp_path), context_provider=lambda _request: ctx)) as client:
+        response = client.put("/pipelines/myrules.py", json={"text": marker_pipeline})
+    assert response.status_code == 400
+    assert module.read_text() == "# original\n"

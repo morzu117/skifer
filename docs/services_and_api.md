@@ -143,6 +143,8 @@ the core runtime.
 | incident acknowledge/assign/resolve | `incidents:write` |
 | `/session` and `/jobs` | `execute:run` |
 
+Pipeline writes accept only resolved `.yaml` or `.yml` targets that no importable Python module in the project links to via a symlink.
+
 Service errors have stable HTTP mappings. Unknown resources are not exposed as
 raw Python exceptions; the explicit service error hierarchy determines the
 public status and response code.
