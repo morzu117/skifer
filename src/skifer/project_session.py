@@ -1,11 +1,12 @@
 """Portable notebook access to the operator's project binding."""
 
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
-from importlib.machinery import PathFinder
+from importlib.machinery import PathFinder, all_suffixes
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -13,14 +14,14 @@ from uuid import uuid4
 
 import yaml
 
-from skifer.core import pipeline
+from skifer.core import pipeline, project_trust
 from skifer.core.authoring_policy import authoring_run_boundary, resolve_allow_raw_sql
 from skifer.core.ir import parse_to_ir
 from skifer.core.schema_loader import load_schema
 from skifer.core.connector import RowsContract
 from skifer.core.dialect import render
 from skifer.core.sql_compiler import quote_fqn
-from skifer.services.binding import Binding, BindingConfigError, open_binding
+from skifer.services.binding import Binding, BindingConfigError, _provider_config, _rule_modules, open_binding
 from skifer.services.context import HARD_MAX_QUERY_ROWS, ResourceUnavailable
 
 
@@ -202,13 +203,67 @@ class ProjectSession:
             return rows.fetch_rows(result.dataframe, limit)[:limit]
 
 
+def _check_project_inputs(root: Path, raw: dict, cwd: Path) -> None:
+    def check(path: Path, *, optional: bool = False) -> None:
+        if optional:
+            try:
+                path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                return
+            except OSError:
+                pass  # Let the trust check report inaccessible paths.
+        reason = project_trust.untrusted_reason(path)
+        if reason:
+            raise BindingConfigError(
+                f"{path} {reason}. Fix ownership/permissions or call open_project(root=...)."
+            )
+
+    check(root)
+    check(root / "config.yaml")
+    check(root / ".env", optional=True)
+    # The Spark engine loads the first .env above cwd, which may precede the root's.
+    for directory in (cwd, *cwd.parents):
+        if directory == root:
+            break
+        if os.path.lexists(directory / ".env"):
+            check(directory)
+            check(directory / ".env")
+    modules = list(_rule_modules(raw))
+    providers = _provider_config(raw.get("providers", {}))
+    modules.extend(spec["factory"].split(":")[0] for spec in providers.values())
+    # Modules may also resolve from project directories on sys.path, such as src/.
+    # Relative entries, including "" in an interactive session, mean cwd.
+    paths = (Path(os.path.normpath(cwd / entry)) for entry in sys.path if isinstance(entry, str))
+    bases = [root, *(path for path in dict.fromkeys(paths)
+                     if path != root and path.is_relative_to(root))]
+    for module in modules:
+        for base in bases:
+            component = base
+            for part in module.split("."):
+                component = component / part
+                files = (stem.with_name(stem.name + suffix) for suffix in all_suffixes()
+                         for stem in (component, component / "__init__"))
+                for path in (component, *files):
+                    if os.path.lexists(path):
+                        check(base)
+                        check(path)
+
+
 @contextmanager
 def open_project(root: str | Path | None = None, provider: str | None = None) -> Iterator[ProjectSession]:
     """Open the explicit root or the nearest project containing the current directory."""
     if root is None:
         cwd = Path.cwd()
         home = Path.home().resolve()
-        for candidate in (cwd, *cwd.parents):
+        candidates = (cwd, *cwd.parents)
+        mount = project_trust.WORKSPACE_ROOT
+        workspace = "DATABRICKS_RUNTIME_VERSION" in os.environ and cwd.is_relative_to(mount)
+        if not workspace and not cwd.is_relative_to(home):
+            limit = next((i for i, path in enumerate(candidates) if (path / ".git").exists()), 0)
+            candidates = candidates[:limit + 1]
+        for candidate in candidates:
+            if workspace and (candidate == mount or candidate.parent == mount):
+                break
             if candidate == home or candidate in home.parents:
                 break
             config = candidate / "config.yaml"
@@ -218,12 +273,15 @@ def open_project(root: str | Path | None = None, provider: str | None = None) ->
                 except (OSError, UnicodeError, yaml.YAMLError):
                     raw = None
                 if isinstance(raw, dict) and ("environments" in raw or "providers" in raw):
+                    _check_project_inputs(candidate, raw, cwd)
                     root = candidate
                     break
             if (candidate / ".git").exists():
                 break
         if root is None:
-            raise BindingConfigError(f"Cannot read a Skifer project config.yaml from {cwd}.")
+            raise BindingConfigError(
+                f"Cannot read a Skifer project config.yaml from {cwd}. Try open_project(root=...)."
+            )
     binding = open_binding(root, provider=provider)
     try:
         yield ProjectSession(binding)

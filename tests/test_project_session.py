@@ -480,6 +480,7 @@ def test_spark_preflight_precedes_rule_import_and_preserves_run_id(tmp_path, mon
 
 
 def test_open_project_from_subdirectory_uses_nearest_config(project, monkeypatch):
+    monkeypatch.setenv("HOME", str(project.tmp_path))
     nested = project.tmp_path / "nested"
     cwd = nested / "notebooks"
     cwd.mkdir(parents=True)
@@ -529,3 +530,117 @@ def test_discovery_skips_foreign_config_and_includes_repo_root(project, monkeypa
     monkeypatch.chdir(cwd)
     with open_project(provider="chosen"):
         project.importer.assert_called_once_with("chosen")
+
+
+@pytest.mark.parametrize("git", [False, True])
+def test_planted_parent_cannot_run_factory(tmp_path, monkeypatch, git):
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    root = tmp_path / "shared"
+    cwd = root / "a" / "b"
+    cwd.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("SKIFER_PROVIDER", raising=False)
+    if git:
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "config.yaml").write_text("providers: {bad: {factory: 'evil:create'}}")
+    (root / ".env").write_text("SKIFER_PROVIDER=bad")
+    (root / "evil.py").write_text("from pathlib import Path\ndef create(): Path('ran').touch()\n")
+    root.chmod(0o1777)
+    with pytest.raises(api.BindingConfigError, match="writable" if git else "Cannot read"):
+        with open_project():
+            pytest.fail("opened planted parent")
+    assert not (cwd / "ran").exists()
+
+
+def test_outside_home_requires_git_to_climb(project, monkeypatch):
+    root = project.tmp_path
+    monkeypatch.setenv("HOME", str(root.parent / "elsewhere"))
+    with open_project(provider="chosen"):
+        pass
+    cwd = root / "a" / "b"
+    cwd.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    with pytest.raises(api.BindingConfigError, match=r"open_project\(root="), open_project(provider="chosen"):
+        pytest.fail("searched outside cwd")
+    (root / ".git").mkdir()
+    with open_project(provider="chosen"):
+        assert project.factory.call_count == 2
+
+
+@pytest.mark.parametrize("name", ["config.yaml", ".env", "chosen.py", "pkg", "pkg/__init__.py",
+                                  "pkg/sub.py", "rules", "rules/__init__.py", "rules/orders.py"])
+def test_writable_project_component_refused(project, name):
+    root = project.tmp_path
+    (root / "config.yaml").write_text(
+        "providers: {chosen: {factory: 'chosen:create'}, other: {factory: 'pkg.sub:create'}}\n"
+        "rule_modules: [rules.orders]\n"
+    )
+    for package in ("pkg", "rules"):
+        (root / package).mkdir()
+        (root / package / "__init__.py").touch()
+    path = root / name
+    if not path.exists():
+        path.touch()
+    path.chmod(0o777)
+    with pytest.raises(api.BindingConfigError, match=r"writable.*open_project\(root=") as error:
+        with open_project(provider="chosen"):
+            pytest.fail("opened writable project")
+    assert str(path) in str(error.value)
+    project.importer.assert_not_called()
+    with open_project(root=root, provider="chosen"):
+        project.factory.assert_called_once()
+
+
+@pytest.mark.parametrize("entry", ["absolute", "", "."])
+@pytest.mark.parametrize("name", ["chosen.py", "chosen.pyc", "chosen.so"])
+def test_writable_module_directory_on_sys_path_refused(project, monkeypatch, entry, name):
+    source = project.tmp_path / "src"
+    source.mkdir()
+    (source / name).touch()
+    monkeypatch.setenv("HOME", str(project.tmp_path.parent))
+    monkeypatch.chdir(source)
+    monkeypatch.setattr(sys, "path", [str(source) if entry == "absolute" else entry, *sys.path])
+    source.chmod(0o777)
+    with pytest.raises(api.BindingConfigError, match="writable"), open_project(provider="chosen"):
+        pytest.fail("opened writable module directory")
+    source.chmod(0o755)
+    with open_project(provider="chosen"):
+        project.factory.assert_called_once()
+
+
+@pytest.mark.parametrize("writable", ["notebooks", "notebooks/.env"])
+def test_writable_dotenv_below_root_refused(project, monkeypatch, writable):
+    monkeypatch.setenv("HOME", str(project.tmp_path.parent))
+    cwd = project.tmp_path / "notebooks"
+    cwd.mkdir()
+    (cwd / ".env").touch()
+    monkeypatch.chdir(cwd)
+    (project.tmp_path / writable).chmod(0o777)
+    with pytest.raises(api.BindingConfigError, match="writable"), open_project(provider="chosen"):
+        pytest.fail("opened with a writable .env")
+
+
+def test_workspace_discovery_limits(project, monkeypatch):
+    from skifer.core import project_trust
+
+    mount = project.tmp_path
+    monkeypatch.setattr(project_trust, "WORKSPACE_ROOT", mount)
+    monkeypatch.setenv("HOME", str(mount.parent / "elsewhere"))
+    monkeypatch.setenv("DATABRICKS_RUNTIME_VERSION", "test")
+    shared = mount / "Shared"
+    root = shared / "project"
+    cwd = root / "notebooks"
+    cwd.mkdir(parents=True)
+    config = (mount / "config.yaml").read_text()
+    (shared / "config.yaml").write_text(config)
+    for location in (mount, shared, cwd):
+        monkeypatch.chdir(location)
+        with pytest.raises(api.BindingConfigError, match="Cannot read"), open_project(provider="chosen"):
+            pytest.fail("opened mount or shared root")
+    (root / "config.yaml").write_text(config)
+    root.chmod(0o777)
+    with open_project(provider="chosen"):
+        project.factory.assert_called_once()
+    monkeypatch.delenv("DATABRICKS_RUNTIME_VERSION")
+    with pytest.raises(api.BindingConfigError, match="Cannot read"), open_project(provider="chosen"):
+        pytest.fail("workspace exception outside runtime")

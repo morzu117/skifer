@@ -96,17 +96,21 @@ before rerunning the example.
 
 ## How the notebook finds the project
 
-Subject to the repository and home-directory boundaries below,
-`open_project()` searches from the current directory up to the filesystem root and opens
-the nearest directory containing a `config.yaml` file. If none exists, it uses the current
-directory and reports the usual missing configuration error. An explicit `root=` opens
-that directory directly. The binding resolves the physical table, including
+`open_project()` starts in the current directory and opens the nearest `config.yaml`
+whose YAML mapping contains `environments` or `providers`. Discovery stops after checking
+the nearest directory containing a `.git` file or directory. It excludes your home
+directory and its ancestors. Outside your home directory, discovery checks only the
+current directory unless it finds a Git repository. On Databricks it can also search
+upward inside `/Workspace` without Git, excluding the mount and its direct children.
+
+On Unix, discovery refuses a project if its directory, configuration, `.env` or declared
+local provider and rule modules have unsafe ownership or write permissions. Databricks
+workspace ACLs govern paths inside `/Workspace`. To select a directory you trust
+directly and bypass discovery checks, use `open_project(root=...)`.
+
+The binding resolves the physical table, including
 any sandbox suffix. The result is a list of dictionaries. The default limit is 20 and the
 accepted range is 1 through 1,000.
-
-Discovery checks the first directory containing a `.git` file or directory, then stops.
-It excludes the user's home directory and its ancestors. A `config.yaml` qualifies
-only if it is a YAML mapping with a top-level `environments` or `providers` key.
 
 With a [configured provider factory](services_and_api.md), set `SKIFER_PROVIDER` in the
 process environment or in an untracked `.env` at the project root. A Python caller can

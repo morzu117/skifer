@@ -2605,6 +2605,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- (#82) `open_project()` without `root=` no longer adopts files planted in a shared directory such as `/tmp`. Outside the home directory it searches parents only within a Git repository or a Databricks workspace folder. It refuses a project whose directory, `config.yaml`, `.env` or declared modules belong to another user or are writable by others; fix the permissions or pass `root=`. The Spark engine ignores an unsafe `.env` found in a parent directory.
 - (#80) `skifer lint` and provider selection no longer run programs chosen by the `.git/config` of the inspected project. File-system monitors, hooks and lazy fetches from a partial clone are disabled when Skifer reads the Git index.
 - (Plan 29, slice 0.6) `SemanticValidator` now rejects dimension and metric
   names that are not plain SQL identifiers, and the LLM enrichment boundary

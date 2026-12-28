@@ -1,8 +1,12 @@
-"""Git checks for project inputs."""
+"""Git and filesystem checks for project inputs."""
 
 import os
 from pathlib import Path
+import stat
 import subprocess
+
+
+WORKSPACE_ROOT = Path("/Workspace")
 
 
 def tracked_files(root: Path, *pathspecs: str, literal: bool = False) -> bytes:
@@ -26,3 +30,37 @@ def tracked_files(root: Path, *pathspecs: str, literal: bool = False) -> bytes:
         check=True,
         timeout=3,
     ).stdout
+
+
+def untrusted_reason(path: Path) -> str | None:
+    """Check the target's owner and write permissions, following symlinks."""
+    if not hasattr(os, "getuid"):
+        return None
+    try:
+        if "DATABRICKS_RUNTIME_VERSION" in os.environ and WORKSPACE_ROOT in path.resolve().parents:
+            # Its mode bits are synthetic, but everyone can write to folders such as Shared.
+            if path.resolve().parent == WORKSPACE_ROOT:
+                return "is a top-level workspace folder shared between users"
+            return None
+        info = os.stat(path)
+        if info.st_uid not in (os.geteuid(), 0):
+            return "is owned by another user"
+        if info.st_mode & stat.S_IWOTH:
+            return "is writable by other users"
+        if info.st_mode & stat.S_IWGRP:
+            import grp
+            import pwd
+
+            owner = pwd.getpwuid(info.st_uid)
+            group = grp.getgrgid(info.st_gid)
+            if (info.st_gid != owner.pw_gid or group.gr_name != owner.pw_name
+                    or any(member != owner.pw_name for member in group.gr_mem)
+                    # gr_mem omits accounts that have this group as their primary one.
+                    or any(user.pw_gid == info.st_gid and user.pw_uid != info.st_uid
+                           for user in pwd.getpwall())):
+                return "is writable by other users"
+    except KeyError:
+        return "is writable by other users"
+    except (OSError, RuntimeError):
+        return "cannot be inspected"
+    return None
