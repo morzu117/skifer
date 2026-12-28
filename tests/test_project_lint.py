@@ -665,3 +665,48 @@ def test_script_sql_waiver_requires_every_environment(tmp_path, config, severity
     _write(root / "run.py", 'cursor.execute("SELECT id FROM orders")')
     findings = [d for d in lint_project(root).diagnostics if d.code == "script.raw_sql"]
     assert [d.severity for d in findings] == [severity]
+
+
+def test_lint_ignores_git_fsmonitor(tmp_path):
+    root = _project(tmp_path)
+    marker = root / "ran"
+    hook = _write(root / "monitor", '#!/bin/sh\ntouch ran\n')
+    hook.chmod(0o755)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "core.fsmonitor", str(hook)], check=True)
+    subprocess.run(["git", "-C", str(root), "ls-files"], check=True)
+    assert marker.exists(), "control: plain git runs the monitor"
+    marker.unlink()
+    lint_project(root)
+    assert not marker.exists()
+
+
+def test_lint_never_fetches_missing_sparse_tree(tmp_path):
+    root = _project(tmp_path)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+    git("init", "-q")
+    _write(root / "excluded" / "data", "data")
+    git("add", ".")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base")
+    tree = git("rev-parse", "HEAD:excluded")
+    try:
+        git("sparse-checkout", "set", "--cone", "--sparse-index", "included")
+        sparse = git("ls-files", "--sparse")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 129:
+            raise
+        pytest.skip("Git lacks sparse-index support")
+    if "excluded/" not in sparse.splitlines():
+        pytest.skip("Git did not build a sparse index")
+    hook = _write(root / "upload", '#!/bin/sh\ntouch ran\nexit 1\n')
+    hook.chmod(0o755)
+    git("remote", "add", "origin", str(root))
+    git("config", "remote.origin.promisor", "true")
+    git("config", "remote.origin.uploadpack", str(hook))
+    (root / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+    report = lint_project(root)
+    assert not (root / "ran").exists()
+    assert any(d.location == "git" for d in report.diagnostics)

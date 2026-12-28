@@ -2605,6 +2605,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- (#80) `skifer lint` and provider selection no longer run programs chosen by the `.git/config` of the inspected project. File-system monitors, hooks and lazy fetches from a partial clone are disabled when Skifer reads the Git index.
 - (Plan 29, slice 0.6) `SemanticValidator` now rejects dimension and metric
   names that are not plain SQL identifiers, and the LLM enrichment boundary
   rejects them before they are ever merged. `QueryResolver` interpolates those

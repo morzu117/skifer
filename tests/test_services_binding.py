@@ -392,3 +392,21 @@ def test_local_factory_relative_import_loads_sibling(tmp_path):
     (tmp_path / "helper.py").write_text("name = 'project helper'\n")
     (tmp_path / "provider.py").write_text("from . import helper\n")
     assert api._factory_module(tmp_path, "provider").helper.name == "project helper"
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_dotenv_ignores_git_fsmonitor(tmp_path, symlink):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    dotenv = tmp_path / ".env"
+    if symlink:
+        dotenv.symlink_to("target")
+    dotenv.write_text("X=1")
+    hook = tmp_path / "monitor"
+    hook.write_text("#!/bin/sh\ntouch ran\n")
+    hook.chmod(0o755)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "core.fsmonitor", str(hook)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "ls-files"], check=True)
+    assert (tmp_path / "ran").exists(), "control: plain git runs the monitor"
+    (tmp_path / "ran").unlink()
+    assert api._project_dotenv(tmp_path) == dotenv
+    assert not (tmp_path / "ran").exists()

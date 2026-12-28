@@ -42,7 +42,7 @@ Homepage = "https://github.com/morzu117/skifer"
 Repository = "https://github.com/morzu117/skifer"
 
 # One shared src/ tree, two distributions. skifer-core ships only the language
-# core: the lazy package roots plus the 12 Spark-free modules named by the
+# core: the lazy package roots plus the 16 Spark-free modules named by the
 # import-linter "Language core stays free of ..." contract.
 [tool.hatch.build.targets.wheel]
 bypass-selection = true
@@ -53,6 +53,7 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 "../../src/skifer/core/__init__.py" = "skifer/core/__init__.py"
 "../../src/skifer/core/op_catalog.py" = "skifer/core/op_catalog.py"
 "../../src/skifer/core/authoring_policy.py" = "skifer/core/authoring_policy.py"
+"../../src/skifer/core/project_trust.py" = "skifer/core/project_trust.py"
 "../../src/skifer/core/rule_policy.py" = "skifer/core/rule_policy.py"
 "../../src/skifer/core/constants.py" = "skifer/core/constants.py"
 "../../src/skifer/core/calendar.py" = "skifer/core/calendar.py"

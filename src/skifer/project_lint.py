@@ -16,6 +16,7 @@ from typing import Literal
 import yaml
 
 from skifer.core.authoring_policy import check_authoring_details as check_authoring
+from skifer.core.project_trust import tracked_files
 from skifer.core.rule_policy import analyze_rule_file
 from skifer.core.schema_loader import load_schema
 from skifer.project_init import MANIFEST
@@ -790,20 +791,12 @@ def _python_diagnostic(
 
 def _lint_tracked_files(root: Path) -> list[LintDiagnostic]:
     try:
-        completed = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--", "."],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-            timeout=3,
-        )
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
-        return [_git_unavailable_diagnostic()]
-    if completed.returncode != 0:
+        tracked = tracked_files(root, ".")
+    except (OSError, subprocess.SubprocessError):
         return [_git_unavailable_diagnostic()]
 
     diagnostics = []
-    for raw_path in completed.stdout.split(b"\0"):
+    for raw_path in tracked.split(b"\0"):
         if not raw_path:
             continue
         try:

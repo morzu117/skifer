@@ -22,6 +22,7 @@ from dotenv import dotenv_values, load_dotenv
 import yaml
 
 from skifer.core.connector import ExecutionContract, ExecutionResult, RowsContract
+from skifer.core.project_trust import tracked_files
 from skifer.services.context import ResourceUnavailable
 
 
@@ -311,22 +312,14 @@ def _project_dotenv(root: Path) -> Path:
         target = path.resolve()
         if any((p / ".git").exists() for p in target.parents):
             try:
-                tracked_target = subprocess.run(
-                    ["git", "--literal-pathspecs", "-C", str(target.parent), "ls-files", "-z", "--", target.name],
-                    capture_output=True, check=True, timeout=3,
-                ).stdout
+                tracked_target = tracked_files(target.parent, target.name, literal=True)
             except (OSError, subprocess.SubprocessError):
                 raise BindingConfigError("Cannot verify that the .env target is untracked.") from None
             if tracked_target:
                 raise BindingConfigError("Use an untracked .env target.")
     if path.is_file() and any((p / ".git").exists() for p in (root, *root.parents)):
         try:
-            tracked = subprocess.run(
-                ["git", "-C", str(root), "ls-files", "-z", "--", ".env"],
-                capture_output=True,
-                check=True,
-                timeout=3,
-            ).stdout
+            tracked = tracked_files(root, ".env")
         except (OSError, subprocess.SubprocessError):
             raise BindingConfigError(
                 "Cannot verify that the project .env is untracked."
