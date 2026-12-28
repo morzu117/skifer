@@ -197,6 +197,8 @@ def test_guide_from_empty_directory_installed_wheel():
                 (1, "ACTIVE", 12), (2, "CANCELLED", 20),
             ]:
                 raise RuntimeError("Starter source differs from the packaged orders")
+        # Outside the home directory, open_project() climbs only within a Git repository.
+        subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
         nested = Path(cwd, "notebooks")
         nested.mkdir()
         # Load the generated notebook by path while leaving the kernel in notebooks/.
