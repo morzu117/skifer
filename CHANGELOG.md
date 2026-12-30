@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Parallel tasks can make their first certified publication into a catalog that has no registry yet. Each task tried to create the same registry table, and the losers failed with `TABLE_OR_VIEW_ALREADY_EXISTS`. The certification, incident and semantic usage tables are now created before the first write, and a lost creation race is ignored once the table exists.
 
+- Incidents recorded at the same moment by parallel tasks no longer get lost on Delta. The second write failed with `ConcurrentAppendException`, and the publication only logged a warning. The store now reads the current state again and retries. The write itself also refuses to open a second incident for a check that already has one, or to change a resolved incident.
+
 - Derived metric division casts the aggregate numerator to floating point, including on Fabric. Fanout checks cover every component.
 
 - Certified dependencies require the source reader’s table resolver. Spark checks the physical read target before provisioning its sandbox.

@@ -5,12 +5,15 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import random
+import re
 import sqlite3
-from typing import Protocol, Sequence
+import time
+from typing import Callable, Protocol, Sequence
 
 from skifer.observability.certification import ContractDefinition
 from skifer.observability.checks import CheckStatus, ContractScope
-from skifer.observability.incidents import Incident, IncidentStatus
+from skifer.observability.incidents import Incident, IncidentStatus, InvalidIncidentTransition
 from skifer.semantic.atlas_export import AtlasProvenance
 
 
@@ -556,6 +559,28 @@ class SqliteCertificationStore:
         self._conn.close()
 
 
+_DELTA_CONFLICT = re.compile(r"DELTA_CONCURRENT_|Concurrent\w+Exception")
+_INCIDENT_WRITE_ATTEMPTS = 8
+
+
+def _retry_delta_conflicts(operation: Callable[[], Incident]) -> Incident:
+    """Run ``operation`` again when Delta refuses its commit because of another writer.
+
+    ``operation`` must read the current state itself: a refused commit wrote
+    nothing, but the row it was based on may have changed since.
+    """
+    for attempt in range(1, _INCIDENT_WRITE_ATTEMPTS + 1):
+        try:
+            return operation()
+        except Exception as exc:
+            if attempt == _INCIDENT_WRITE_ATTEMPTS or not _DELTA_CONFLICT.search(
+                f"{type(exc).__name__}: {exc}"
+            ):
+                raise
+        time.sleep(random.uniform(0.05, 0.1 * 2 ** min(attempt, 5)))
+    raise AssertionError("unreachable")
+
+
 class DeltaCertificationStore:
     """Small adapter for a backend exposing certification-specific append operations.
 
@@ -641,11 +666,19 @@ class DeltaCertificationStore:
         return [_check_result_from_row(row) for row in rows]
 
     def open_incident(self, incident: Incident) -> Incident:
+        return _retry_delta_conflicts(lambda: self._open_incident(incident))
+
+    def _open_incident(self, incident: Incident) -> Incident:
         existing = self.get_open_incident(incident.target_fqn, incident.check_name)
         if existing is not None:
             return existing
         self.backend.upsert_incident(self.schema, self._row(incident))
-        return self.get_incident(incident.id) or incident
+        # Another writer may have opened an incident for this check since the read above.
+        return (
+            self.get_incident(incident.id)
+            or self.get_open_incident(incident.target_fqn, incident.check_name)
+            or incident
+        )
 
     def get_open_incident(self, target_fqn: str, check_name: str) -> Incident | None:
         row = self.backend.get_open_incident(self.schema, target_fqn, check_name)
@@ -660,14 +693,17 @@ class DeltaCertificationStore:
     ) -> list[Incident]:
         resolved = []
         for incident in self.list_open_incidents(target_fqn):
-            resolved.append(
-                self.update_incident(
-                    incident.id,
-                    IncidentStatus.RESOLVED,
-                    at=resolved_at,
-                    root_cause=root_cause,
+            try:
+                resolved.append(
+                    self.update_incident(
+                        incident.id,
+                        IncidentStatus.RESOLVED,
+                        at=resolved_at,
+                        root_cause=root_cause,
+                    )
                 )
-            )
+            except InvalidIncidentTransition:
+                continue  # another writer resolved it since the listing
         return resolved
 
     def get_incident(self, incident_id: str) -> Incident | None:
@@ -683,14 +719,23 @@ class DeltaCertificationStore:
         assignee: str | None = None,
         root_cause: str | None = None,
     ) -> Incident:
-        current = self.get_incident(incident_id)
-        if current is None:
-            raise KeyError(incident_id)
-        updated = current.transition(
-            new_status, at=at, assignee=assignee, root_cause=root_cause
-        )
-        self.backend.upsert_incident(self.schema, self._row(updated))
-        return updated
+        def update() -> Incident:
+            current = self.get_incident(incident_id)
+            if current is None:
+                raise KeyError(incident_id)
+            updated = current.transition(
+                new_status, at=at, assignee=assignee, root_cause=root_cause
+            )
+            self.backend.upsert_incident(self.schema, self._row(updated))
+            stored = self.get_incident(incident_id)
+            if (stored is not None and stored.status is IncidentStatus.RESOLVED
+                    and updated.status is not IncidentStatus.RESOLVED):
+                raise InvalidIncidentTransition(
+                    f"Incident {incident_id!r} was resolved by another writer."
+                )
+            return updated
+
+        return _retry_delta_conflicts(update)
 
     def list_incidents(
         self,

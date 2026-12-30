@@ -268,7 +268,7 @@ def test_first_incident_survives_a_table_created_after_the_existence_check(
         lambda self, *a, **k: next(answers, None) is not False and real_exists(self, *a, **k),
     )
 
-    backend.upsert_incident(schema, {**_INCIDENT_ROW, "id": "loser"})
+    backend.upsert_incident(schema, {**_INCIDENT_ROW, "id": "loser", "check_name": "Other"})
 
     rows = spark.table(f"`{schema}`.`incidents`").collect()
     assert sorted(row.id for row in rows) == ["loser", "winner"]
@@ -313,3 +313,83 @@ def test_store_table_creation_failure_is_ignored_only_when_the_table_exists(
         with pytest.raises(RuntimeError, match="ALREADY_EXISTS"):
             backend._ensure_store_table("cat.reg", "check_results", "event_id STRING")
         assert spark.sql.call_count == 4
+
+
+# --- incidents written at the same moment ---------------------------------------------
+
+
+def _incident(index, check_name):
+    return Incident(
+        id=f"run-{index}:{check_name}", target_fqn="gold.orders", run_id=f"run-{index}",
+        check_name=check_name, severity="critical", status=IncidentStatus.NEW,
+        opened_at=datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+    )
+
+
+@pytest.mark.parametrize("same_check", [False, True])
+def test_incidents_opened_at_the_same_moment_are_all_recorded(
+    incident_store, spark, monkeypatch, same_check
+):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    store, backend, schema = incident_store
+    store.open_incident(_incident(99, "Seed"))
+    writers = 4
+    barrier = threading.Barrier(writers)
+    seen = threading.local()
+    real_upsert = backend.upsert_incident
+
+    def upsert(*args):
+        # Every writer has found no open incident before any of them writes.
+        if not getattr(seen, "first", False):
+            seen.first = True
+            barrier.wait(timeout=60)
+        real_upsert(*args)
+
+    monkeypatch.setattr(backend, "upsert_incident", upsert)
+    incidents = [
+        _incident(index, "NullCheck:a" if same_check else f"NullCheck:c{index}")
+        for index in range(writers)
+    ]
+    with ThreadPoolExecutor(writers) as pool:
+        opened = list(pool.map(store.open_incident, incidents))
+
+    recorded = {row.id for row in spark.table(f"`{schema}`.`incidents`").collect()}
+    assert {item.id for item in opened} == recorded - {"run-99:Seed"}
+    assert len(opened) == writers
+    assert len(recorded) == (2 if same_check else writers + 1)
+
+
+def test_incident_write_based_on_a_stale_read_keeps_one_open_incident(incident_store, spark, monkeypatch):
+    store, backend, schema = incident_store
+    first = store.open_incident(_incident(1, "NullCheck:a"))
+    real_read = backend.get_open_incident
+    stale = [None]
+    monkeypatch.setattr(
+        backend, "get_open_incident", lambda *args: stale.pop() if stale else real_read(*args)
+    )
+
+    assert store.open_incident(_incident(2, "NullCheck:a")) == first
+    assert spark.table(f"`{schema}`.`incidents`").count() == 1
+
+
+def test_incident_write_based_on_a_stale_read_does_not_reopen(incident_store, monkeypatch):
+    from skifer.observability.incidents import InvalidIncidentTransition
+
+    store, backend, schema = incident_store
+    at = datetime(2026, 12, 30, 13, 0, tzinfo=timezone.utc)
+    incident = store.open_incident(_incident(1, "NullCheck:a"))
+    stale_row = backend.get_incident(schema, incident.id)
+    resolved = store.update_incident(incident.id, IncidentStatus.RESOLVED, at=at, root_cause="fixed")
+    real_read = backend.get_incident
+    stale = [stale_row]
+    monkeypatch.setattr(
+        backend, "get_incident", lambda *args: stale.pop() if stale else real_read(*args)
+    )
+
+    with pytest.raises(InvalidIncidentTransition):
+        store.update_incident(incident.id, IncidentStatus.ACKNOWLEDGED, at=at)
+    assert store.get_incident(incident.id) == resolved
+    # Once resolved, the same check can open a new incident.
+    assert store.open_incident(_incident(2, "NullCheck:a")).id == "run-2:NullCheck:a"
