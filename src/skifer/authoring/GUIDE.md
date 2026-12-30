@@ -35,6 +35,10 @@ skifer validate schemas/silver/orders.yaml
 skifer lint
 ```
 
+Run `open_project()` from the project directory. Outside your home directory,
+parent discovery requires a Git repository or a Databricks workspace folder.
+Use `open_project(root=...)` to select a trusted directory directly.
+
 Open the configured project, run the YAML and preview the published table:
 
 ```python

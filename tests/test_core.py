@@ -2003,7 +2003,7 @@ def test_engine_exposes_a_public_backend():
 _LINEAGE_ENVIRONMENTS = {"dev": {"catalog": "dev_catalog"}, "local": {"catalog": None}}
 
 
-def _lineage_engine(mocker, config, *, force_env=None):
+def _lineage_engine(mocker, config, *, force_env=None, env_path=None):
     from unittest.mock import MagicMock
 
     def mock_load_config(instance, config_path):
@@ -2013,7 +2013,7 @@ def _lineage_engine(mocker, config, *, force_env=None):
 
     mocker.patch.object(SkiferEngine, "_load_config_from_yaml", side_effect=mock_load_config, autospec=True)
     mocker.patch.object(SkiferEngine, "_get_clean_username", return_value="test_user")
-    mocker.patch.object(SkiferEngine, "_find_file_upwards", return_value=None)
+    mocker.patch.object(SkiferEngine, "_find_file_upwards", return_value=env_path)
     mocker.patch("skifer.core.spark_backend.SparkBackend")
     return SkiferEngine(spark=MagicMock(), config_path="dummy/config.yaml", force_env=force_env)
 
@@ -2294,3 +2294,20 @@ def test_engine_lineage_dataset_namespace_falls_back_when_host_unparseable(mocke
 
     assert engine.is_local is False
     assert engine.lineage_context.dataset_namespace == "skifer://local"
+
+
+@pytest.mark.parametrize("writable", ["file", "directory"])
+def test_engine_ignores_untrusted_parent_dotenv(tmp_path, monkeypatch, mocker, caplog, writable):
+    cwd = tmp_path / "child"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    path = tmp_path / ".env"
+    path.touch()
+    (path if writable == "file" else tmp_path).chmod(0o777)
+    load = mocker.patch("skifer.core.core.load_dotenv")
+    _lineage_engine(mocker, {"environments": _LINEAGE_ENVIRONMENTS}, env_path=str(path))
+    load.assert_not_called()
+    assert str(path) in caplog.text and "writable" in caplog.text
+    monkeypatch.chdir(tmp_path)
+    SkiferEngine(spark=MagicMock(), config_path="dummy/config.yaml")
+    load.assert_called_once_with(str(path))

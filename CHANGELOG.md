@@ -332,6 +332,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table rendering.
 
 ### Security
+- (#80) `skifer lint` and provider selection no longer run programs chosen by the `.git/config` of the inspected project. File-system monitors, hooks and lazy fetches from a partial clone are disabled when Skifer reads the Git index.
+- (#81) `ProjectService.write_pipeline` and `PUT /pipelines/*` accept only `.yaml` and `.yml` targets and refuse a file that a Python module links to. A caller limited to `pipelines:write` can no longer replace a rule module.
+- (#82) `open_project()` without `root=` no longer adopts files planted in a shared directory such as `/tmp`. Outside the home directory it searches parents only within a Git repository or a Databricks workspace folder. It refuses a project whose directory, `config.yaml`, `.env` or declared modules belong to another user or are writable by others; fix the permissions or pass `root=`. The Spark engine ignores an unsafe `.env` found in a parent directory.
 - **Plan 47.1 — `cast:` type is a closed grammar in the SQL compiler (R1).** The type of a
   `cast:` operation was interpolated raw into the compiled SQL, so
   `cast:int) + (SELECT max(secret) FROM main.vault` compiled with `allow_raw_sql=False` on

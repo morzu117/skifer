@@ -267,6 +267,8 @@ def test_generated_project_runs_from_a_clean_copy(tmp_path, monkeypatch, request
     assert not (root / ".skifer").exists()
     user = "starter" + uuid4().hex
     (root / ".skifer_user").write_text(f"suffix={user}\n")
+    # Outside the home directory, open_project() climbs only within a Git repository.
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
     nested = root / "notebooks"
     nested.mkdir()
     monkeypatch.chdir(nested)

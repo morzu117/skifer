@@ -10,10 +10,12 @@ import yaml
 from dotenv import load_dotenv
 import os
 from contextlib import nullcontext
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from skifer.core.authoring_policy import authoring_run_boundary
+from skifer.core.project_trust import untrusted_reason
 from skifer.core.rule_analyzer import RuleAnalyzer
 from skifer.core.sandbox import SandboxResolver
 from skifer.core.schema_loader import _find_file_upwards as _find_file_upwards_fn
@@ -211,7 +213,14 @@ class SkiferEngine:
         # ======================================================================
         env_path = self._find_file_upwards(".env")
 
-        if env_path:
+        reason = None
+        if env_path and Path(env_path).parent != Path.cwd():
+            path = Path(env_path)
+            reason = untrusted_reason(path) or untrusted_reason(path.parent)
+
+        if reason:
+            logger.warning("[Init] Skipping %s because it or its directory %s", env_path, reason)
+        elif env_path:
             load_dotenv(env_path)
             logger.info("[Init] Environment variables loaded from %s", env_path)
         else:

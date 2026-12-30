@@ -10,7 +10,7 @@ Core design principle: **What** (YAML schema file or dict) is strictly decoupled
 ```
 src/skifer/
   core/
-    # 12 Spark-free language modules include schema/IR/SQL, connector contracts and pipeline.py
+    # 16 Spark-free language modules include schema/IR/SQL, connector contracts and pipeline.py
     core.py            # SkiferEngine — main entry point (run_process_to_table, etc.)
     backend.py         # Internal runtime boundary + VALID_SOURCE_TYPES (Spark-first)
     config.py          # ConfigurationManager — reads config.yaml, detects LOCAL/DEV/QA/PROD
