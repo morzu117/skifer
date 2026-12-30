@@ -188,3 +188,128 @@ def test_real_backend_validation_record_round_trip_is_idempotent(cert_store, spa
 
     assert store.get_validation_records("run-validation") == [record]
     assert spark.table(f"`{schema}`.`validation_records`").count() == 1
+
+
+# --- first writes racing on a registry table that does not exist yet ----------------
+
+_CHECK_ROW = {
+    "event_id": "e", "run_id": "r", "check_type": "NullCheck", "scope": "row",
+    "severity": "critical", "status": "PASS", "actual_value": None,
+    "expected_value": None, "message": "ok",
+}
+_INCIDENT_ROW = {
+    "id": "e", "target_fqn": "gold.t", "run_id": "r", "check_name": "NullCheck:a",
+    "severity": "critical", "status": "NEW", "opened_at": "2026-12-22T14:00:00+00:00",
+    "assignee": None, "root_cause": None, "resolved_at": None,
+}
+_USAGE_ROW = {
+    "event_id": "e", "occurred_at": "2026-12-22T14:00:00+00:00", "environment": "DEV",
+    "consumer_class": "human", "model_hashes": "[]", "metric_ids": "[]",
+    "dimension_ids": "[]", "normalized_filter_shape": "[]", "query_fingerprint": "f",
+    "duration_ms": 1, "rows_returned": 1, "bytes_scanned": None, "status": "ok",
+}
+
+
+@pytest.mark.parametrize(
+    ("write", "table", "key", "row"),
+    [
+        ("append_certification_check", "check_results", "event_id", _CHECK_ROW),
+        ("append_semantic_usage_event", "semantic_usage_events", "event_id", _USAGE_ROW),
+    ],
+)
+def test_concurrent_first_writes_to_a_new_registry_all_succeed(
+    cert_store, spark, monkeypatch, write, table, key, row
+):
+    # Parallel tasks of one job publish into a catalog without a registry: every
+    # writer sees the table missing before any of them has created it.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pyspark.sql.catalog import Catalog
+
+    _store, backend, schema = cert_store
+    spark.sql(f"CREATE SCHEMA IF NOT EXISTS `{schema}`")
+    writers = 4
+    barrier = threading.Barrier(writers)
+    seen = threading.local()
+    real_exists = Catalog.tableExists
+
+    def exists(self, *args, **kwargs):
+        found = real_exists(self, *args, **kwargs)
+        if not getattr(seen, "first", False):
+            seen.first = True
+            barrier.wait(timeout=60)
+        return found
+
+    monkeypatch.setattr(Catalog, "tableExists", exists)
+    with ThreadPoolExecutor(writers) as pool:
+        futures = [
+            pool.submit(getattr(backend, write), schema, {**row, key: f"e{index}"})
+            for index in range(writers)
+        ]
+        errors = [future.exception() for future in futures]
+
+    assert errors == [None] * writers
+    rows = spark.table(f"`{schema}`.`{table}`").collect()
+    assert sorted(item[key] for item in rows) == [f"e{index}" for index in range(writers)]
+
+
+def test_first_incident_survives_a_table_created_after_the_existence_check(
+    cert_store, spark, monkeypatch
+):
+    from pyspark.sql.catalog import Catalog
+
+    _store, backend, schema = cert_store
+    backend.upsert_incident(schema, {**_INCIDENT_ROW, "id": "winner"})
+    real_exists = Catalog.tableExists
+    answers = iter([False])
+    monkeypatch.setattr(
+        Catalog, "tableExists",
+        lambda self, *a, **k: next(answers, None) is not False and real_exists(self, *a, **k),
+    )
+
+    backend.upsert_incident(schema, {**_INCIDENT_ROW, "id": "loser"})
+
+    rows = spark.table(f"`{schema}`.`incidents`").collect()
+    assert sorted(row.id for row in rows) == ["loser", "winner"]
+
+
+def test_append_skips_a_row_the_creation_winner_already_wrote(cert_store, spark, monkeypatch):
+    from pyspark.sql.catalog import Catalog
+
+    _store, backend, schema = cert_store
+    backend.append_certification_check(schema, _CHECK_ROW)
+    real_exists = Catalog.tableExists
+    answers = iter([False])  # stale: the winner commits right after this check
+    monkeypatch.setattr(
+        Catalog, "tableExists",
+        lambda self, *a, **k: next(answers, None) is not False and real_exists(self, *a, **k),
+    )
+
+    backend.append_certification_check(schema, _CHECK_ROW)
+
+    assert spark.table(f"`{schema}`.`check_results`").count() == 1
+
+
+@pytest.mark.parametrize("appears", [True, False])
+def test_store_table_creation_failure_is_ignored_only_when_the_table_exists(
+    monkeypatch, appears
+):
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("skifer.core.spark_backend.time.sleep", lambda _seconds: None)
+    spark = MagicMock()
+    spark.sql.side_effect = RuntimeError("TABLE_OR_VIEW_ALREADY_EXISTS")
+    # Missing before the first attempt and right after it; then the winner commits.
+    checks = iter([False, False])
+    spark.catalog.tableExists.side_effect = lambda _name: next(checks, appears)
+    backend = SparkBackend(spark=None)
+    backend._spark = spark
+
+    if appears:
+        backend._ensure_store_table("cat.reg", "check_results", "event_id STRING")
+        assert spark.sql.call_count == 2
+    else:
+        with pytest.raises(RuntimeError, match="ALREADY_EXISTS"):
+            backend._ensure_store_table("cat.reg", "check_results", "event_id STRING")
+        assert spark.sql.call_count == 4

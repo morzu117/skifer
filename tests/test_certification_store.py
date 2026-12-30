@@ -652,6 +652,7 @@ def test_spark_backend_quotes_a_catalog_qualified_store_schema():
 
     spark = MagicMock()
     spark.catalog.tableExists.return_value = False
+    spark.sql.return_value.collect.return_value = []  # the new table holds no such row yet
     backend = SparkBackend(spark=None)
     backend._spark = spark
 
@@ -671,6 +672,7 @@ def test_spark_backend_bare_store_schema_is_unchanged():
 
     spark = MagicMock()
     spark.catalog.tableExists.return_value = False
+    spark.sql.return_value.collect.return_value = []  # the new table holds no such row yet
     backend = SparkBackend(spark=None)
     backend._spark = spark
 

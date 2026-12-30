@@ -309,6 +309,33 @@ class SparkBackend:
         "definition_hash STRING, expected_check_ids STRING, occurred_at STRING"
     )
 
+    def _ensure_store_table(self, schema: str, table: str, schema_ddl: str) -> None:
+        """Create a governed store table when it is missing.
+
+        Parallel tasks can all find the table missing on their first write. The
+        ones that lose the creation race may fail even with ``IF NOT EXISTS``, so a
+        failure is only raised once the table is still missing after short retries.
+        """
+        from skifer.core.sql_compiler import quote_fqn, quote_ident
+
+        plain = f"{schema}.{table}"
+        if self._spark.catalog.tableExists(plain):
+            return
+        ddl = (
+            f"CREATE TABLE IF NOT EXISTS {quote_fqn(schema)}.{quote_ident(table)} "
+            f"({schema_ddl}) USING DELTA"
+        )
+        for delay in (0.2, 0.5, 1.0, None):
+            try:
+                self._spark.sql(ddl)
+                return
+            except Exception:
+                if self._spark.catalog.tableExists(plain):
+                    return
+                if delay is None:
+                    raise
+                time.sleep(delay)
+
     def _append_certification(
         self, schema: str, table: str, row: dict, key: str, schema_ddl: str
     ) -> None:
@@ -316,10 +343,10 @@ class SparkBackend:
         qualified = f"{quote_fqn(schema)}.{quote_ident(table)}"
         plain = f"{schema}.{table}"
         self._spark.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_fqn(schema)}")
-        if self._spark.catalog.tableExists(plain):
-            escaped = escape_sql_string(row[key])
-            if self._spark.sql(f"SELECT 1 FROM {qualified} WHERE {quote_ident(key)} = '{escaped}' LIMIT 1").collect():
-                return
+        self._ensure_store_table(schema, table, schema_ddl)
+        escaped = escape_sql_string(row[key])
+        if self._spark.sql(f"SELECT 1 FROM {qualified} WHERE {quote_ident(key)} = '{escaped}' LIMIT 1").collect():
+            return
         # An explicit schema is mandatory: a STARTED RunEvent (and other rows) can
         # have every optional field None, and schema inference from a single such
         # row fails with CANNOT_DETERMINE_TYPE on Spark Connect.
@@ -455,7 +482,6 @@ class SparkBackend:
     def upsert_incident(self, schema: str, row: dict) -> None:
         from skifer.core.sql_compiler import quote_fqn, quote_ident
 
-        plain = f"{schema}.incidents"
         qualified = f"{quote_fqn(schema)}.{quote_ident('incidents')}"
         self._spark.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_fqn(schema)}")
         schema_ddl = (
@@ -463,23 +489,23 @@ class SparkBackend:
             "severity STRING, status STRING, opened_at STRING, assignee STRING, "
             "root_cause STRING, resolved_at STRING"
         )
-        if not self._spark.catalog.tableExists(plain):
-            self._spark.createDataFrame([row], schema=schema_ddl).write.format(
-                "delta"
-            ).saveAsTable(plain)
-            return
-        view_name = "_skifer_incident_src"
+        self._ensure_store_table(schema, "incidents", schema_ddl)
+        # Unique per call: threads sharing a session must not replace each other's source.
+        view_name = f"_skifer_incident_src_{uuid4().hex}"
         self._spark.createDataFrame([row], schema=schema_ddl).createOrReplaceTempView(
             view_name
         )
         assignments = ", ".join(
             f"t.{quote_ident(key)} = s.{quote_ident(key)}" for key in row
         )
-        self._spark.sql(
-            f"MERGE INTO {qualified} t USING {view_name} s ON t.id = s.id "
-            f"WHEN MATCHED THEN UPDATE SET {assignments} "
-            "WHEN NOT MATCHED THEN INSERT *"
-        )
+        try:
+            self._spark.sql(
+                f"MERGE INTO {qualified} t USING {view_name} s ON t.id = s.id "
+                f"WHEN MATCHED THEN UPDATE SET {assignments} "
+                "WHEN NOT MATCHED THEN INSERT *"
+            )
+        finally:
+            self._spark.catalog.dropTempView(view_name)
 
     def get_open_incident(
         self, schema: str, target_fqn: str, check_name: str
@@ -565,14 +591,6 @@ class SparkBackend:
         plain = f"{schema}.{table}"
         qualified = f"{quote_fqn(schema)}.{quote_ident(table)}"
         self._spark.sql(f"CREATE SCHEMA IF NOT EXISTS {quote_fqn(schema)}")
-        if self._spark.catalog.tableExists(plain):
-            event_id = escape_sql_string(row["event_id"])
-            existing = self._spark.sql(
-                f"SELECT 1 FROM {qualified} WHERE {quote_ident('event_id')} = "
-                f"'{event_id}' LIMIT 1"
-            ).collect()
-            if existing:
-                return
         schema_ddl = (
             "event_id STRING, occurred_at STRING, environment STRING, "
             "consumer_class STRING, model_hashes STRING, metric_ids STRING, "
@@ -580,6 +598,14 @@ class SparkBackend:
             "query_fingerprint STRING, duration_ms BIGINT, rows_returned BIGINT, "
             "bytes_scanned BIGINT, status STRING"
         )
+        self._ensure_store_table(schema, table, schema_ddl)
+        event_id = escape_sql_string(row["event_id"])
+        existing = self._spark.sql(
+            f"SELECT 1 FROM {qualified} WHERE {quote_ident('event_id')} = "
+            f"'{event_id}' LIMIT 1"
+        ).collect()
+        if existing:
+            return
         self._spark.createDataFrame([row], schema=schema_ddl).write.format(
             "delta"
         ).mode("append").saveAsTable(plain)
