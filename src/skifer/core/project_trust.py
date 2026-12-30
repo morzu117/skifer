@@ -11,7 +11,7 @@ WORKSPACE_ROOT = Path("/Workspace")
 
 def tracked_files(root: Path, *pathspecs: str, literal: bool = False) -> bytes:
     """Read the index without executing hooks or fetching missing sparse trees."""
-    return subprocess.run(
+    result = subprocess.run(
         [
             "git", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
             *(["--literal-pathspecs"] if literal else []),
@@ -19,6 +19,7 @@ def tracked_files(root: Path, *pathspecs: str, literal: bool = False) -> bytes:
         ],
         env={
             **os.environ,
+            "LC_ALL": "C",
             # A promisor remote can specify its own upload-pack command.
             "GIT_ALLOW_PROTOCOL": "",
             "GIT_NO_LAZY_FETCH": "1",
@@ -29,7 +30,11 @@ def tracked_files(root: Path, *pathspecs: str, literal: bool = False) -> bytes:
         capture_output=True,
         check=True,
         timeout=3,
-    ).stdout
+    )
+    # Git can exit 0 with a partial list when a sparse tree is missing.
+    if any(line.startswith(b"error:") for line in result.stderr.splitlines()):
+        raise subprocess.SubprocessError("git ls-files returned an incomplete list")
+    return result.stdout
 
 
 def untrusted_reason(path: Path) -> str | None:

@@ -76,3 +76,19 @@ def test_workspace_requires_runtime_and_resolved_descendant(tmp_path, monkeypatc
     assert "shared between users" in project_trust.untrusted_reason(shared)
     assert project_trust.untrusted_reason(mount) == "is writable by other users"
     assert project_trust.untrusted_reason(link) == "is writable by other users"
+
+
+def test_partial_git_listing_is_refused(tmp_path, monkeypatch):
+    import subprocess
+    from skifer.core.project_trust import tracked_files
+
+    def run(command, **options):
+        assert options["env"]["LC_ALL"] == "C"
+        return subprocess.CompletedProcess(command, 0, b"config.yaml\0", stderr)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    stderr = b"hint: expanding\nerror: Could not read 0e55c02\n"
+    with pytest.raises(subprocess.SubprocessError):
+        tracked_files(tmp_path, ".")
+    stderr = b"hint: expanding\n"
+    assert tracked_files(tmp_path, ".") == b"config.yaml\0"
