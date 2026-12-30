@@ -679,3 +679,75 @@ def test_spark_backend_bare_store_schema_is_unchanged():
     backend.append_certification_contract("_skifer_certification", {"definition_hash": "h"})
 
     assert spark.sql.call_args_list[0].args[0] == "CREATE SCHEMA IF NOT EXISTS `_skifer_certification`"
+
+
+class _ConflictingIncidentBackend:
+    """One stored incident; each refused write first applies another writer's change."""
+
+    def __init__(self, row, conflicts, error="[DELTA_CONCURRENT_APPEND] conflict", rival=None):
+        self.row, self.conflicts, self.error, self.rival = row, conflicts, error, rival or {}
+        self.attempts = 0
+
+    def get_incident(self, schema, incident_id):
+        return dict(self.row)
+
+    def list_open_incidents(self, schema, target_fqn):
+        return [dict(self.row)]
+
+    def upsert_incident(self, schema, row):
+        self.attempts += 1
+        if self.attempts <= self.conflicts:
+            self.row = {**self.row, **self.rival}
+            raise RuntimeError(self.error)
+        self.row = dict(row)
+
+
+_STORED_INCIDENT = {
+    "id": "i", "target_fqn": "gold.t", "run_id": "r", "check_name": "NullCheck:a",
+    "severity": "critical", "status": "NEW", "opened_at": "2026-12-30T12:00:00+00:00",
+    "assignee": None, "root_cause": None, "resolved_at": None,
+}
+
+
+def _update(backend, status, **changes):
+    return DeltaCertificationStore(backend).update_incident(
+        "i", status, at=datetime(2026, 12, 30, 13, tzinfo=timezone.utc), **changes
+    )
+
+
+def test_delta_incident_update_retries_on_the_current_row(monkeypatch):
+    monkeypatch.setattr("skifer.observability.certification_store.time.sleep", lambda _s: None)
+    backend = _ConflictingIncidentBackend(_STORED_INCIDENT, 1, rival={"assignee": "ana"})
+
+    updated = _update(backend, IncidentStatus.RESOLVED, root_cause="fixed")
+
+    assert (updated.assignee, updated.root_cause, backend.attempts) == ("ana", "fixed", 2)
+
+
+def test_delta_incident_update_never_reopens_an_incident_resolved_meanwhile(monkeypatch):
+    from skifer.observability.incidents import InvalidIncidentTransition
+
+    monkeypatch.setattr("skifer.observability.certification_store.time.sleep", lambda _s: None)
+    rival = {"status": "RESOLVED", "root_cause": "recovered"}
+    backend = _ConflictingIncidentBackend(_STORED_INCIDENT, 1, rival=rival)
+    with pytest.raises(InvalidIncidentTransition):
+        _update(backend, IncidentStatus.ACKNOWLEDGED)
+    assert backend.row["status"] == "RESOLVED"
+
+    backend = _ConflictingIncidentBackend(_STORED_INCIDENT, 1, rival=rival)
+    assert DeltaCertificationStore(backend).resolve_open_incidents(
+        "gold.t", root_cause="recovered", resolved_at=datetime(2026, 12, 30, tzinfo=timezone.utc)
+    ) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "attempts"), [("[DELTA_CONCURRENT_APPEND] conflict", 8), ("PERMISSION_DENIED", 1)]
+)
+def test_delta_incident_retries_are_bounded_and_limited_to_conflicts(monkeypatch, error, attempts):
+    monkeypatch.setattr("skifer.observability.certification_store.time.sleep", lambda _s: None)
+    backend = _ConflictingIncidentBackend(_STORED_INCIDENT, 100, error=error)
+
+    with pytest.raises(RuntimeError):
+        _update(backend, IncidentStatus.ACKNOWLEDGED)
+
+    assert backend.attempts == attempts

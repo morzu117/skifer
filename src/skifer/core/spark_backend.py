@@ -498,10 +498,16 @@ class SparkBackend:
         assignments = ", ".join(
             f"t.{quote_ident(key)} = s.{quote_ident(key)}" for key in row
         )
+        # The caller read the table before this statement, so the two rules that
+        # depend on its content are enforced here as well: one open incident per
+        # check, and no change to a resolved incident.
         try:
             self._spark.sql(
                 f"MERGE INTO {qualified} t USING {view_name} s ON t.id = s.id "
-                f"WHEN MATCHED THEN UPDATE SET {assignments} "
+                "OR (s.status = 'NEW' AND t.status <> 'RESOLVED' "
+                "AND t.target_fqn = s.target_fqn AND t.check_name = s.check_name) "
+                "WHEN MATCHED AND t.id = s.id AND t.status <> 'RESOLVED' "
+                f"THEN UPDATE SET {assignments} "
                 "WHEN NOT MATCHED THEN INSERT *"
             )
         finally:
